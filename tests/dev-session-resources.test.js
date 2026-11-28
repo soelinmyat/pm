@@ -712,6 +712,15 @@ test("close preserves an ambiguous legacy process entry and can close it in its 
     }).trim();
     fs.writeFileSync(sessionPath, JSON.stringify(session));
 
+    const again = add(repo, sessionPath, ["--kind", "process", "--pid", String(pid)], {
+      env: originalZone,
+    });
+    assert.equal(again.status, 0, again.stderr);
+    const { idempotent, resource } = JSON.parse(again.stdout);
+    assert.equal(idempotent, true);
+    assert.equal(resource.id, session.resources[0].id);
+    assert.equal(readJson(sessionPath).resources.length, 1);
+
     const ambiguous = close(repo, sessionPath, [], { env: { TZ: "UTC" } });
     assert.equal(ambiguous.report.entries[0].outcome, "preserved");
     assert.equal(readJson(sessionPath).resources[0].status, "registered");

@@ -15,7 +15,7 @@ const path = require("node:path");
 const { GIT_DIFF_TRUST_CONFIG, gitExec } = require("./git-env");
 const { readProjectInput } = require("./project-file");
 const { decodePngRgba } = require("./media-inspect");
-const { isUiImpactPath } = require("./ui-impact");
+const { isRenderedMarkdownPath, isUiImpactPath } = require("./ui-impact");
 const { pathPatternMatcher, validateRepoRelativePattern } = require("./dev-work-units");
 
 const CHECKS_SCHEMA = "design-director-mechanical";
@@ -50,8 +50,6 @@ const NOT_UI_FILES = Object.freeze([
   "**/factories/**",
   "**/mocks/**",
   "**/__mocks__/**",
-  "**/*.md",
-  "**/*.mdx",
   "docs/**",
   ".pm/**",
   "pm/**",
@@ -108,6 +106,7 @@ const isTokenDefinition = anyMatch(TOKEN_DEFINITION_FILES);
 function isUiFile(file, config = {}) {
   if (anyMatch(config.exclude || [])(file)) return false;
   if (anyMatch(config.include || [])(file)) return true;
+  if (/\.mdx?$/i.test(file) && !isRenderedMarkdownPath(file)) return false;
   return !isNotUi(file) && isUiImpactPath(file);
 }
 

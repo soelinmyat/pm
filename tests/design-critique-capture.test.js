@@ -27,6 +27,7 @@ const { MAX_COVERAGE_REASON_LENGTH } = require("../scripts/lib/design-critique-c
 const {
   accessibilityObservations,
   appendBoundedEvidence,
+  connect,
   createVisibilityEvaluator,
   domObservations,
   focusIndicatorRegions,
@@ -51,6 +52,35 @@ try {
 const browserSkip =
   (process.env.PM_SKIP_BROWSER_TESTS && "browser tests explicitly disabled") ||
   (!installedBrowser && "Chromium is not installed");
+
+test("a stalled CDP policy command rejects on its own deadline", async (t) => {
+  const socket = new EventTarget();
+  socket.send = () => {};
+  socket.close = () => socket.dispatchEvent(new Event("close"));
+  t.mock.method(globalThis, "WebSocket", function MockWebSocket() {
+    queueMicrotask(() => socket.dispatchEvent(new Event("open")));
+    return socket;
+  });
+  const client = await connect("ws://localhost", 5);
+  t.after(() => client.close());
+  let guard;
+  try {
+    await assert.rejects(
+      Promise.race([
+        client.send("Target.setAutoAttach"),
+        new Promise((resolve) => {
+          guard = setTimeout(resolve, 30);
+        }),
+      ]),
+      /Target\.setAutoAttach.*timed out/
+    );
+  } finally {
+    clearTimeout(guard);
+  }
+  const pending = client.send("Target.getTargetInfo");
+  client.close();
+  await assert.rejects(pending, /Target\.getTargetInfo.*closed/);
+});
 
 function route(commit = "a".repeat(40)) {
   return {

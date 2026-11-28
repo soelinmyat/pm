@@ -572,7 +572,14 @@ function prepareEntry(input, ctx, now = new Date().toISOString()) {
 function sameTarget(a, b) {
   if (a.kind !== b.kind) return false;
   if (a.kind === "directory" || a.kind === "worktree") return a.path === b.path;
-  if (a.kind === "process") return a.pid === b.pid && a.started_at === b.started_at;
+  if (a.kind === "process") {
+    if (a.pid !== b.pid) return false;
+    if (a.started_at === b.started_at) return true;
+    if (a.started_at.endsWith("Z") || a.command !== b.command) return false;
+    return Boolean(
+      sameProcess(a, readProcess(b.pid, process.env)) && sameProcess(b, processIdentity(b.pid))
+    );
+  }
   return a.identifier === b.identifier && a.teardown === b.teardown;
 }
 

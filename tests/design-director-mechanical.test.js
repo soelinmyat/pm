@@ -170,6 +170,24 @@ test("mechanical scope uses the shared UI path classifier outside its explicit e
   );
 });
 
+test("mechanical checks include rendered Markdown routes and omit documentation", () => {
+  const routes = ["src/app/guide/page.mdx", "src/app/help/page.md"];
+  const docs = ["docs/guide.mdx", "src/components/guide.mdx"];
+  const files = [...routes, ...docs];
+  for (const file of routes) assert.equal(isUiFile(file), isUiImpactPath(file), file);
+  assert.deepEqual(
+    checkScope({ changedFiles: files, surfaces: SURFACES }).outside.map(({ file }) => file),
+    routes
+  );
+  const addedLines = Object.fromEntries(
+    files.map((file) => [file, [{ line: 1, text: '<span style={{ color: "#123456" }} />' }]])
+  );
+  assert.deepEqual(
+    scanTokens({ addedLines }).hits.map(({ file }) => file),
+    routes
+  );
+});
+
 test("added content that resembles a file header is scanned at the correct line numbers", () => {
   const file = "src/components/card.tsx";
   const diff = [
