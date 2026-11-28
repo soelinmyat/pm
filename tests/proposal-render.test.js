@@ -89,7 +89,7 @@ test("proposal renderer is byte-deterministic and binds both projections to cano
   );
   assert.match(first.html, /data-pm-lifecycle href="#decision-action"/);
   assert.match(first.html, /Draft status never implies approval/);
-  assert.match(first.html, /Approval applies only to revision <strong>1<\/strong>/);
+  assert.match(first.html, /Any future approval must match revision <strong>1<\/strong>/);
   assert.match(
     first.html,
     /title="Full content identity: sha256:[a-f0-9]{64}">sha256:[a-f0-9]{8}…[a-f0-9]{8}<\/code>/
@@ -601,7 +601,8 @@ test("reviewed proposals give the approver one concrete, revision-bound next ste
   assert.match(rendered.html, /Your approval is the next step/);
   assert.match(rendered.html, /Approve this proposal for technical design/);
   assert.match(rendered.html, new RegExp(`/pm:groom ${input.proposal.slug}`));
-  assert.match(rendered.html, /Any substantive edit makes that approval stale/);
+  assert.match(rendered.html, /Any future approval must match revision/);
+  assert.match(rendered.html, /A substantive edit changes the approval identity/);
 });
 
 test("decision action titles are semantic headings across proposal lifecycle states", () => {
@@ -753,6 +754,18 @@ test(
     try {
       const proposal = source().proposal;
       proposal.title = 'Review "quoted" decisions';
+      proposal.design_context.surfaces = [
+        {
+          name: "Invoice list",
+          paths: ["apps/web/src/invoices/list/**", "apps/web/src/invoices/filter-bar.tsx"],
+        },
+        {
+          name: "Schedule editor",
+          paths: [
+            "apps/web/src/organisation-level-payment-preferences-recurring-invoice-export-schedule-editor-components/index.ts",
+          ],
+        },
+      ];
       const htmlPath = path.join(root, "proposal.html");
       const outputPath = path.join(root, "proposal.pdf");
       fs.writeFileSync(htmlPath, renderProposal(proposal).html);
@@ -776,6 +789,8 @@ test(
         assert.ok(lines[0].includes(proposal.title), `running title on page ${index + 1}`);
         assert.ok(lines.at(-1).includes(`Page ${index + 1} of ${pages.length}`));
       });
+      const designPage = pages.find((page) => page.includes("Design requirements"));
+      assert.match(designPage, /UI impact/, "the printed section starts with its context");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
