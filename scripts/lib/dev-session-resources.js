@@ -396,21 +396,34 @@ function recheckRecordedPath(recorded) {
 // ---------------------------------------------------------------------------
 // Processes
 
+function readProcess(pid, env) {
+  const ps = spawnSync(
+    "ps",
+    ["-ww", "-o", "stat=", "-o", "lstart=", "-o", "command=", "-p", String(pid)],
+    {
+      encoding: "utf8",
+      env: { ...env, LC_ALL: "C", LANG: "C" },
+    }
+  );
+  if (ps.error) throw ps.error;
+  const line = ps.stdout.trim();
+  if (ps.status === 1 && !line && !ps.stderr.trim()) return null;
+  if (ps.status !== 0) throw new Error(`cannot read pid ${pid} with ps: ${ps.stderr.trim()}`);
+  if (/^Z\S*\s/.test(line)) return null;
+  const fields =
+    /^\S+\s+([A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})\s+([\s\S]+)$/.exec(line);
+  if (!fields) throw new Error(`cannot parse the process identity for pid ${pid}`);
+  return { started_at: fields[1], command: fields[2].slice(0, 4096) };
+}
+
 function processIdentity(pid) {
   if (process.platform === "win32") return { unsupported: true };
-  const env = { ...process.env, LC_ALL: "C", LANG: "C" };
-  const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", env });
-  const state = (stat.stdout || "").trim();
-  if (!state || state.startsWith("Z")) return null;
-  const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env });
-  const command = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], {
-    encoding: "utf8",
-    env,
-  });
-  const startedAt = (started.stdout || "").trim();
-  const commandLine = (command.stdout || "").trim().slice(0, 4096);
-  if (!startedAt || !commandLine) return null;
-  return { started_at: startedAt, command: commandLine };
+  const identity = readProcess(pid, { ...process.env, TZ: "UTC" });
+  if (!identity) return null;
+  return {
+    ...identity,
+    started_at: new Date(`${identity.started_at} GMT`).toISOString(),
+  };
 }
 
 function sameProcess(entry, identity) {
@@ -693,8 +706,25 @@ function closeProcess(entry, ctx, dryRun) {
   if (identity?.unsupported)
     return { outcome: "refused", reason: "processes are not supported on this platform", bytes: 0 };
   if (!identity) return { outcome: "gone", reason: "has exited", bytes: 0 };
-  if (!sameProcess(entry, identity))
+  if (entry.command !== identity.command)
     return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  // Older ledgers stored a local clock reading without its time zone. Keep the
+  // entry if the original reading cannot be confirmed in this environment.
+  if (!entry.started_at.endsWith("Z")) {
+    const local = readProcess(entry.pid, process.env);
+    if (!local) return { outcome: "gone", reason: "has exited", bytes: 0 };
+    if (!sameProcess(entry, local))
+      return {
+        outcome: "preserved",
+        reason: "cannot confirm the legacy process start time in this time zone",
+        bytes: 0,
+      };
+    entry = { ...entry, started_at: identity.started_at };
+    if (!sameProcess(entry, processIdentity(entry.pid)))
+      return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  } else if (!sameProcess(entry, identity)) {
+    return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  }
   for (const target of ctx.protectedTargets) {
     if (target.pid === entry.pid)
       return {
@@ -953,10 +983,11 @@ function lockOwnerAlive(sessionPath) {
 // active: everything else, including anything unreadable. When unsure, leave it.
 // A handed-off session is active however long it has been idle: the headless
 // loop worker still owns it and runs merge-check against its resources.
-function classifySession(found, now = Date.now()) {
+function classifySession(found, { now = Date.now(), lockHeld = false } = {}) {
   const { raw, error, sessionPath } = found;
   if (error || !raw) return { state: "active", reason: `unreadable: ${error || "empty"}` };
-  if (lockOwnerAlive(sessionPath)) return { state: "active", reason: "a process holds its lock" };
+  if (!lockHeld && lockOwnerAlive(sessionPath))
+    return { state: "active", reason: "a process holds its lock" };
   if (raw.status === "complete") return { state: "finished", reason: raw.status };
   if (raw.status === "handoff")
     return { state: "active", reason: "handed off to the loop worker, which still owns it" };

@@ -2138,15 +2138,7 @@ function sweepCommand(options) {
       entries: [],
     };
     if (classified.state === "active") {
-      item.entries = ledger.map((entry) => ({
-        id: entry.id,
-        kind: entry.kind,
-        target: describeTarget(entry),
-        created_by: entry.created_by,
-        outcome: "skipped",
-        reason: `session is still active (${classified.reason})`,
-        bytes: 0,
-      }));
+      item.entries = skippedSweepEntries(ledger, `session is still active (${classified.reason})`);
     } else if (!remove) {
       // A dry run changes nothing, so the worktree lists and the active
       // sessions' targets are built once for the whole sweep. This session is
@@ -2170,14 +2162,22 @@ function sweepCommand(options) {
       try {
         const releaseLock = acquireSessionLock(found.sessionPath);
         try {
-          const closed = closeSessionLedger(
-            readSession(found.sessionPath),
-            found.sessionPath,
-            false,
-            {
-              sessions,
-            }
-          );
+          const current = readSession(found.sessionPath);
+          const fresh = resources.classifySession({ ...found, raw: current }, { lockHeld: true });
+          const replaced = current.run_id !== found.raw.run_id;
+          found.raw = current;
+          if (replaced || fresh.state === "active") {
+            item.state = fresh.state;
+            item.status = current.status;
+            item.reason = replaced ? "session was replaced" : `session resumed (${fresh.reason})`;
+            item.entries = skippedSweepEntries(
+              (current.resources || []).filter((entry) => entry.status === "registered"),
+              item.reason
+            );
+            report.sessions.push(item);
+            continue;
+          }
+          const closed = closeSessionLedger(current, found.sessionPath, false, { sessions });
           item.entries = closed.entries.filter((entry) => entry.outcome !== "already-closed");
           report.bytes_freed += closed.bytes_freed;
           report.remaining.push(...closed.remaining);
@@ -2187,15 +2187,7 @@ function sweepCommand(options) {
         }
       } catch (error) {
         item.error = error.message;
-        item.entries = ledger.map((entry) => ({
-          id: entry.id,
-          kind: entry.kind,
-          target: describeTarget(entry),
-          created_by: entry.created_by,
-          outcome: "skipped",
-          reason: error.message,
-          bytes: 0,
-        }));
+        item.entries = skippedSweepEntries(ledger, error.message);
         report.remaining.push(...item.entries);
       }
     }
@@ -2203,6 +2195,18 @@ function sweepCommand(options) {
   }
   emit(options, report, formatSweepReport(report));
   return remove && report.remaining.length ? EXIT.RESOURCES_REMAIN : EXIT.OK;
+}
+
+function skippedSweepEntries(ledger, reason) {
+  return ledger.map((entry) => ({
+    id: entry.id,
+    kind: entry.kind,
+    target: describeTarget(entry),
+    created_by: entry.created_by,
+    outcome: "skipped",
+    reason,
+    bytes: 0,
+  }));
 }
 
 function describeTarget(entry) {
