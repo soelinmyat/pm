@@ -42,7 +42,11 @@ function makeProjectFixture({ autonomyStartDev = true, config = {} } = {}) {
   const project = path.join(root, "project");
   fs.mkdirSync(origin, { recursive: true });
   git(["init", "--bare", "--initial-branch=main", origin], root);
+  git(["config", "maintenance.auto", "false"], origin);
   git(["clone", origin, project], root);
+  // The fixture removes both repos as soon as the worker returns. Git's
+  // detached maintenance process can otherwise outlive a fetch or receive.
+  git(["config", "maintenance.auto", "false"], project);
   git(["config", "user.email", "pm-eval@example.com"], project);
   git(["config", "user.name", "PM Loop Test"], project);
 

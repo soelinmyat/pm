@@ -614,10 +614,11 @@
           "items": {"type": "string", "minLength": 1}
         },
         "surfaces": {
-          "description": "Screens and components the approved change may touch, each with repo-relative path patterns. Optional; visual work only.",
+          "description": "Screens and components the approved change may touch, each with repo-relative path patterns. Optional; visual work only. The runtime also rejects duplicate names on entries with different paths.",
           "type": "array",
           "minItems": 1,
           "maxItems": 32,
+          "uniqueItems": true,
           "items": {
             "type": "object",
             "additionalProperties": false,

@@ -9,7 +9,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
 
 const {
   buildContext,
@@ -548,6 +549,32 @@ test("close removes clean worktrees, preserves dirty ones and never deletes a br
   }
 });
 
+test("worktree close measures bytes during the nested checkout scan", (t) => {
+  const repo = makeRepo();
+  try {
+    const sessionPath = repo.init("measure-worktree");
+    const target = path.join(repo.root, ".worktrees", "clean");
+    git(repo.root, ["worktree", "add", "-q", target, "-b", "feat/clean"]);
+    const entry = addOk(repo, sessionPath, ["--kind", "worktree", "--path", target]);
+    const expectedBytes = [".git", ".gitignore", "README.md"].reduce(
+      (total, file) => total + fs.statSync(path.join(target, file)).size,
+      0
+    );
+    const ctx = buildContext({ session: readJson(sessionPath), sessionPath });
+    const readdirSync = fs.readdirSync;
+    let visits = 0;
+    t.mock.method(fs, "readdirSync", (directory, options) => {
+      if (directory === target) visits++;
+      return readdirSync(directory, options);
+    });
+    const { report } = closeLedger([entry], ctx, { dryRun: true });
+    assert.equal(report.bytes_to_free, expectedBytes);
+    assert.equal(visits, 1);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("close keeps a clean worktree that holds another checkout in an ignored folder", () => {
   const repo = makeRepo();
   try {
@@ -648,6 +675,26 @@ test("close recognizes a process registered in another time zone", () => {
     killQuietly(pid);
     repo.cleanup();
   }
+});
+
+test("close escalates to SIGKILL when the registered process ignores SIGTERM", async (t) => {
+  if (process.platform === "win32") return;
+  const repo = makeRepo();
+  t.after(() => repo.cleanup());
+  const child = spawn(process.execPath, [
+    "-e",
+    "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 60000);",
+  ]);
+  const exited = once(child, "exit");
+  t.after(() => child.kill("SIGKILL"));
+  await once(child.stdout, "data");
+  const sessionPath = repo.init("process-escalation");
+  addOk(repo, sessionPath, ["--kind", "process", "--pid", String(child.pid)]);
+  const closed = close(repo, sessionPath, [], { env: { PM_DEV_CLOSE_GRACE_MS: "100" } });
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(closed.report.entries[0].outcome, "removed");
+  assert.match(closed.report.entries[0].reason, /SIGKILL after SIGTERM/);
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
 });
 
 test("close preserves an ambiguous legacy process entry and can close it in its original zone", () => {

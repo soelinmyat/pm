@@ -188,6 +188,7 @@ function parseArguments(argv) {
     "reasoning",
     "mode",
     "session",
+    "proposal",
     "output",
     "facts",
     "rfc-sidecar",
@@ -1812,8 +1813,12 @@ function mergeAuthorizationCommand(options) {
 }
 
 function mergeAuthorizationRevokeCommand(options) {
-  requireOnlyOptions(options, ["session", "reason", "json"]);
-  requireOptions(options, ["session", "reason"]);
+  requireOnlyOptions(options, ["session", "proposal", "reason", "json"]);
+  requireOptions(options, ["reason"]);
+  if (Boolean(options.session) === Boolean(options.proposal))
+    throw cliError("revocation takes exactly one of --session or --proposal", EXIT.INVALID);
+  if (!options.reason.trim()) throw cliError("revocation requires a reason", EXIT.INVALID);
+  if (options.proposal) return revokeProposalMergeAuthorization(options);
   const sessionPath = path.resolve(options.session);
   let updated;
   try {
@@ -1827,17 +1832,14 @@ function mergeAuthorizationRevokeCommand(options) {
   // The record beside the approval audit makes the revocation outlive the
   // session: routing and merge-check read it for every later Dev session.
   const ledger = updated.merge_authorization;
-  const current = mergeAuthorization.readMergeRevocations(ledger.proposal.path);
+  let revocation;
   try {
-    if (current.error) throw new Error(`cannot read ${current.file}: ${current.error}`);
-    const next = mergeAuthorization.addRevocation(
-      current.value,
+    revocation = persistMergeRevocation(
       ledger,
       ledger.revoked.reason,
       ledger.revoked.revoked_at,
       updated.run_id
     );
-    if (next.changed) writeJsonFileAtomic(current.file, next.document, { fileMode: 0o600 });
   } catch (error) {
     throw cliError(
       `this session is revoked, but the durable revocation record was not written, so a new session from the same approval would not be: ${error.message}`,
@@ -1849,7 +1851,7 @@ function mergeAuthorizationRevokeCommand(options) {
     {
       session_path: sessionPath,
       revoked: updated.merge_authorization.revoked,
-      revocation_record: current.file,
+      revocation_record: revocation.file,
     },
     `Standing merge authorization revoked: ${updated.merge_authorization.revoked.reason}\n${
       updated.merge_authorization.revoked.cleared_authority
@@ -1858,6 +1860,69 @@ function mergeAuthorizationRevokeCommand(options) {
     }`
   );
   return EXIT.OK;
+}
+
+function revokeProposalMergeAuthorization(options) {
+  let ledger;
+  try {
+    const proposalPath = fs.realpathSync(path.resolve(options.proposal));
+    const projectRoot = findGitRoot(path.dirname(proposalPath));
+    if (!projectRoot || !mergeAuthorization.pmDirForProposal(proposalPath))
+      throw new Error("expected a canonical proposal under backlog/proposals in a Git worktree");
+    const { contract, approval } = require("./lib/proposal-schema").readApprovedProposal(
+      proposalPath,
+      { projectRoot, historicalEvidence: true, expectedSlug: path.basename(proposalPath, ".json") }
+    );
+    if (approval.merge_authorization?.status !== "granted")
+      throw new Error("this proposal has no granted standing merge authorization");
+    ledger = mergeAuthorization.buildSessionLedger(approval.merge_authorization, {
+      ...contract,
+      path: proposalPath,
+      decision_id: approval.decision_id,
+    });
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  }
+  let result;
+  try {
+    result = persistMergeRevocation(
+      ledger,
+      options.reason,
+      new Date().toISOString(),
+      ledger.record.groom_run_id
+    );
+  } catch (error) {
+    throw cliError(`could not write the proposal revocation: ${error.message}`, EXIT.RECORD_FAILED);
+  }
+  emit(
+    options,
+    {
+      proposal_path: ledger.proposal.path,
+      revoked: result.revoked,
+      revocation_record: result.file,
+    },
+    `Standing merge authorization revoked: ${result.revoked.reason}\n`
+  );
+  return EXIT.OK;
+}
+
+function persistMergeRevocation(ledger, reason, revokedAt, runId) {
+  const proposalPath = ledger.proposal.path;
+  const file = mergeAuthorization.revocationPathForProposal(proposalPath);
+  if (!file) throw new Error("the proposal path does not name a JSON proposal");
+  const unlock = acquireSessionLock(file);
+  try {
+    const current = mergeAuthorization.readMergeRevocations(proposalPath);
+    if (current.error) throw new Error(`cannot read ${file}: ${current.error}`);
+    const next = mergeAuthorization.addRevocation(current.value, ledger, reason, revokedAt, runId);
+    if (next.changed) writeJsonFileAtomic(file, next.document, { fileMode: 0o600 });
+    const revoked = mergeAuthorization.applyRevocationRecord(ledger, {
+      value: next.document,
+    }).revoked;
+    return { file, revoked };
+  } finally {
+    unlock();
+  }
 }
 
 // Decides whether the merge may proceed automatically and, with --record,
@@ -1978,7 +2043,7 @@ function deliveryRemoteRepository(root, session) {
   });
   if (!url) return unknown(`delivery remote ${remote} must have exactly one push URL`);
   try {
-    return { repository: require("./prepare-release").githubRepository(url), error: null };
+    return { ...require("./prepare-release").githubRemoteIdentity(url), error: null };
   } catch (error) {
     return unknown(`delivery remote ${remote}: ${error.message}`);
   }
@@ -2022,6 +2087,7 @@ function observePullRequest({
     };
   return require("./lib/github-merge-observation").readGithubMergeObservation({
     repository: contracted,
+    hostname: remote.hostname,
     prNumber: verifiedPrNumber(releaseTransaction),
   });
 }
@@ -2327,7 +2393,7 @@ function helpText() {
     "  follow-up-record --session <path> --key <fu_key> --state <pending|filed|merged|declined> [--tracker <linear|backlog> --ref <id> --action <created|occurrence-added>] [--into <fu_key>] [--scope <system|local>] [--json]",
     "  sweep (--session <path> | --source-dir <path>) [--remove] [--json]",
     "  merge-authorization --session <path> [--apply] [--json]",
-    "  merge-authorization-revoke --session <path> --reason <text> [--json]",
+    "  merge-authorization-revoke (--session <path> | --proposal <path>) --reason <text> [--json]",
     "  merge-check --session <path> --commit <sha> [--gates <gates.json>] [--root <worktree>] [--record] [--json]",
     "      reads the PR, branch protection and required checks from GitHub with gh api;",
     "      [--observation <pr-ci.json>] replaces that read for diagnosis and never allows a merge",

@@ -4939,16 +4939,15 @@ async function main() {
       flatten: true,
       filter: NETWORK_TARGET_FILTER,
     });
-    const initialPolicyDeadline = Date.now() + 5_000;
-    while (
-      (!mainTargetPolicyReady || activeTargetHandlers.size > 0) &&
-      Date.now() < initialPolicyDeadline
-    ) {
+    // Round-trip on the same CDP connection before waiting for the policy
+    // handlers it dispatched. Their protocol commands already have deadlines.
+    await browserClient.send("Target.getTargetInfo", { targetId: target.id });
+    while (activeTargetHandlers.size > 0) {
+      await Promise.all(activeTargetHandlers);
       await assertNetworkHealthy();
-      await sleep(10);
     }
     await assertNetworkHealthy();
-    if (!mainTargetPolicyReady || activeTargetHandlers.size > 0)
+    if (!mainTargetPolicyReady)
       throw new Error("browser target auto-attach policy did not become ready");
 
     await client.send("Page.enable");

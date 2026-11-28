@@ -16,7 +16,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { cleanGitEnv } = require("./git-env");
 const { isRfc3339DateTime } = require("./iso-time");
-const { gitCheckoutWithin, measureBytes } = require("./dev-session-storage");
+const {
+  gitCheckoutWithin,
+  inspectCheckoutStorage,
+  measureBytes,
+} = require("./dev-session-storage");
 const { readBoundedJsonFile } = require("./safe-json-file");
 
 const REMOVAL_BY_KIND = Object.freeze({
@@ -639,7 +643,18 @@ function closeWorktree(entry, ctx, dryRun) {
   if (inUse) return { outcome: "preserved", reason: inUse, bytes: 0 };
   const unsaved = unsavedWork(checked.real, ctx);
   if (unsaved) return { outcome: "preserved", reason: unsaved, bytes: 0 };
-  const bytes = measureBytes(checked.real);
+  // Ignored nested checkouts are invisible to git status. Check for them and
+  // count the removable bytes before asking Git to delete the tree.
+  const { checkout, bytes } = inspectCheckoutStorage(checked.real, {
+    ignoreRootGit: true,
+    measure: true,
+  });
+  if (checkout)
+    return {
+      outcome: "preserved",
+      reason: `contains another git checkout, or a folder that cannot be checked for one, at ${path.join(checked.real, checkout)}`,
+      bytes: 0,
+    };
   if (dryRun) return { outcome: "would-remove", reason: "clean worktree", bytes };
   // Never --force: git refuses anything it considers unclean, and no branch
   // is deleted.
@@ -673,11 +688,6 @@ function unsavedWork(real, ctx) {
   // usually ignored, so a worktree holding it is kept.
   if (holdsFiles(path.join(real, ".pm")))
     return "holds PM state in .pm; keep the evidence you need, then remove it";
-  // A separate clone or worktree in an ignored folder is invisible to git
-  // status here and would be deleted with its own unsaved work.
-  const checkout = gitCheckoutWithin(real, { ignoreRootGit: true });
-  if (checkout)
-    return `contains another git checkout, or a folder that cannot be checked for one, at ${path.join(real, checkout)}`;
   return null;
 }
 

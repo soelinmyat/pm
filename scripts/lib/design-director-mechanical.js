@@ -15,6 +15,7 @@ const path = require("node:path");
 const { GIT_DIFF_TRUST_CONFIG, gitExec } = require("./git-env");
 const { readProjectInput } = require("./project-file");
 const { decodePngRgba } = require("./media-inspect");
+const { isUiImpactPath } = require("./ui-impact");
 const { pathPatternMatcher, validateRepoRelativePattern } = require("./dev-work-units");
 
 const CHECKS_SCHEMA = "design-director-mechanical";
@@ -27,44 +28,8 @@ const MAX_HITS = 200;
 const CHECKS = new Set(["scope", "tokens", "neighbours"]);
 const CITE_KINDS = new Set(["token", "component", "decision", "screen"]);
 
-// A UI file is markup, a stylesheet, a native layout file, or any file under a
-// UI directory. The checks file can add patterns and exclude others.
-const DEFAULT_UI_FILES = Object.freeze([
-  ...[
-    "tsx",
-    "jsx",
-    "vue",
-    "svelte",
-    "astro",
-    "css",
-    "scss",
-    "sass",
-    "less",
-    "styl",
-    "pcss",
-    "html",
-    "htm",
-    "erb",
-    "haml",
-    "slim",
-    "hbs",
-    "handlebars",
-    "mustache",
-    "ejs",
-    "njk",
-    "twig",
-    "liquid",
-    "pug",
-    "xib",
-    "storyboard",
-  ].map((extension) => `**/*.${extension}`),
-  ...["components", "views", "screens", "pages", "layouts", "ui", "widgets", "styles", "theme"]
-    .flatMap((name) => [`**/${name}/**`, `**/${name[0].toUpperCase()}${name.slice(1)}/**`])
-    .filter((pattern, index, all) => all.indexOf(pattern) === index),
-]);
-
-// Never UI, whatever the extension: tests, stories, seed and fixture data,
-// docs, PM data, generated output, SVG assets and API routes.
+// The mechanical checks omit tests, fixtures, documentation, generated output,
+// standalone SVG assets, and API routes. Project configuration can override them.
 const NOT_UI_FILES = Object.freeze([
   "**/*.test.*",
   "**/*.spec.*",
@@ -138,13 +103,12 @@ function anyMatch(patterns) {
 }
 
 const isNotUi = anyMatch(NOT_UI_FILES);
-const isDefaultUi = anyMatch(DEFAULT_UI_FILES);
 const isTokenDefinition = anyMatch(TOKEN_DEFINITION_FILES);
 
 function isUiFile(file, config = {}) {
   if (anyMatch(config.exclude || [])(file)) return false;
   if (anyMatch(config.include || [])(file)) return true;
-  return !isNotUi(file) && isDefaultUi(file);
+  return !isNotUi(file) && isUiImpactPath(file);
 }
 
 // The first disposition that explains an item, as the kind and reference it
@@ -188,13 +152,27 @@ function checkScope({ changedFiles, surfaces, uiFiles = {}, dispositions = [], u
 // Added lines from a unified diff of one file, numbered in the new file.
 function parseAddedLines(diff) {
   const lines = [];
-  let next = null;
+  let next = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of String(diff).split("\n")) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) next = Number(hunk[1]);
-    else if (next === null || line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+")) lines.push({ line: next++, text: line.slice(1) });
-    else if (line.startsWith(" ")) next += 1;
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      next = Number(hunk[2]);
+      newLeft = Number(hunk[3] ?? 1);
+    } else if (oldLeft || newLeft) {
+      if (line.startsWith("+")) {
+        lines.push({ line: next++, text: line.slice(1) });
+        newLeft--;
+      } else if (line.startsWith(" ")) {
+        next++;
+        oldLeft--;
+        newLeft--;
+      } else if (line.startsWith("-")) {
+        oldLeft--;
+      }
+    }
   }
   return lines;
 }
@@ -549,14 +527,19 @@ function splitAddedLines(diff, files) {
   const chunks = new Map(files.map((file) => [file, []]));
   const unmatched = [];
   let current = null;
+  let headerSeen = false;
   let previous = "";
   for (const line of String(diff).split("\n")) {
-    const header = line.startsWith("+++ ") && previous.startsWith("--- ");
+    const header = !headerSeen && line.startsWith("+++ ") && previous.startsWith("--- ");
     previous = line;
-    if (line.startsWith("diff --git ")) current = null;
+    if (line.startsWith("diff --git ")) {
+      current = null;
+      headerSeen = false;
+    }
     // A header pair is "--- old" then "+++ new"; an added line that happens to
     // start with "++ " is content.
     else if (header) {
+      headerSeen = true;
       const file = headerPath(line);
       current = null;
       if (file === null) continue;
@@ -670,7 +653,6 @@ module.exports = {
   ALLOWED_RAW_VALUES,
   CHECKS_DIR,
   CHECKS_PATH,
-  DEFAULT_UI_FILES,
   NOT_UI_FILES,
   TOKEN_DEFINITION_FILES,
   checkNeighbours,

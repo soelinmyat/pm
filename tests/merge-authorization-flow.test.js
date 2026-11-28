@@ -481,6 +481,43 @@ test("a merge-check whose decision cannot be recorded exits 8, never as manual o
   }
 });
 
+test("a proposal can be revoked before routing any Dev session", () => {
+  const repo = makeRfcRepo();
+  try {
+    const prepared = groomForApproval(repo);
+    const approved = approve(repo, prepared);
+    assert.equal(approved.status, 0, approved.stderr);
+    const { session, merge_authorization_notice: notice } = JSON.parse(approved.stdout);
+    finishApproval(prepared, session);
+    const args = [
+      "merge-authorization-revoke",
+      "--proposal",
+      prepared.proposalPath,
+      "--reason",
+      "Owner will merge manually",
+      "--json",
+    ];
+    const revoked = runDev(args, repo.root);
+    assert.equal(revoked.status, 0, revoked.stderr);
+    assert.match(notice, /merge-authorization-revoke --proposal/);
+    const record = JSON.parse(revoked.stdout).revocation_record;
+    assert.equal(runDev(args, repo.root).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(record, "utf8")).revocations.length, 1);
+
+    const routed = devSessionFrom(repo, prepared.proposalPath);
+    assert.equal(routed.merge_authorization.revoked.reason, "Owner will merge manually");
+    const sessionPath = writeDevSession(repo, routed);
+    const checked = runDev(
+      ["merge-check", "--session", sessionPath, "--commit", repo.head(), "--json"],
+      repo.root
+    );
+    assert.equal(checked.status, 3, checked.stderr);
+    assert.ok(JSON.parse(checked.stdout).reasons.some((r) => r.code === "authorization-revoked"));
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("a revocation outlives its session: later Dev sessions from the same approval stay revoked", () => {
   const repo = makeRfcRepo();
   try {
@@ -707,11 +744,11 @@ test("merge-check reads PR and CI state from GitHub; an observation file never m
     assert.deepEqual(
       gh.calls().map((args) => args.join(" ")),
       [
-        "api repos/acme/widget",
-        "api repos/acme/widget/pulls/7",
-        "api repos/acme/widget/branches/main",
-        `api repos/acme/widget/commits/${head}/check-runs?per_page=100`,
-        `api repos/acme/widget/commits/${head}/status?per_page=100`,
+        "api repos/acme/widget --hostname github.com",
+        "api repos/acme/widget/pulls/7 --hostname github.com",
+        "api repos/acme/widget/branches/main --hostname github.com",
+        `api repos/acme/widget/commits/${head}/check-runs?per_page=100 --hostname github.com`,
+        `api repos/acme/widget/commits/${head}/status?per_page=100 --hostname github.com`,
       ]
     );
     let stored = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
@@ -818,7 +855,7 @@ test("merge-check reads the repository the delivery remote pushes to and refuses
     });
     codes = check();
     assert.ok(!codes.some((code) => code.startsWith("delivery-remote")), codes.join());
-    assert.equal(gh.calls()[0].join(" "), "api repos/acme/widget");
+    assert.equal(gh.calls()[0].join(" "), "api repos/acme/widget --hostname github.com");
   } finally {
     repo.cleanup();
   }
@@ -851,7 +888,7 @@ test("merge-check reads the session's delivery remote even with GIT_DIR inherite
     assert.equal(result.status, 1, result.stderr);
     const codes = JSON.parse(result.stdout).reasons.map((item) => item.code);
     assert.ok(!codes.some((code) => code.startsWith("delivery-remote")), codes.join());
-    assert.equal(gh.calls()[0].join(" "), "api repos/acme/widget");
+    assert.equal(gh.calls()[0].join(" "), "api repos/acme/widget --hostname github.com");
   } finally {
     fs.rmSync(other, { recursive: true, force: true });
     repo.cleanup();
