@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { execFileSync, spawnSync } = require("node:child_process");
 const { inspectHtmlArtifact } = require("../scripts/artifact-check.js");
 const {
   renderArtifact: renderArtifactInBrowser,
@@ -739,6 +740,47 @@ test("print keeps labels with their values, headings with their content and the 
   assert.match(print, /footer\s*\{[^}]*break-before:\s*avoid/);
   assert.ok(rule("footer").test(print));
 });
+
+test(
+  "each printed sheet identifies the proposal and its page number",
+  {
+    skip:
+      (!installedBrowser || spawnSync("pdftotext", ["-v"]).status !== 0) &&
+      "Chrome and Poppler are required",
+  },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "proposal-print-pages-"));
+    try {
+      const proposal = source().proposal;
+      proposal.title = 'Review "quoted" decisions';
+      const htmlPath = path.join(root, "proposal.html");
+      const outputPath = path.join(root, "proposal.pdf");
+      fs.writeFileSync(htmlPath, renderProposal(proposal).html);
+      runBrowserProbe(
+        {
+          browserPath: installedBrowser,
+          htmlPath,
+          outputPath,
+          viewport: { width: 794, height: 1123 },
+          action: "pdf",
+        },
+        "proposal print pagination"
+      );
+      const extracted = execFileSync("pdftotext", ["-layout", outputPath, "-"], {
+        encoding: "utf8",
+      });
+      const pages = extracted.split("\f").filter((page) => page.trim());
+      assert.ok(pages.length > 1);
+      pages.forEach((page, index) => {
+        const lines = page.trim().split("\n");
+        assert.ok(lines[0].includes(proposal.title), `running title on page ${index + 1}`);
+        assert.ok(lines.at(-1).includes(`Page ${index + 1} of ${pages.length}`));
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+);
 
 test("the reference proposal template is the renderer's output for the strong fixture", () => {
   // The gallery reference must show the markup the renderer emits today. Its

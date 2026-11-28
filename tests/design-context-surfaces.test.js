@@ -166,7 +166,13 @@ test("canonical proposals accept declared surfaces and show them to the approver
   assert.equal(result.ok, true, JSON.stringify(result.issues));
 
   const rendered = renderProposal(proposal, { version: "test" });
-  assert.match(rendered.html, /<strong>Surfaces in scope<\/strong>/);
+  assert.match(rendered.html, /<a href="#surfaces-in-scope">Surfaces in scope<\/a>/);
+  const visibleList = rendered.html.indexOf(
+    '<section class="reader-subsection" id="surfaces-in-scope">'
+  );
+  assert.ok(
+    visibleList > 0 && visibleList < rendered.html.indexOf('<details class="execution-disclosure">')
+  );
   assert.match(rendered.html, /Invoice filter bar/);
   assert.ok(
     renderedPaths(rendered.html).includes("apps/web/src/invoices/filter-bar.tsx"),
@@ -247,7 +253,7 @@ test("surface paths preserve consecutive separators and escape HTML", () => {
     ),
     expected
   );
-  assert.match(html, /<summary>[^<]+1 surface in scope<\/summary>/);
+  assert.match(html, /<h3>Surfaces in scope<\/h3>/);
 });
 
 test("proposals without surfaces render no surfaces section", () => {

@@ -108,13 +108,17 @@ function renderHtml(proposal, identity) {
     }),
   };
   const groups = proposalReaderGroups(proposal, identity);
+  const printTitle = `${proposal.title} · Revision ${proposal.revision}`
+    .replace(/\s+/g, " ")
+    .replace(/["\\<]/g, (character) => `\\${character.codePointAt(0).toString(16)} `);
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${h(proposal.title)} — Product proposal</title>
-<script id="pm-artifact" type="application/json">${safeJson(metadata)}</script><style>${css}</style></head>
+<script id="pm-artifact" type="application/json">${safeJson(metadata)}</script><style>${css}</style>
+<style id="proposal-print-title">@page { @top-left { content: "${printTitle}"; } }</style></head>
 <body data-proposal-revision="${proposal.revision}" data-content-sha256="${h(identity.contentSha256)}" data-source-sha256="${h(identity.sourceSha256)}">
 <a class="skip-link" href="#content">Skip to content</a>
-<div class="reader-layout"><details class="reader-navigation"><summary>In this proposal</summary><nav class="reader-nav" aria-label="Proposal sections">${readerNavigation(groups)}</nav></details>
+<div class="reader-layout"><details class="reader-navigation"><summary>Browse proposal sections</summary><nav class="reader-nav" aria-label="Proposal sections">${readerNavigation(groups)}</nav></details>
 <main class="page" id="content">
 <header class="masthead"><span class="masthead-id">${h(proposal.id)}</span><div class="masthead-meta"><a class="status-mark" data-pm-lifecycle href="#decision-action" aria-label="${h(approval)}; go to decision status">${h(approval)}</a><span>Revision ${proposal.revision}</span><span>Priority ${h(proposal.priority)}</span><span>Size ${h(proposal.size)}</span></div></header>
 <div class="title-block"><h1>${h(proposal.title)}</h1><p class="lede">${h(proposal.outcome)}</p></div>
@@ -127,10 +131,7 @@ ${groups.map((group) => `<section id="${group.id}"><h2>${h(group.title)}</h2>${g
 function proposalReaderGroups(proposal, identity) {
   // Source text stays exact; readability comes from authoring and grouping, never truncation.
   const body = (value) => `<p>${h(value)}</p>`;
-  const count = proposal.design_context?.surfaces?.length || 0;
-  const surfaceSummary = count
-    ? ` · ${count} ${count === 1 ? "surface" : "surfaces"} in scope`
-    : "";
+  const surfaces = proposal.design_context?.surfaces;
   const subordinate = (html) =>
     html.replace(/<h3>/g, '<p class="reader-label"><strong>').replace(/<\/h3>/g, "</strong></p>");
   return [
@@ -158,6 +159,9 @@ function proposalReaderGroups(proposal, identity) {
           body: body(proposal.decision_brief.problem) + body(proposal.decision_brief.why_now),
         },
         { id: "scope", title: "Scope", body: scopeHtml(proposal) },
+        ...(surfaces?.length
+          ? [{ id: "surfaces-in-scope", title: "Surfaces in scope", body: surfacesHtml(surfaces) }]
+          : []),
         { id: "feasibility", title: "Risks and safeguards", body: risksHtml(proposal) },
         {
           id: "open-q",
@@ -190,7 +194,7 @@ function proposalReaderGroups(proposal, identity) {
       id: "execution-contract",
       title: "Execution Contract",
       disclosure: "execution-disclosure",
-      summary: `Read requirements, acceptance criteria, and design constraints${surfaceSummary}`,
+      summary: "Read requirements, acceptance criteria, and design constraints",
       children: [
         { id: "requirements", title: "Requirements", body: requirementsListHtml(proposal) },
         { id: "usecases", title: "Acceptance criteria", body: requirementsHtml(proposal) },
@@ -327,7 +331,7 @@ ${valueDecisionMarkdown(proposal.decision_brief.value_decision)}
 ${mdList(proposal.scope.in_scope, "statement")}
 
 ### Non-goals
-${mdList(proposal.scope.non_goals, "statement")}
+${mdList(proposal.scope.non_goals, "statement")}${surfacesMarkdown(proposal.design_context?.surfaces)}
 
 ### Requirements
 ${mdList(proposal.requirements, "statement")}
@@ -376,15 +380,14 @@ function designContextHtml(proposal) {
 <h3>Preview identity</h3>${context.app_preview ? appPreviewIdentityHtml(context.app_preview) : prototypeIdentityHtml(context.prototype)}
 <h3>Critical states</h3>${listOrEmptyHtml(context.critical_states)}
 <h3>Experience invariants</h3>${listOrEmptyHtml(context.experience_invariants)}
-<h3>Visual invariants</h3>${listOrEmptyHtml(context.visual_invariants)}${surfacesHtml(context.surfaces)}`;
+<h3>Visual invariants</h3>${listOrEmptyHtml(context.visual_invariants)}`;
 }
 
 function surfacesHtml(surfaces) {
-  if (!surfaces) return "";
   const rows = surfaces.map(
     (surface) => `<li>${h(surface.name)}${surface.paths.map(surfacePathHtml).join("")}</li>`
   );
-  return `\n<h3>Surfaces in scope</h3><ul>${rows.join("")}</ul>`;
+  return `<ul>${rows.join("")}</ul>`;
 }
 
 // Keep separators with the preceding text. Pieces wrap at slash or hyphen
@@ -453,7 +456,7 @@ ${markdownListOrEmpty(context.critical_states)}
 ${markdownListOrEmpty(context.experience_invariants)}
 
 ### Visual invariants
-${markdownListOrEmpty(context.visual_invariants)}${surfacesMarkdown(context.surfaces)}`;
+${markdownListOrEmpty(context.visual_invariants)}`;
 }
 
 function approvalStateMatches(proposal, contentSha256, state) {

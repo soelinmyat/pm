@@ -618,7 +618,7 @@
     user-select: none;
   }
   summary::-webkit-details-marker { display: none; }
-  summary::before { content: '▸ '; color: var(--ink-4); }
+  summary::before { content: '▸ '; color: var(--ink-2); margin-inline-end: .3em; }
   details[open] > summary::before { content: '▾ '; }
   .appendix-disclosure {
     max-width: var(--wide);
@@ -849,17 +849,24 @@
 /* Keep navigation available without putting a long index before mobile content. */
 .reader-navigation{position:sticky;top:24px;max-height:calc(100vh - 48px);overflow:auto;margin:0;min-width:0}
 .reader-navigation>.reader-nav{position:static;max-height:none;margin:0}
-.reader-navigation>summary{font:600 15px/1.5 system-ui,sans-serif;cursor:pointer;padding:12px 0}
+.reader-navigation>summary{display:flex;align-items:center;gap:var(--space-2);font:600 .95rem/1.5 var(--sans);color:var(--ink);cursor:pointer;min-height:44px;padding:12px 0;text-transform:none;letter-spacing:normal}
 @media(min-width:901px){.reader-navigation>summary{display:none}.reader-navigation::details-content{content-visibility:visible;display:block;height:auto}.reader-navigation:not([open])>.reader-nav{display:block}}
 @media(max-width:900px){.reader-navigation{position:static;max-height:none;margin:0 0 24px;border-bottom:1px solid #d8ded6}.reader-navigation>.reader-nav{padding:12px 0}.reader-nav-groups{gap:12px}}
 @media print{.reader-navigation,.skip-link{display:none!important}h2,h3,.section-header,.reader-label{break-after:avoid}p,li{orphans:3;widows:3}}
 
+@page {
+  margin: 16mm 14mm;
+  @top-left { font: 9pt var(--sans); color: var(--ink-2); }
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 9pt var(--sans); color: var(--ink-2); }
+}
+
 /* Print pagination: a label stays with its value, a heading or disclosure label with the start of its content, a short card in one piece, and the footer with the last section. */
 @media print{.execution-disclosure>summary,.appendix-disclosure>summary{break-after:avoid}.label-value{display:inline-block;max-width:100%;break-inside:avoid}p:has(+ table),p:has(+ ul),p:has(+ ol),p:has(+ .annotation),p:has(+ .scope){break-after:avoid}.annotation,.usecase,.persona,.open-q,tr,.resolved-q,.scope-col,.decision-integrity,dl{break-inside:avoid}footer{break-before:avoid;break-inside:avoid}}
-</style></head>
+</style>
+<style id="proposal-print-title">@page { @top-left { content: "Structured Groom proposals · Revision 1"; } }</style></head>
 <body data-proposal-revision="1" data-content-sha256="sha256:49189c5eeeb43cf037e8bc00042b37be891e5db4ba4169060a9ca5ce1eb4bcb7" data-source-sha256="sha256:d719392ee10afefee8988d9d0b49891abd76dc11f06fcd28278c2560527307c6">
 <a class="skip-link" href="#content">Skip to content</a>
-<div class="reader-layout"><details class="reader-navigation"><summary>In this proposal</summary><nav class="reader-nav" aria-label="Proposal sections"><ul class="reader-nav-groups"><li><a href="#decision-brief">Overview</a><ul><li><a href="#recommendation">Recommendation</a></li><li><a href="#problem">Problem and timing</a></li><li><a href="#scope">Scope</a></li><li><a href="#feasibility">Risks and safeguards</a></li><li><a href="#open-q">Decisions</a></li></ul></li><li><a href="#mockups">Mockups</a><ul><li><a href="#prototype">Interaction prototype</a></li></ul></li><li><a href="#execution-contract">Execution Contract</a><ul><li><a href="#requirements">Requirements</a></li><li><a href="#usecases">Acceptance criteria</a></li><li><a href="#edge">Edge cases</a></li><li><a href="#flow">Design requirements</a></li><li><a href="#handoff">Dependencies and constraints</a></li></ul></li><li><a href="#evaluation">Evaluation</a><ul><li><a href="#metrics">Success metrics</a></li><li><a href="#competitive">Alternatives</a></li></ul></li><li><a href="#appendix">Evidence and review</a><ul><li><a href="#jtbd">Users and jobs</a></li><li><a href="#evidence">Evidence provenance</a></li><li><a href="#assumptions">Assumptions and confidence</a></li><li><a href="#status">Review and approval</a></li></ul></li></ul></nav></details>
+<div class="reader-layout"><details class="reader-navigation"><summary>Browse proposal sections</summary><nav class="reader-nav" aria-label="Proposal sections"><ul class="reader-nav-groups"><li><a href="#decision-brief">Overview</a><ul><li><a href="#recommendation">Recommendation</a></li><li><a href="#problem">Problem and timing</a></li><li><a href="#scope">Scope</a></li><li><a href="#feasibility">Risks and safeguards</a></li><li><a href="#open-q">Decisions</a></li></ul></li><li><a href="#mockups">Mockups</a><ul><li><a href="#prototype">Interaction prototype</a></li></ul></li><li><a href="#execution-contract">Execution Contract</a><ul><li><a href="#requirements">Requirements</a></li><li><a href="#usecases">Acceptance criteria</a></li><li><a href="#edge">Edge cases</a></li><li><a href="#flow">Design requirements</a></li><li><a href="#handoff">Dependencies and constraints</a></li></ul></li><li><a href="#evaluation">Evaluation</a><ul><li><a href="#metrics">Success metrics</a></li><li><a href="#competitive">Alternatives</a></li></ul></li><li><a href="#appendix">Evidence and review</a><ul><li><a href="#jtbd">Users and jobs</a></li><li><a href="#evidence">Evidence provenance</a></li><li><a href="#assumptions">Assumptions and confidence</a></li><li><a href="#status">Review and approval</a></li></ul></li></ul></nav></details>
 <main class="page" id="content">
 <header class="masthead"><span class="masthead-id">proposal:structured-groom</span><div class="masthead-meta"><a class="status-mark" data-pm-lifecycle href="#decision-action" aria-label="Draft; go to decision status">Draft</a><span>Revision 1</span><span>Priority high</span><span>Size L</span></div></header>
 <div class="title-block"><h1>Structured Groom proposals</h1><p class="lede">Teams can approve and hand off one auditable product contract.</p></div>
