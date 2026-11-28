@@ -171,8 +171,13 @@ test("mechanical scope uses the shared UI path classifier outside its explicit e
 });
 
 test("mechanical checks include rendered Markdown routes and omit documentation", () => {
-  const routes = ["src/app/guide/page.mdx", "src/app/help/page.md"];
-  const docs = ["docs/guide.mdx", "src/components/guide.mdx"];
+  const routes = [
+    "src/app/guide/page.mdx",
+    "src/app/help/page.md",
+    "src/pages/guide.mdx",
+    "src/components/banner.mdx",
+  ];
+  const docs = ["docs/guide.mdx", "src/components/README.md"];
   const files = [...routes, ...docs];
   for (const file of routes) assert.equal(isUiFile(file), isUiImpactPath(file), file);
   assert.deepEqual(

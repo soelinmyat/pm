@@ -54,10 +54,6 @@ function isFrontendRouteModule(file) {
   return !BACKEND_ROUTE_CONTEXT_RE.test(file.slice(0, match.index));
 }
 
-function isRenderedMarkdownPath(file) {
-  return NEXT_APP_ROUTER_MARKUP_RE.test(file);
-}
-
 function isUiImpactPath(file) {
   if (typeof file !== "string" || KB_ARTIFACT_PATH_RE.test(file)) return false;
   // Plain repository documentation is not a rendered UI merely because it
@@ -72,7 +68,7 @@ function isUiImpactPath(file) {
   if (UI_TOKEN_DATA_RE.test(file)) return true;
   if (UI_TEMPLATE_MARKUP_RE.test(file)) return true;
   if (UI_ASSET_RE.test(file)) return true;
-  if (isRenderedMarkdownPath(file)) return true;
+  if (NEXT_APP_ROUTER_MARKUP_RE.test(file)) return true;
   if (
     APPLE_UI_RE.test(file) ||
     APPLE_UI_NAMED_FILE_RE.test(file) ||
@@ -98,4 +94,4 @@ function isUiImpactPath(file) {
   );
 }
 
-module.exports = { isRenderedMarkdownPath, isUiImpactPath };
+module.exports = { isUiImpactPath };
