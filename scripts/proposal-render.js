@@ -127,6 +127,10 @@ ${groups.map((group) => `<section id="${group.id}"><h2>${h(group.title)}</h2>${g
 function proposalReaderGroups(proposal, identity) {
   // Source text stays exact; readability comes from authoring and grouping, never truncation.
   const body = (value) => `<p>${h(value)}</p>`;
+  const count = proposal.design_context?.surfaces?.length || 0;
+  const surfaceSummary = count
+    ? ` · ${count} ${count === 1 ? "surface" : "surfaces"} in scope`
+    : "";
   const subordinate = (html) =>
     html.replace(/<h3>/g, '<p class="reader-label"><strong>').replace(/<\/h3>/g, "</strong></p>");
   return [
@@ -186,7 +190,7 @@ function proposalReaderGroups(proposal, identity) {
       id: "execution-contract",
       title: "Execution Contract",
       disclosure: "execution-disclosure",
-      summary: "Read requirements, acceptance criteria, and design constraints",
+      summary: `Read requirements, acceptance criteria, and design constraints${surfaceSummary}`,
       children: [
         { id: "requirements", title: "Requirements", body: requirementsListHtml(proposal) },
         { id: "usecases", title: "Acceptance criteria", body: requirementsHtml(proposal) },
@@ -383,22 +387,23 @@ function surfacesHtml(surfaces) {
   return `\n<h3>Surfaces in scope</h3><ul>${rows.join("")}</ul>`;
 }
 
-// Each path is a line of its own, built from one box per segment. A segment
-// that fits moves to the next line whole. A segment wider than the line
-// breaks only between its pieces: just after a slash, which ends the previous
-// piece, or just before a hyphen, which starts the next. So no line starts
-// with a slash or ends with a hyphen, and print text keeps every character.
-// Only a single piece wider than the line breaks inside itself.
+// Keep separators with the preceding text. Pieces wrap at slash or hyphen
+// boundaries and the filename can share the final line with its directory.
 function surfacePathHtml(pattern) {
-  const parts = pattern.split("/");
-  const segments = parts.map((segment, index) => {
-    const slash = index < parts.length - 1 ? "/" : "";
-    const pieces = segment.split(/(?=-)/);
-    pieces[pieces.length - 1] += slash;
-    const html = pieces.map((piece) => `<span class="surface-path-piece">${h(piece)}</span>`);
-    return `<span class="surface-path-segment">${html.join("")}</span>`;
-  });
-  return `<code class="surface-path">${segments.join("")}</code>`;
+  const parts = pattern.match(/[^/]+\/+|[^/]+|\/+/g) || [];
+  const segments = parts.map((part) => part.split(/(?<=-)(?![-/]|$)/));
+  const directory = segments.at(-2);
+  const filename = segments.at(-1);
+  let tail = "";
+  const pieceHtml = (piece) => `<span class="surface-path-piece">${h(piece)}</span>`;
+  if (directory?.length > 1 && !filename.at(-1).endsWith("/")) {
+    const pieces = [directory.pop(), ...segments.pop()];
+    tail = `<span class="surface-path-tail">${pieces.map(pieceHtml).join("")}</span>`;
+  }
+  const body = segments.map(
+    (segment) => `<span class="surface-path-segment">${segment.map(pieceHtml).join("")}</span>`
+  );
+  return `<code class="surface-path">${body.join("")}${tail}</code>`;
 }
 
 function surfacesMarkdown(surfaces) {
@@ -678,7 +683,7 @@ function evidenceHtml(proposal) {
     proposal.source.lineage.map((item) => [item.id, item.path, item.sha256]),
     { className: "source-lineage" }
   );
-  return `<h3>Evidence provenance</h3>${evidence}<h3>Source lineage</h3>${lineage}`;
+  return `${evidence}<h3>Source lineage</h3>${lineage}`;
 }
 
 function evidenceMarkdown(proposal) {

@@ -96,7 +96,7 @@ test("proposal renderer is byte-deterministic and binds both projections to cano
   assert.match(first.html, /\.masthead \{[\s\S]*position: sticky/);
   assert.match(
     first.html,
-    /\.masthead-meta \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, max-content\)/
+    /\.masthead-meta \{[^}]*display: flex;[^}]*align-items: center;[^}]*flex-wrap: wrap/
   );
   assert.match(
     first.html,
@@ -356,12 +356,20 @@ test(
 );
 
 test(
-  "execution-contract cells use the full row width at the narrow viewport",
+  "execution-contract cells and surface paths fit at the narrow viewport",
   { skip: !installedBrowser && "Chromium is not installed" },
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "proposal-execution-contract-browser-"));
     try {
       const input = source();
+      input.proposal.design_context.surfaces = [
+        {
+          name: "Schedule editor",
+          paths: [
+            "apps/web/src/organisation-level-payment-preferences-recurring-invoice-export-schedule-editor-components/index.ts",
+          ],
+        },
+      ];
       const rendered = renderProposal(input.proposal, {
         sourceBytes: input.bytes,
         sourcePath: "pm/backlog/proposals/structured-groom.json",
@@ -377,7 +385,10 @@ test(
           expression: `(() => {
             document.querySelector(".execution-disclosure").open = true;
             const rows = [...document.querySelectorAll("#edge tbody tr")];
-            return rows.map((row) => ({
+            const pieces = [...document.querySelectorAll(".surface-path-piece")];
+            const lastLine = pieces.at(-1).getBoundingClientRect().top;
+            return { lastLine: pieces.filter(piece => piece.getBoundingClientRect().top === lastLine)
+              .map(piece => piece.textContent).join(""), rows: rows.map((row) => ({
               rowWidth: row.getBoundingClientRect().width,
               cells: [...row.querySelectorAll("td")].map((cell) => ({
                 display: getComputedStyle(cell).display,
@@ -385,12 +396,13 @@ test(
                 beforeDisplay: getComputedStyle(cell, "::before").display,
                 width: cell.getBoundingClientRect().width,
               })),
-            }));
+            })) };
           })()`,
         },
         "narrow execution-contract layout probe"
       );
-      const rows = JSON.parse(result.stdout);
+      const { rows, lastLine } = JSON.parse(result.stdout);
+      assert.match(lastLine, /components\/index\.ts$/);
       assert.ok(rows.length > 0);
       for (const row of rows) {
         assert.equal(row.cells.length, 2);
@@ -710,6 +722,12 @@ test("print keeps labels with their values, headings with their content and the 
     /\.execution-disclosure\s*>\s*summary,\s*\.appendix-disclosure\s*>\s*summary\s*\{[^}]*break-after:\s*avoid/
   );
   assert.match(print, /p:has\(\+ table\)[^{]*\{[^}]*break-after:\s*avoid/);
+  assert.match(print, /summary::before\s*\{[^}]*content:\s*none\s*!important/);
+  assert.equal(
+    [...html.matchAll(/>Evidence provenance<\//g)].length,
+    2,
+    "one nav label and one heading"
+  );
   // Short cards stay whole.
   for (const card of [".annotation", ".usecase", ".persona", ".open-q", ".resolved-q", "tr"])
     assert.match(
