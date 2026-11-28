@@ -50,7 +50,6 @@ const NOT_UI_FILES = Object.freeze([
   "**/factories/**",
   "**/mocks/**",
   "**/__mocks__/**",
-  "**/README.md",
   "docs/**",
   ".pm/**",
   "pm/**",
@@ -65,6 +64,7 @@ const NOT_UI_FILES = Object.freeze([
   "**/pages/api/**",
   "**/app/api/**",
 ]);
+const README_PATH = /(^|\/)readme\.(mdx?|markdown)$/i;
 
 // Where raw values are expected: the files that define the tokens.
 const TOKEN_DEFINITION_FILES = Object.freeze([
@@ -107,7 +107,7 @@ const isTokenDefinition = anyMatch(TOKEN_DEFINITION_FILES);
 function isUiFile(file, config = {}) {
   if (anyMatch(config.exclude || [])(file)) return false;
   if (anyMatch(config.include || [])(file)) return true;
-  return !isNotUi(file) && isUiImpactPath(file);
+  return !README_PATH.test(file) && !isNotUi(file) && isUiImpactPath(file);
 }
 
 // The first disposition that explains an item, as the kind and reference it

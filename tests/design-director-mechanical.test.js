@@ -177,7 +177,14 @@ test("mechanical checks include rendered Markdown routes and omit documentation"
     "src/pages/guide.mdx",
     "src/components/banner.mdx",
   ];
-  const docs = ["docs/guide.mdx", "src/components/README.md"];
+  const docs = [
+    "docs/guide.mdx",
+    "src/components/README.md",
+    "src/components/ReadMe.md",
+    "src/views/readme.md",
+    "src/components/README.MDX",
+    "src/components/readme.markdown",
+  ];
   const files = [...routes, ...docs];
   for (const file of routes) assert.equal(isUiFile(file), isUiImpactPath(file), file);
   assert.deepEqual(
