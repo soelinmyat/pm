@@ -106,3 +106,57 @@ test("verification reuses only retained passing results with current complete id
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an oversized source inventory runs all checks fresh at baseline and final", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-verification-large-"));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    const oid = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: "fixture\n",
+      encoding: "utf8",
+    }).trim();
+    const entries = Array.from(
+      { length: 20_001 },
+      (_, i) => `100644 ${oid}\tfixture/${i}.js\0`
+    ).join("");
+    execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: root, input: entries });
+    fs.mkdirSync(path.join(root, ".git", "evidence"));
+    fs.writeFileSync(path.join(root, ".git", "evidence", "pass.log"), "passed\n");
+    const prior = [
+      {
+        key: null,
+        status: "passed",
+        artifact: {
+          path: ".git/evidence/pass.log",
+          sha256: crypto.createHash("sha256").update("passed\n").digest("hex"),
+        },
+      },
+    ];
+    const input = {
+      risk: "high",
+      executable_change: true,
+      repository_commands: ["npm test"],
+      focused_commands: ["node --test tests/parser.test.js"],
+      environment: { node: process.version },
+      dependencies: { installed_tree: "known-digest" },
+    };
+    for (const stage of ["baseline", "final"]) {
+      const plan = buildVerificationPlan({ ...input, stage }, { root, prior });
+      assert.equal(plan.identities.source, null);
+      assert.deepEqual(
+        plan.checks.map(({ command, mandatory, action, key }) => [command, mandatory, action, key]),
+        [
+          ["npm test", true, "run", null],
+          ["node --test tests/parser.test.js", false, "run", null],
+        ]
+      );
+      assert.equal(
+        plan.checks.some(({ receipt }) => receipt),
+        false
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

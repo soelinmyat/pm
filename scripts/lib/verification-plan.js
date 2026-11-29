@@ -16,7 +16,8 @@ function sourceIdentity(root) {
         .filter(Boolean)
     ),
   ].sort();
-  if (names.length > 20_000) throw new Error("verification source inventory exceeds budget");
+  // Bound fingerprinting, not verification. Oversized inventories cannot reuse old results.
+  if (names.length > 20_000) return null;
   const digest = crypto.createHash("sha256");
   for (const name of names) {
     digest.update(JSON.stringify(name));
