@@ -209,11 +209,11 @@ Skip this step silently when the session has no Design Director report.
 
 ### Step 6d: State how the merge was decided
 
-Read `session.json` `merge_authorization.decisions`. When the last decision is `merge`, open the retro summary with:
+Read `session.json` `merge_authorization.decisions` and the release transaction’s `effects.merge`. Open with the automatic-merge wording only when the last decision is `merge` and this effect is `verified`. Its receipt must report `MERGED` for the same PR and head as the decision, with a verified merge SHA. Then write:
 
 > Merged automatically, with no human review of the merge, under the standing authorization {approved_by} gave at {approved_at} when approving {proposal_id} revision {revision}. merge-check passed at {commit}: CI {ci.status} ({check names}), gates {name: status at commit, each}, Design Director {verdict} ({report path}) with mechanical checks {pass|fail}.
 
-Take each value from that decision's `evidence`. When the last decision is `refuse`, say the work was not merged, list every reason code and message, and name the open PR. When there is no decision, say nothing about it.
+Take the authorization and checks from the decision's `evidence` and the merge SHA from the verified receipt. If the merge check passed but the effect is unverified, report the passing check and the observed PR status. If the last decision is `refuse`, list its reason codes and messages and report the observed PR status. When there is no decision, omit the standing-authorization summary.
 
 ---
 

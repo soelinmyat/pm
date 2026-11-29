@@ -223,14 +223,18 @@ function validateIntent(intent, session, branch) {
 }
 
 function githubRepository(url) {
+  return githubRemoteIdentity(url).repository;
+}
+
+function githubRemoteIdentity(url) {
   const patterns = [
-    /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/,
-    /^ssh:\/\/git@github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/,
-    /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/,
+    /^git@(github\.com):([^/]+)\/([^/]+?)(?:\.git)?$/,
+    /^ssh:\/\/git@(github\.com)\/([^/]+)\/([^/]+?)(?:\.git)?$/,
+    /^https:\/\/(github\.com)\/([^/]+)\/([^/]+?)(?:\.git)?$/,
   ];
   for (const pattern of patterns) {
     const match = url.match(pattern);
-    if (match) return `${match[1]}/${match[2]}`;
+    if (match) return { hostname: match[1], repository: `${match[2]}/${match[3]}` };
   }
   throw new Error("delivery remote is not a supported GitHub repository URL");
 }
@@ -307,6 +311,7 @@ if (require.main === module) process.exitCode = main();
 module.exports = {
   VERSION_FILES,
   githubRepository,
+  githubRemoteIdentity,
   main,
   nextVersionFor,
   parseArgs,

@@ -74,9 +74,9 @@ function classifyFailure(endpoint, result) {
   return new ReadError("github-read-failed", `gh api ${endpoint} failed: ${tail}`);
 }
 
-function api(runGh, sleep, endpoint) {
+function api(runGh, sleep, hostname, endpoint) {
   let result = null;
-  runGhWithRetry(["api", endpoint], {
+  runGhWithRetry(["api", endpoint, "--hostname", hostname], {
     sleep,
     runGh: (args) => {
       result = runGh(args);
@@ -180,6 +180,7 @@ function latestPerContext(runs, required) {
 
 function readGithubMergeObservation({
   repository,
+  hostname = "github.com",
   prNumber,
   runGh = defaultRunGh,
   now = () => new Date().toISOString(),
@@ -195,7 +196,7 @@ function readGithubMergeObservation({
   if (!Number.isSafeInteger(prNumber) || prNumber < 1)
     return fail(new ReadError("pr-unknown", "the release transaction names no verified PR number"));
   const observedAt = now();
-  const get = (endpoint) => api(runGh, sleep, endpoint);
+  const get = (endpoint) => api(runGh, sleep, hostname, endpoint);
   try {
     const repo = get(`repos/${repository}`);
     let pr = get(`repos/${repository}/pulls/${prNumber}`);

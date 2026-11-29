@@ -800,7 +800,10 @@ test("merge-check reads the PR, protection and checks from GitHub and merges on 
   assert.equal(result.evidence.observation_source, "github");
   assert.equal(result.evidence.ci.status, "passed");
   assert.deepEqual(
-    calls.map((args) => args.join(" ")),
+    calls.map((args) => {
+      assert.deepEqual(args.slice(2), ["--hostname", "github.com"]);
+      return args.slice(0, 2).join(" ");
+    }),
     [
       "api repos/acme/widget",
       "api repos/acme/widget/pulls/42",
@@ -1169,7 +1172,10 @@ test("a transient GitHub server error is retried before the read refuses", () =>
   });
   assert.equal(read.error, null, JSON.stringify(read.error));
   assert.equal(read.observation.head_oid, COMMIT);
-  assert.deepEqual(calls.slice(0, 2), ["api repos/acme/widget", "api repos/acme/widget"]);
+  assert.deepEqual(calls.slice(0, 2), [
+    "api repos/acme/widget --hostname github.com",
+    "api repos/acme/widget --hostname github.com",
+  ]);
   assert.equal(waits.length, 1);
 
   // A persistent 5xx is retried three times, then refuses.

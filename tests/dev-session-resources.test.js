@@ -9,7 +9,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
 
 const {
   buildContext,
@@ -548,6 +549,32 @@ test("close removes clean worktrees, preserves dirty ones and never deletes a br
   }
 });
 
+test("worktree close measures bytes during the nested checkout scan", (t) => {
+  const repo = makeRepo();
+  try {
+    const sessionPath = repo.init("measure-worktree");
+    const target = path.join(repo.root, ".worktrees", "clean");
+    git(repo.root, ["worktree", "add", "-q", target, "-b", "feat/clean"]);
+    const entry = addOk(repo, sessionPath, ["--kind", "worktree", "--path", target]);
+    const expectedBytes = [".git", ".gitignore", "README.md"].reduce(
+      (total, file) => total + fs.statSync(path.join(target, file)).size,
+      0
+    );
+    const ctx = buildContext({ session: readJson(sessionPath), sessionPath });
+    const readdirSync = fs.readdirSync;
+    let visits = 0;
+    t.mock.method(fs, "readdirSync", (directory, options) => {
+      if (directory === target) visits++;
+      return readdirSync(directory, options);
+    });
+    const { report } = closeLedger([entry], ctx, { dryRun: true });
+    assert.equal(report.bytes_to_free, expectedBytes);
+    assert.equal(visits, 1);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("close keeps a clean worktree that holds another checkout in an ignored folder", () => {
   const repo = makeRepo();
   try {
@@ -604,7 +631,7 @@ test("close signals only the registered process and treats a reused or stale pid
     process.kill(stale, "SIGKILL");
     assert.ok(waitDead(stale));
     const session = readJson(sessionPath);
-    session.resources[2].started_at = "Thu Jan  1 00:00:00 1970";
+    session.resources[2].started_at = "1970-01-01T00:00:00.000Z";
     fs.writeFileSync(sessionPath, JSON.stringify(session));
 
     const dry = close(repo, sessionPath, ["--dry-run"]);
@@ -625,6 +652,86 @@ test("close signals only the registered process and treats a reused or stale pid
     assert.ok(alive(reused), "a pid whose identity changed is never signalled");
   } finally {
     for (const pid of pids) killQuietly(pid);
+    repo.cleanup();
+  }
+});
+
+test("close recognizes a process registered in another time zone", () => {
+  if (process.platform === "win32") return;
+  const repo = makeRepo();
+  const pid = startDetachedSleep();
+  try {
+    const sessionPath = repo.init("process-time-zone");
+    const processArgs = ["--kind", "process", "--pid", String(pid)];
+    const registered = addOk(repo, sessionPath, processArgs, { env: { TZ: "Pacific/Honolulu" } });
+    const duplicate = add(repo, sessionPath, processArgs, { env: { TZ: "UTC" } });
+    const closed = close(repo, sessionPath, [], { env: { TZ: "UTC" } });
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal(closed.report.entries[0].outcome, "removed");
+    assert.ok(waitDead(pid));
+    assert.equal(JSON.parse(duplicate.stdout).resource.id, registered.id);
+    assert.equal(JSON.parse(duplicate.stdout).idempotent, true);
+  } finally {
+    killQuietly(pid);
+    repo.cleanup();
+  }
+});
+
+test("close escalates to SIGKILL when the registered process ignores SIGTERM", async (t) => {
+  if (process.platform === "win32") return;
+  const repo = makeRepo();
+  t.after(() => repo.cleanup());
+  const child = spawn(process.execPath, [
+    "-e",
+    "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 60000);",
+  ]);
+  const exited = once(child, "exit");
+  t.after(() => child.kill("SIGKILL"));
+  await once(child.stdout, "data");
+  const sessionPath = repo.init("process-escalation");
+  addOk(repo, sessionPath, ["--kind", "process", "--pid", String(child.pid)]);
+  const closed = close(repo, sessionPath, [], { env: { PM_DEV_CLOSE_GRACE_MS: "100" } });
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(closed.report.entries[0].outcome, "removed");
+  assert.match(closed.report.entries[0].reason, /SIGKILL after SIGTERM/);
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+});
+
+test("close preserves an ambiguous legacy process entry and can close it in its original zone", () => {
+  if (process.platform === "win32") return;
+  const repo = makeRepo();
+  const pid = startDetachedSleep();
+  try {
+    const sessionPath = repo.init("legacy-process-time-zone");
+    const originalZone = { TZ: "Pacific/Honolulu" };
+    addOk(repo, sessionPath, ["--kind", "process", "--pid", String(pid)], { env: originalZone });
+    const session = readJson(sessionPath);
+    session.resources[0].started_at = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, ...originalZone, LC_ALL: "C" },
+    }).trim();
+    fs.writeFileSync(sessionPath, JSON.stringify(session));
+
+    const again = add(repo, sessionPath, ["--kind", "process", "--pid", String(pid)], {
+      env: originalZone,
+    });
+    assert.equal(again.status, 0, again.stderr);
+    const { idempotent, resource } = JSON.parse(again.stdout);
+    assert.equal(idempotent, true);
+    assert.equal(resource.id, session.resources[0].id);
+    assert.equal(readJson(sessionPath).resources.length, 1);
+
+    const ambiguous = close(repo, sessionPath, [], { env: { TZ: "UTC" } });
+    assert.equal(ambiguous.report.entries[0].outcome, "preserved");
+    assert.equal(readJson(sessionPath).resources[0].status, "registered");
+    assert.ok(alive(pid));
+
+    const closed = close(repo, sessionPath, [], { env: originalZone });
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal(closed.report.entries[0].outcome, "removed");
+    assert.ok(waitDead(pid));
+  } finally {
+    killQuietly(pid);
     repo.cleanup();
   }
 });
@@ -1176,6 +1283,52 @@ test("sweep --remove discovers the repository's sessions once, not once per swep
     assert.equal(calls, 1);
     for (const sessionPath of finished)
       assert.equal(readJson(sessionPath).resources[0].status, "removed");
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test("sweep --remove preserves a session resumed between discovery and lock acquisition", (t) => {
+  const repo = makeRepo();
+  try {
+    const sessionPath = repo.init("resumed-run");
+    const dir = repo.scratch();
+    addOk(repo, sessionPath, ["--kind", "directory", "--path", dir]);
+    const session = readJson(sessionPath);
+    session.updated_at = "2026-01-01T00:00:00.000Z";
+    session.resources[0].created_at = session.updated_at;
+    fs.writeFileSync(sessionPath, JSON.stringify(session));
+    let resumed;
+    const mkdirSync = fs.mkdirSync;
+    const mkdir = t.mock.method(fs, "mkdirSync", (directory, options) => {
+      if (directory === `${sessionPath}.lock`) {
+        session.updated_at = new Date().toISOString();
+        resumed = JSON.stringify(session);
+        fs.writeFileSync(sessionPath, resumed);
+      }
+      return mkdirSync(directory, options);
+    });
+    let output = "";
+    const write = t.mock.method(process.stdout, "write", (chunk) => {
+      output += chunk;
+      return true;
+    });
+    let code;
+    try {
+      const { main } = require("../scripts/dev-session");
+      code = main(["sweep", "--source-dir", repo.root, "--remove", "--json"]);
+    } finally {
+      write.mock.restore();
+      mkdir.mock.restore();
+    }
+    assert.equal(code, 0, output);
+    assert.ok(resumed, "the candidate was refreshed just before the lock was acquired");
+    assert.ok(fs.existsSync(dir));
+    assert.equal(fs.readFileSync(sessionPath, "utf8"), resumed);
+    const [reported] = JSON.parse(output).sessions;
+    assert.equal(reported.state, "active");
+    assert.equal(reported.entries[0].outcome, "skipped");
+    assert.match(reported.entries[0].reason, /resumed/);
   } finally {
     repo.cleanup();
   }

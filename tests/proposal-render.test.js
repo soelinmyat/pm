@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { execFileSync, spawnSync } = require("node:child_process");
 const { inspectHtmlArtifact } = require("../scripts/artifact-check.js");
 const {
   renderArtifact: renderArtifactInBrowser,
@@ -88,7 +89,7 @@ test("proposal renderer is byte-deterministic and binds both projections to cano
   );
   assert.match(first.html, /data-pm-lifecycle href="#decision-action"/);
   assert.match(first.html, /Draft status never implies approval/);
-  assert.match(first.html, /Approval applies only to revision <strong>1<\/strong>/);
+  assert.match(first.html, /Any future approval must match revision <strong>1<\/strong>/);
   assert.match(
     first.html,
     /title="Full content identity: sha256:[a-f0-9]{64}">sha256:[a-f0-9]{8}…[a-f0-9]{8}<\/code>/
@@ -96,7 +97,7 @@ test("proposal renderer is byte-deterministic and binds both projections to cano
   assert.match(first.html, /\.masthead \{[\s\S]*position: sticky/);
   assert.match(
     first.html,
-    /\.masthead-meta \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, max-content\)/
+    /\.masthead-meta \{[^}]*display: flex;[^}]*align-items: center;[^}]*flex-wrap: wrap/
   );
   assert.match(
     first.html,
@@ -356,12 +357,20 @@ test(
 );
 
 test(
-  "execution-contract cells use the full row width at the narrow viewport",
+  "execution-contract cells and surface paths fit at the narrow viewport",
   { skip: !installedBrowser && "Chromium is not installed" },
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "proposal-execution-contract-browser-"));
     try {
       const input = source();
+      input.proposal.design_context.surfaces = [
+        {
+          name: "Schedule editor",
+          paths: [
+            "apps/web/src/organisation-level-payment-preferences-recurring-invoice-export-schedule-editor-components/index.ts",
+          ],
+        },
+      ];
       const rendered = renderProposal(input.proposal, {
         sourceBytes: input.bytes,
         sourcePath: "pm/backlog/proposals/structured-groom.json",
@@ -377,7 +386,10 @@ test(
           expression: `(() => {
             document.querySelector(".execution-disclosure").open = true;
             const rows = [...document.querySelectorAll("#edge tbody tr")];
-            return rows.map((row) => ({
+            const pieces = [...document.querySelectorAll(".surface-path-piece")];
+            const lastLine = pieces.at(-1).getBoundingClientRect().top;
+            return { lastLine: pieces.filter(piece => piece.getBoundingClientRect().top === lastLine)
+              .map(piece => piece.textContent).join(""), rows: rows.map((row) => ({
               rowWidth: row.getBoundingClientRect().width,
               cells: [...row.querySelectorAll("td")].map((cell) => ({
                 display: getComputedStyle(cell).display,
@@ -385,12 +397,13 @@ test(
                 beforeDisplay: getComputedStyle(cell, "::before").display,
                 width: cell.getBoundingClientRect().width,
               })),
-            }));
+            })) };
           })()`,
         },
         "narrow execution-contract layout probe"
       );
-      const rows = JSON.parse(result.stdout);
+      const { rows, lastLine } = JSON.parse(result.stdout);
+      assert.match(lastLine, /components\/index\.ts$/);
       assert.ok(rows.length > 0);
       for (const row of rows) {
         assert.equal(row.cells.length, 2);
@@ -588,7 +601,8 @@ test("reviewed proposals give the approver one concrete, revision-bound next ste
   assert.match(rendered.html, /Your approval is the next step/);
   assert.match(rendered.html, /Approve this proposal for technical design/);
   assert.match(rendered.html, new RegExp(`/pm:groom ${input.proposal.slug}`));
-  assert.match(rendered.html, /Any substantive edit makes that approval stale/);
+  assert.match(rendered.html, /Any future approval must match revision/);
+  assert.match(rendered.html, /A substantive edit changes the approval identity/);
 });
 
 test("decision action titles are semantic headings across proposal lifecycle states", () => {
@@ -710,6 +724,12 @@ test("print keeps labels with their values, headings with their content and the 
     /\.execution-disclosure\s*>\s*summary,\s*\.appendix-disclosure\s*>\s*summary\s*\{[^}]*break-after:\s*avoid/
   );
   assert.match(print, /p:has\(\+ table\)[^{]*\{[^}]*break-after:\s*avoid/);
+  assert.match(print, /summary::before\s*\{[^}]*content:\s*none\s*!important/);
+  assert.equal(
+    [...html.matchAll(/>Evidence provenance<\//g)].length,
+    2,
+    "one nav label and one heading"
+  );
   // Short cards stay whole.
   for (const card of [".annotation", ".usecase", ".persona", ".open-q", ".resolved-q", "tr"])
     assert.match(
@@ -721,6 +741,61 @@ test("print keeps labels with their values, headings with their content and the 
   assert.match(print, /footer\s*\{[^}]*break-before:\s*avoid/);
   assert.ok(rule("footer").test(print));
 });
+
+test(
+  "each printed sheet identifies the proposal and its page number",
+  {
+    skip:
+      (!installedBrowser || spawnSync("pdftotext", ["-v"]).status !== 0) &&
+      "Chrome and Poppler are required",
+  },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "proposal-print-pages-"));
+    try {
+      const proposal = source().proposal;
+      proposal.title = 'Review "quoted" decisions';
+      proposal.design_context.surfaces = [
+        {
+          name: "Invoice list",
+          paths: ["apps/web/src/invoices/list/**", "apps/web/src/invoices/filter-bar.tsx"],
+        },
+        {
+          name: "Schedule editor",
+          paths: [
+            "apps/web/src/organisation-level-payment-preferences-recurring-invoice-export-schedule-editor-components/index.ts",
+          ],
+        },
+      ];
+      const htmlPath = path.join(root, "proposal.html");
+      const outputPath = path.join(root, "proposal.pdf");
+      fs.writeFileSync(htmlPath, renderProposal(proposal).html);
+      runBrowserProbe(
+        {
+          browserPath: installedBrowser,
+          htmlPath,
+          outputPath,
+          viewport: { width: 794, height: 1123 },
+          action: "pdf",
+        },
+        "proposal print pagination"
+      );
+      const extracted = execFileSync("pdftotext", ["-layout", outputPath, "-"], {
+        encoding: "utf8",
+      });
+      const pages = extracted.split("\f").filter((page) => page.trim());
+      assert.ok(pages.length > 1);
+      pages.forEach((page, index) => {
+        const lines = page.trim().split("\n");
+        assert.ok(lines[0].includes(proposal.title), `running title on page ${index + 1}`);
+        assert.ok(lines.at(-1).includes(`Page ${index + 1} of ${pages.length}`));
+      });
+      const designPage = pages.find((page) => page.includes("Design requirements"));
+      assert.match(designPage, /UI impact/, "the printed section starts with its context");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+);
 
 test("the reference proposal template is the renderer's output for the strong fixture", () => {
   // The gallery reference must show the markup the renderer emits today. Its

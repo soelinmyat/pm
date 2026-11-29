@@ -16,7 +16,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { cleanGitEnv } = require("./git-env");
 const { isRfc3339DateTime } = require("./iso-time");
-const { gitCheckoutWithin, measureBytes } = require("./dev-session-storage");
+const {
+  gitCheckoutWithin,
+  inspectCheckoutStorage,
+  measureBytes,
+} = require("./dev-session-storage");
 const { readBoundedJsonFile } = require("./safe-json-file");
 
 const REMOVAL_BY_KIND = Object.freeze({
@@ -396,21 +400,34 @@ function recheckRecordedPath(recorded) {
 // ---------------------------------------------------------------------------
 // Processes
 
+function readProcess(pid, env) {
+  const ps = spawnSync(
+    "ps",
+    ["-ww", "-o", "stat=", "-o", "lstart=", "-o", "command=", "-p", String(pid)],
+    {
+      encoding: "utf8",
+      env: { ...env, LC_ALL: "C", LANG: "C" },
+    }
+  );
+  if (ps.error) throw ps.error;
+  const line = ps.stdout.trim();
+  if (ps.status === 1 && !line && !ps.stderr.trim()) return null;
+  if (ps.status !== 0) throw new Error(`cannot read pid ${pid} with ps: ${ps.stderr.trim()}`);
+  if (/^Z\S*\s/.test(line)) return null;
+  const fields =
+    /^\S+\s+([A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})\s+([\s\S]+)$/.exec(line);
+  if (!fields) throw new Error(`cannot parse the process identity for pid ${pid}`);
+  return { started_at: fields[1], command: fields[2].slice(0, 4096) };
+}
+
 function processIdentity(pid) {
   if (process.platform === "win32") return { unsupported: true };
-  const env = { ...process.env, LC_ALL: "C", LANG: "C" };
-  const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", env });
-  const state = (stat.stdout || "").trim();
-  if (!state || state.startsWith("Z")) return null;
-  const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env });
-  const command = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], {
-    encoding: "utf8",
-    env,
-  });
-  const startedAt = (started.stdout || "").trim();
-  const commandLine = (command.stdout || "").trim().slice(0, 4096);
-  if (!startedAt || !commandLine) return null;
-  return { started_at: startedAt, command: commandLine };
+  const identity = readProcess(pid, { ...process.env, TZ: "UTC" });
+  if (!identity) return null;
+  return {
+    ...identity,
+    started_at: new Date(`${identity.started_at} GMT`).toISOString(),
+  };
 }
 
 function sameProcess(entry, identity) {
@@ -555,7 +572,14 @@ function prepareEntry(input, ctx, now = new Date().toISOString()) {
 function sameTarget(a, b) {
   if (a.kind !== b.kind) return false;
   if (a.kind === "directory" || a.kind === "worktree") return a.path === b.path;
-  if (a.kind === "process") return a.pid === b.pid && a.started_at === b.started_at;
+  if (a.kind === "process") {
+    if (a.pid !== b.pid) return false;
+    if (a.started_at === b.started_at) return true;
+    if (a.started_at.endsWith("Z") || a.command !== b.command) return false;
+    return Boolean(
+      sameProcess(a, readProcess(b.pid, process.env)) && sameProcess(b, processIdentity(b.pid))
+    );
+  }
   return a.identifier === b.identifier && a.teardown === b.teardown;
 }
 
@@ -626,7 +650,18 @@ function closeWorktree(entry, ctx, dryRun) {
   if (inUse) return { outcome: "preserved", reason: inUse, bytes: 0 };
   const unsaved = unsavedWork(checked.real, ctx);
   if (unsaved) return { outcome: "preserved", reason: unsaved, bytes: 0 };
-  const bytes = measureBytes(checked.real);
+  // Ignored nested checkouts are invisible to git status. Check for them and
+  // count the removable bytes before asking Git to delete the tree.
+  const { checkout, bytes } = inspectCheckoutStorage(checked.real, {
+    ignoreRootGit: true,
+    measure: true,
+  });
+  if (checkout)
+    return {
+      outcome: "preserved",
+      reason: `contains another git checkout, or a folder that cannot be checked for one, at ${path.join(checked.real, checkout)}`,
+      bytes: 0,
+    };
   if (dryRun) return { outcome: "would-remove", reason: "clean worktree", bytes };
   // Never --force: git refuses anything it considers unclean, and no branch
   // is deleted.
@@ -660,11 +695,6 @@ function unsavedWork(real, ctx) {
   // usually ignored, so a worktree holding it is kept.
   if (holdsFiles(path.join(real, ".pm")))
     return "holds PM state in .pm; keep the evidence you need, then remove it";
-  // A separate clone or worktree in an ignored folder is invisible to git
-  // status here and would be deleted with its own unsaved work.
-  const checkout = gitCheckoutWithin(real, { ignoreRootGit: true });
-  if (checkout)
-    return `contains another git checkout, or a folder that cannot be checked for one, at ${path.join(real, checkout)}`;
   return null;
 }
 
@@ -693,8 +723,25 @@ function closeProcess(entry, ctx, dryRun) {
   if (identity?.unsupported)
     return { outcome: "refused", reason: "processes are not supported on this platform", bytes: 0 };
   if (!identity) return { outcome: "gone", reason: "has exited", bytes: 0 };
-  if (!sameProcess(entry, identity))
+  if (entry.command !== identity.command)
     return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  // Older ledgers stored a local clock reading without its time zone. Keep the
+  // entry if the original reading cannot be confirmed in this environment.
+  if (!entry.started_at.endsWith("Z")) {
+    const local = readProcess(entry.pid, process.env);
+    if (!local) return { outcome: "gone", reason: "has exited", bytes: 0 };
+    if (!sameProcess(entry, local))
+      return {
+        outcome: "preserved",
+        reason: "cannot confirm the legacy process start time in this time zone",
+        bytes: 0,
+      };
+    entry = { ...entry, started_at: identity.started_at };
+    if (!sameProcess(entry, processIdentity(entry.pid)))
+      return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  } else if (!sameProcess(entry, identity)) {
+    return { outcome: "gone", reason: "pid now belongs to a different process", bytes: 0 };
+  }
   for (const target of ctx.protectedTargets) {
     if (target.pid === entry.pid)
       return {
@@ -953,10 +1000,11 @@ function lockOwnerAlive(sessionPath) {
 // active: everything else, including anything unreadable. When unsure, leave it.
 // A handed-off session is active however long it has been idle: the headless
 // loop worker still owns it and runs merge-check against its resources.
-function classifySession(found, now = Date.now()) {
+function classifySession(found, { now = Date.now(), lockHeld = false } = {}) {
   const { raw, error, sessionPath } = found;
   if (error || !raw) return { state: "active", reason: `unreadable: ${error || "empty"}` };
-  if (lockOwnerAlive(sessionPath)) return { state: "active", reason: "a process holds its lock" };
+  if (!lockHeld && lockOwnerAlive(sessionPath))
+    return { state: "active", reason: "a process holds its lock" };
   if (raw.status === "complete") return { state: "finished", reason: raw.status };
   if (raw.status === "handoff")
     return { state: "active", reason: "handed off to the loop worker, which still owns it" };

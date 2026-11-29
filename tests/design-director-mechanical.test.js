@@ -10,6 +10,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 
 const { pathPatternMatcher } = require("../scripts/lib/dev-work-units");
 const { decodePngRgba } = require("../scripts/lib/media-inspect");
+const { isUiImpactPath } = require("../scripts/lib/ui-impact");
 const {
   ALLOWED_RAW_VALUES,
   CHECKS_PATH,
@@ -22,6 +23,7 @@ const {
   scanTokens,
   sessionSurfaces,
   runMechanicalChecks,
+  splitAddedLines,
 } = require("../scripts/lib/design-director-mechanical");
 
 const CLI = path.join(__dirname, "..", "scripts", "design-director-mechanical.js");
@@ -155,6 +157,79 @@ test("the scope check reports UI files outside every declared surface", () => {
   const none = checkScope({ changedFiles: changed, surfaces: [] });
   assert.equal(none.status, "no-surfaces");
   assert.deepEqual(none.outside, []);
+});
+
+test("mechanical scope uses the shared UI path classifier outside its explicit exclusions", () => {
+  const affected = ["src/App.ts", "res/layout/order.xml", "design-tokens.json"];
+  const unchanged = ["server/api/orders.ts", "scripts/check.js", "README.md"];
+  for (const file of [...affected, ...unchanged])
+    assert.equal(isUiFile(file), isUiImpactPath(file), file);
+  assert.deepEqual(
+    checkScope({ changedFiles: [...affected, ...unchanged], surfaces: SURFACES }).outside,
+    affected.map((file) => ({ file, disposition: null }))
+  );
+});
+
+test("mechanical checks include rendered Markdown routes and omit documentation", () => {
+  const routes = [
+    "src/app/guide/page.mdx",
+    "src/app/help/page.md",
+    "src/pages/guide.mdx",
+    "src/components/banner.mdx",
+  ];
+  const docs = [
+    "docs/guide.mdx",
+    "src/components/README.md",
+    "src/components/ReadMe.md",
+    "src/views/readme.md",
+    "src/components/README.MDX",
+    "src/components/readme.markdown",
+  ];
+  const files = [...routes, ...docs];
+  for (const file of routes) assert.equal(isUiFile(file), isUiImpactPath(file), file);
+  assert.deepEqual(
+    checkScope({ changedFiles: files, surfaces: SURFACES }).outside.map(({ file }) => file),
+    routes
+  );
+  const addedLines = Object.fromEntries(
+    files.map((file) => [file, [{ line: 1, text: '<span style={{ color: "#123456" }} />' }]])
+  );
+  assert.deepEqual(
+    scanTokens({ addedLines }).hits.map(({ file }) => file),
+    routes
+  );
+});
+
+test("added content that resembles a file header is scanned at the correct line numbers", () => {
+  const file = "src/components/card.tsx";
+  const diff = [
+    `diff --git a/${file} b/${file}`,
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    "@@ -5 +5,2 @@",
+    "--- old content",
+    "+++ const color = '#123456';",
+    "+const padding = '12px';",
+    "@@ -9 +10 @@",
+    "-old",
+    "+new",
+  ].join("\n");
+  const expected = [
+    { line: 5, text: "++ const color = '#123456';" },
+    { line: 6, text: "const padding = '12px';" },
+    { line: 10, text: "new" },
+  ];
+  assert.deepEqual(parseAddedLines(diff), expected);
+  const { added, unmatched } = splitAddedLines(diff, [file]);
+  assert.deepEqual(unmatched, []);
+  assert.deepEqual(added[file], expected);
+  assert.deepEqual(
+    scanTokens({ addedLines: added }).hits.map(({ line, value }) => [line, value]),
+    [
+      [5, "#123456"],
+      [6, "12px"],
+    ]
+  );
 });
 
 test("the token detector flags raw colours and pixels on added lines only", () => {

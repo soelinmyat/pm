@@ -110,7 +110,7 @@ test("declared surfaces reject malformed entries", () => {
 });
 
 test(
-  "published Dev and RFC session schemas accept surfaces exactly as runtime does",
+  "published schemas validate surface entries and document the runtime uniqueness check",
   {
     skip: !(Ajv2020 && addFormats) && "Ajv 2020 is not installed",
   },
@@ -138,6 +138,17 @@ test(
       assert.equal(validate(visualContext({ surfaces: [{ name: "List", paths: [] }] })), false);
       assert.equal(validate(visualContext({ surfaces: [{ name: "List" }] })), false, label);
       assert.equal(validate(nonvisualContext({ surfaces: SURFACES })), false, label);
+      const [list] = SURFACES;
+      assert.equal(validate(visualContext({ surfaces: [list, list] })), false, label);
+      const duplicateName = visualContext({ surfaces: [list, { ...list, paths: ["other/**"] }] });
+      assert.match(
+        schema.$defs.design_context.properties.surfaces.description,
+        /runtime.*duplicate names/i
+      );
+      assert.throws(
+        () => validateDesignContext(duplicateName),
+        /surfaces names must not contain duplicates/
+      );
     }
   }
 );
@@ -155,7 +166,13 @@ test("canonical proposals accept declared surfaces and show them to the approver
   assert.equal(result.ok, true, JSON.stringify(result.issues));
 
   const rendered = renderProposal(proposal, { version: "test" });
-  assert.match(rendered.html, /<strong>Surfaces in scope<\/strong>/);
+  assert.match(rendered.html, /<a href="#surfaces-in-scope">Surfaces in scope<\/a>/);
+  const visibleList = rendered.html.indexOf(
+    '<section class="reader-subsection" id="surfaces-in-scope">'
+  );
+  assert.ok(
+    visibleList > 0 && visibleList < rendered.html.indexOf('<details class="execution-disclosure">')
+  );
   assert.match(rendered.html, /Invoice filter bar/);
   assert.ok(
     renderedPaths(rendered.html).includes("apps/web/src/invoices/filter-bar.tsx"),
@@ -173,7 +190,7 @@ function renderedPaths(html) {
   );
 }
 
-test("surface paths break only after a slash or before a hyphen, never mid-word", () => {
+test("surface paths break after separators and preserve copyable text", () => {
   const proposal = strongProposal();
   const longSegment =
     "organisation-level-payment-preferences-recurring-invoice-export-schedule-editor-components";
@@ -183,39 +200,22 @@ test("surface paths break only after a slash or before a hyphen, never mid-word"
 
   assert.deepEqual(renderedPaths(rendered.html), [long]);
   const code = rendered.html.match(/<code class="surface-path">([\s\S]*?)<\/code>/)[1];
-  // One box per segment; inside it, one piece per hyphen part. A slash ends
-  // its segment's last piece, so no line ever starts with a slash, and a
-  // hyphen starts its piece, so no line ever ends with one.
-  const segments = [
-    ...code.matchAll(/<span class="surface-path-segment">([\s\S]*?)<\/span><\/span>/g),
-  ];
-  assert.equal(segments.length, long.split("/").length);
   const pieces = [...code.matchAll(/<span class="surface-path-piece">([^<]*)<\/span>/g)].map(
     (match) => match[1]
   );
   assert.deepEqual(pieces.slice(0, 3), ["apps/", "web/", "src/"]);
   assert.equal(pieces.at(-1), "index.ts");
-  assert.equal(pieces.at(-2), "-components/");
-  assert.ok(
-    pieces.every((piece) => !piece.endsWith("-")),
-    "no piece ends with a hyphen"
-  );
-  assert.ok(
-    pieces.slice(1).every((piece) => !piece.startsWith("/")),
-    "no piece starts with a slash"
-  );
+  assert.equal(pieces.at(-2), "components/");
+  assert.ok(pieces.includes("schedule-"));
+  assert.ok(pieces.every((piece) => !/^[-/]/.test(piece)));
   assert.equal(pieces.join(""), long);
-  // A segment that fits moves to the next line whole; one wider than the line
-  // breaks between its pieces; only a piece wider than the line breaks inside.
-  const segmentRule = rendered.html.match(/\.surface-path-segment\s*\{([^}]*)\}/)[1];
-  assert.match(segmentRule, /display:\s*inline-block/);
-  assert.match(segmentRule, /max-width:\s*100%/);
   const pieceRule = rendered.html.match(/\.surface-path-piece\s*\{([^}]*)\}/)[1];
   assert.match(pieceRule, /display:\s*inline-block/);
   assert.match(pieceRule, /max-width:\s*100%/);
   assert.match(pieceRule, /overflow-wrap:\s*anywhere/);
   const pathRule = rendered.html.match(/code\.surface-path\s*\{([^}]*)\}/)[1];
   assert.match(pathRule, /display:\s*block/);
+  assert.match(pathRule, /font-variant-ligatures:\s*none/);
   assert.match(pathRule, /background:\s*(?:none|transparent)/);
   assert.doesNotMatch(rendered.html, /<\/code>, <code class="surface-path">/);
 });
@@ -230,6 +230,30 @@ test("short surface paths render as single pieces per segment", () => {
     (match) => match[1]
   );
   assert.deepEqual(pieces, ["apps/", "web/", "list/", "**"]);
+});
+
+test("surface paths preserve consecutive separators and escape HTML", () => {
+  const proposal = strongProposal();
+  proposal.design_context.surfaces = [
+    { name: "Paths", paths: ["a--b", "a//b", "a/", "a&b/quoted<'x'>.ts"] },
+  ];
+  const html = renderProposal(proposal, { version: "test" }).html;
+  const expected = [
+    ["a--", "b"],
+    ["a//", "b"],
+    ["a/"],
+    ["a&amp;b/", "quoted&lt;&#39;x&#39;&gt;.ts"],
+  ];
+  const paths = [...html.matchAll(/<code class="surface-path">([\s\S]*?)<\/code>/g)];
+  assert.deepEqual(
+    paths.map((match) =>
+      [...match[1].matchAll(/<span class="surface-path-piece">([^<]*)<\/span>/g)].map(
+        (piece) => piece[1]
+      )
+    ),
+    expected
+  );
+  assert.match(html, /<h3>Surfaces in scope<\/h3>/);
 });
 
 test("proposals without surfaces render no surfaces section", () => {

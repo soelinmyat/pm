@@ -90,6 +90,13 @@ function measureBytes(root) {
 // ignoreRootGit, the root's own `.git` (a linked worktree's file) is skipped
 // and only checkouts nested below it count.
 function gitCheckoutWithin(root, { ignoreRootGit = false } = {}) {
+  return inspectCheckoutStorage(root, { ignoreRootGit }).checkout;
+}
+
+// Check for nested checkouts and optionally measure the removable tree during
+// the same walk. A refused tree does not need a byte count.
+function inspectCheckoutStorage(root, { ignoreRootGit = false, measure = false } = {}) {
+  let bytes = 0;
   const pending = [""];
   while (pending.length) {
     const relative = pending.pop();
@@ -98,18 +105,25 @@ function gitCheckoutWithin(root, { ignoreRootGit = false } = {}) {
       entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
-      return relative || ".";
+      return { checkout: relative || ".", bytes: 0 };
     }
     for (const entry of entries) {
       const child = path.join(relative, entry.name);
       if (entry.name === ".git") {
-        if (ignoreRootGit && relative === "") continue;
-        return child;
+        if (!ignoreRootGit || relative !== "") return { checkout: child, bytes: 0 };
+        if (!entry.isFile()) continue;
       }
       if (entry.isDirectory()) pending.push(child);
+      else if (measure && entry.isFile()) {
+        try {
+          bytes += fs.lstatSync(path.join(root, child)).size;
+        } catch {
+          // Removed while measuring.
+        }
+      }
     }
   }
-  return null;
+  return { checkout: null, bytes };
 }
 
 function isWithin(parent, candidate) {
@@ -192,6 +206,7 @@ function generatedRefusal(absolute, expectedReal, referenced) {
 module.exports = {
   cleanGeneratedSessionData,
   gitCheckoutWithin,
+  inspectCheckoutStorage,
   inspectSessionStorage,
   measureBytes,
 };

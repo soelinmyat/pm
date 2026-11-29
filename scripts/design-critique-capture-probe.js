@@ -13,6 +13,7 @@ const { validateCaptureActions } = require("./design-critique-capture");
 const { dateGridButtons } = require("./lib/design-critique-date-grid");
 
 const MAX_CDP_MESSAGE_CHARS = 96 * 1024 * 1024;
+const BROWSER_CDP_COMMAND_TIMEOUT_MS = 10_000;
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_LANDMARKS = 100;
@@ -124,7 +125,7 @@ function requestJson(url, method = "GET", timeoutMs = 2_000) {
   });
 }
 
-async function connect(url) {
+async function connect(url, commandTimeoutMs = 0) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(
@@ -151,11 +152,14 @@ async function connect(url) {
   let nextId = 1;
   const pending = new Map();
   const listeners = new Map();
+  socket.addEventListener("close", () => {
+    for (const waiter of pending.values())
+      waiter.reject(new Error(`CDP command ${waiter.method}: WebSocket closed`));
+  });
   socket.addEventListener("message", (event) => {
     const raw = String(event.data);
     if (raw.length > MAX_CDP_MESSAGE_CHARS) {
       for (const waiter of pending.values()) waiter.reject(new Error("CDP response exceeds limit"));
-      pending.clear();
       socket.close();
       return;
     }
@@ -167,7 +171,6 @@ async function connect(url) {
     }
     if (message.id && pending.has(message.id)) {
       const waiter = pending.get(message.id);
-      pending.delete(message.id);
       if (message.error) waiter.reject(new Error(message.error.message));
       else waiter.resolve(message.result || {});
       return;
@@ -179,8 +182,21 @@ async function connect(url) {
     send(method, params = {}, sessionId = null) {
       const id = nextId++;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+        const settle = (complete) => (value) => {
+          clearTimeout(timeout);
+          pending.delete(id);
+          complete(value);
+        };
+        const fail = settle(reject);
+        const timeout = commandTimeoutMs
+          ? setTimeout(() => fail(new Error(`CDP command ${method} timed out`)), commandTimeoutMs)
+          : null;
+        pending.set(id, { method, resolve: settle(resolve), reject: fail });
+        try {
+          socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+        } catch (error) {
+          fail(error);
+        }
       });
     },
     on(method, listener) {
@@ -4578,7 +4594,10 @@ async function main() {
       if (!target) await sleep(25);
     }
     if (!target) throw new Error("Chromium did not expose a page target");
-    browserClient = await connect(browserEndpoint.webSocketDebuggerUrl);
+    browserClient = await connect(
+      browserEndpoint.webSocketDebuggerUrl,
+      BROWSER_CDP_COMMAND_TIMEOUT_MS
+    );
     client = await connect(target.webSocketDebuggerUrl);
 
     const requests = [];
@@ -4939,16 +4958,15 @@ async function main() {
       flatten: true,
       filter: NETWORK_TARGET_FILTER,
     });
-    const initialPolicyDeadline = Date.now() + 5_000;
-    while (
-      (!mainTargetPolicyReady || activeTargetHandlers.size > 0) &&
-      Date.now() < initialPolicyDeadline
-    ) {
+    // Round-trip on the same CDP connection before waiting for the policy
+    // handlers it dispatched. Their protocol commands already have deadlines.
+    await browserClient.send("Target.getTargetInfo", { targetId: target.id });
+    while (activeTargetHandlers.size > 0) {
+      await Promise.all(activeTargetHandlers);
       await assertNetworkHealthy();
-      await sleep(10);
     }
     await assertNetworkHealthy();
-    if (!mainTargetPolicyReady || activeTargetHandlers.size > 0)
+    if (!mainTargetPolicyReady)
       throw new Error("browser target auto-attach policy did not become ready");
 
     await client.send("Page.enable");
@@ -5606,6 +5624,7 @@ if (require.main === module)
   });
 
 module.exports = {
+  connect,
   observeIntrinsicButtonHeights,
   focusIndicatorRegions,
   appendBoundedEvidence,
