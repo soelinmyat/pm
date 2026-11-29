@@ -57,9 +57,17 @@ test("a stalled CDP policy command rejects on its own deadline", async (t) => {
   const socket = new EventTarget();
   socket.send = () => {};
   socket.close = () => socket.dispatchEvent(new Event("close"));
-  t.mock.method(globalThis, "WebSocket", function MockWebSocket() {
-    queueMicrotask(() => socket.dispatchEvent(new Event("open")));
-    return socket;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: function MockWebSocket() {
+      queueMicrotask(() => socket.dispatchEvent(new Event("open")));
+      return socket;
+    },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "WebSocket", original);
+    else delete globalThis.WebSocket;
   });
   const client = await connect("ws://localhost", 5);
   t.after(() => client.close());
