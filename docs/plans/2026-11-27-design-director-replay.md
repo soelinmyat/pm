@@ -289,13 +289,61 @@ noise.
    binding stays, and the comparison lines no longer set the consistency
    score. A difference is a finding only when it has a named cost to the
    user. This version has not been run on the set.
-2. Try a second, separate pass for what one pass keeps missing: a reviewer
+2. Tried on 2026-11-30 as a round 1 only, advisory pass, and dropped on the
+   owner's decision: it newly covered 2 of 65 criticisms. See the whole-screen
+   pass test below. The original note: try a second,
+   separate pass for what one pass keeps missing: a reviewer
    that sees only the screen and its siblings at normal size, is told
    nothing about defects, and answers the four read questions. The flow
    already has a first-impression agent in this position.
 3. Test on screens the rules were not written from, with the owner's
    comments taken first, and run each screen twice.
 4. Run three or four web screens against the running app.
+
+# Whole-screen pass test
+
+Run on 2026-11-30, before shipping it. The pass was not shipped. Four agents
+ran its prompt on the twenty screenshots: answer the four read questions for
+each changed screen beside its siblings, then list what looks wrong as
+points, skipping small polish. Each changed screen was shown with two or three
+fixed sibling screens of the same platform. Two judges compared the
+pass's points with the owner's criticisms, using the first replay's list of
+criticisms and its director results as the baseline.
+
+The pass adds almost nothing. It newly covered 2 of 65 criticisms, both on
+the narrow team member page (W11): the stacked tab rows, and "Team" being both
+the selected tab and the back destination. It found none of the five
+persistent misses.
+
+| Reviewer | Found | Partial | In the read only | Missed |
+|---|---|---|---|---|
+| Director, first replay | 35 of 65 | 17 | | 13 |
+| Whole-screen pass alone | 20 of 65 | 18 | 1 | 26 |
+| Newly covered by the pass | 2 | | | |
+
+- **Persistent misses.** All five missed. On W09 the read says the banner
+  "pulls hard" but no point names the competing grey boxes. On M04 the read
+  says the form "mostly" belongs.
+- **Its insight stays in the reads.** Focal-point and pattern-fit judgments
+  ("nothing leads" on W10, the team pattern reused for one shift on M02) appear
+  in the read answers and rarely become points. The director answers points
+  only.
+- **Siblings confirm rather than question.** Comparing with siblings caught
+  real mismatches the owner did not raise, such as edit placement, back-link
+  styles and "Not set" against "Not provided". But a heavy or generic style
+  that several screens share passed as consistent (M01 left-bordered cards, M04
+  heavy cards), and reads twice endorsed the list-and-detail section navigation
+  the owner rejects.
+- **Its extras are clean.** 41 points the owner did not raise: 30 valid, 10
+  debatable, 1 wrong (the M07 brand mark read as a success check, the same
+  misreading the director made).
+- **It is no substitute.** It missed several things the director found,
+  including the name repeated three times on W01 and W11.
+
+Decision: the pass is dropped. A second reviewer of the same kind sees what
+the first sees. The
+misses are not a matter of procedure or of a second look. They need examples
+of the owner's own judgment, a reference set, or the owner's review.
 
 # Where the evidence is
 
