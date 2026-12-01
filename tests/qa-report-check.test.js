@@ -4327,3 +4327,41 @@ test("a deleted retained receipt is damage that restart-qa can archive", (t) => 
   const result = restartQa({ sessionPath, commit: repo.head(), reason: "run-1 receipt deleted" });
   assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
 });
+
+test("a restarted lineage delivers only with every transaction evidence kind re-bound after the restart", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const ready = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  const later = new Date(Date.now() + 1000).toISOString();
+  ready.phase = "ship";
+  ready.evidence.qa = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: later,
+    qa_run_count: 1,
+    qa_run_anchors: [
+      { run: 1, commit: repo.head(), verdict: "pass", report_sha256: "c".repeat(64) },
+    ],
+  };
+  ready.evidence.review = { commit: repo.head(), records: [], recorded_at: later };
+  const bound = (checkedAt) => ({
+    commit: repo.head(),
+    artifact: "gates.json",
+    sha256: `sha256:${"d".repeat(64)}`,
+    checked_at: checkedAt,
+  });
+  const transaction = {
+    release: { prepared_commit: repo.head() },
+    evidence: { review: bound(later), qa: bound(later), verification: bound(later) },
+  };
+  assert.doesNotThrow(() => restart.assertQaRestartDeliveryReady(ready, transaction));
+  transaction.evidence.verification = bound("2020-01-01T00:00:00.000Z");
+  assert.throws(
+    () => restart.assertQaRestartDeliveryReady(ready, transaction),
+    /prepared commit before delivery/
+  );
+});

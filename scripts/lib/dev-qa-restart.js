@@ -483,6 +483,12 @@ function assertQaRestartDeliveryReady(session, transaction) {
     !prepared ||
     current(session.evidence.qa) !== prepared ||
     current(session.evidence.review) !== prepared ||
+    // Every evidence kind the transaction requires must be re-bound after the restart.
+    ["review", "qa", "verification"].some(
+      (kind) =>
+        transaction?.evidence?.[kind]?.commit !== prepared ||
+        !(Date.parse(transaction.evidence[kind].checked_at || "") >= restartedAt)
+    ) ||
     runGit(["rev-parse", "HEAD"], session.source.worktree) !== prepared
   )
     throw new Error(
