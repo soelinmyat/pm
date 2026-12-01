@@ -4431,7 +4431,18 @@ test("an interrupted restart resumes even after the session file changed", (t) =
   const original = fs.readFileSync(sessionPath, "utf8");
   fs.writeFileSync(
     path.join(archiveRoot, "intent.json"),
-    JSON.stringify({ session: original, transaction: null })
+    JSON.stringify({
+      schema_version: 1,
+      commit: repo.head(),
+      reason: "damaged",
+      recorded_at: new Date().toISOString(),
+      session: original,
+      transaction: null,
+      integrity_issues: [
+        { path: "report", message: "receipt drifted", code: "retained-file-drift" },
+      ],
+      integrity_issue_count: 1,
+    })
   );
   fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
   // The session file changed afterwards (for example its updated_at).

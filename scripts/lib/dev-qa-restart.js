@@ -409,12 +409,32 @@ function restartLocked({
     if (fs.existsSync(path.join(root, intentRelative))) {
       intent = JSON.parse(readProjectInput(root, intentRelative, MAX_BYTES).bytes.toString("utf8"));
       if (
-        typeof intent?.session !== "string" ||
-        JSON.parse(intent.session).run_id !== session.run_id
+        intent?.schema_version !== 1 ||
+        typeof intent.session !== "string" ||
+        JSON.parse(intent.session).run_id !== session.run_id ||
+        intent.commit !== options.commit ||
+        intent.reason !== options.reason.trim() ||
+        !Array.isArray(intent.integrity_issues)
       )
-        throw new Error("QA restart intent does not belong to this session; re-observe first");
+        throw new Error(
+          "QA restart intent does not match this session and request; re-observe first"
+        );
+      // The withdrawn evidence must be exactly what the intent archived.
+      if ((intent.transaction ?? null) !== transactionBytes)
+        throw new Error(
+          "the release transaction changed since the interrupted restart began; re-observe first"
+        );
     } else {
-      intent = { session: sessionBytes.toString("utf8"), transaction: transactionBytes };
+      intent = {
+        schema_version: 1,
+        commit: options.commit,
+        reason: options.reason.trim(),
+        recorded_at: new Date().toISOString(),
+        session: sessionBytes.toString("utf8"),
+        transaction: transactionBytes,
+        integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
+        integrity_issue_count: issues.length,
+      };
       if (Buffer.byteLength(JSON.stringify(intent, null, 2)) + 1 > MAX_BYTES)
         throw new Error("QA restart intent exceeds its byte budget");
       writeProjectJsonAtomic(root, intentRelative, intent, {
@@ -438,6 +458,9 @@ function restartLocked({
         !fs.existsSync(qaDirectory)
       )
         fs.renameSync(archivedQa, qaDirectory);
+      // With QA restored and no manifest, the intent-only directory is inert.
+      if (!fs.existsSync(path.join(root, manifestRelative)) && !fs.existsSync(archivedQa))
+        fs.rmSync(archiveRoot, { recursive: true, force: true });
       throw error;
     };
     try {
@@ -465,10 +488,10 @@ function restartLocked({
         schema_version: 1,
         commit: options.commit,
         reason: options.reason.trim(),
-        recorded_at: new Date().toISOString(),
+        recorded_at: intent.recorded_at,
         session: intent.session,
-        integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
-        integrity_issue_count: issues.length,
+        integrity_issues: intent.integrity_issues,
+        integrity_issue_count: intent.integrity_issue_count,
         // The exact release transaction before its evidence is withdrawn.
         transaction: intent.transaction ?? null,
         intent_sha256: digest(
@@ -546,6 +569,8 @@ function parseManifest(bytes) {
       typeof manifest.transaction === "string"
     ) ||
     !Array.isArray(manifest.files) ||
+    manifest.files.length > MAX_ARCHIVED_FILES ||
+    manifest.integrity_issues.length > MAX_REPORTED_ISSUES ||
     !manifest.files.every(fileValid) ||
     !(manifest.intent_sha256 === undefined || /^sha256:[a-f0-9]{64}$/.test(manifest.intent_sha256))
   )
@@ -706,12 +731,33 @@ function assertQaRestartDeliveryReady(session, transaction, effect) {
   assertQaRestartArchives(session);
 }
 
-// Every project-relative path a recorded restart archive holds, for cleanup.
-function archivedPaths(root, entry) {
-  const archiveRelative = path.posix.dirname(entry.archive.path);
-  const manifest = parseManifest(readProjectInput(root, entry.archive.path, MAX_BYTES).bytes);
+// Every project-relative path a recorded restart archive holds, for cleanup,
+// after full verification. A completion retry may already hold the relocated
+// binding while files are still in the active session: fall back to that path.
+function archivedPaths(root, entry, activeDir) {
+  let binding = entry.archive;
+  if (!fs.existsSync(path.join(root, binding.path)) && activeDir) {
+    const completedRoot = path.join(path.dirname(activeDir), "completed", path.basename(activeDir));
+    const absolute = path.join(root, binding.path);
+    const relative = path.relative(completedRoot, absolute).split(path.sep);
+    // completed/<slug>/<run_id>/... -> active/...
+    if (relative.length > 1 && !relative[0].startsWith(".."))
+      binding = {
+        ...binding,
+        path: path
+          .relative(root, path.join(activeDir, ...relative.slice(1)))
+          .split(path.sep)
+          .join("/"),
+      };
+  }
+  const manifestBytes = readProjectInput(root, binding.path, MAX_BYTES).bytes;
+  if (digest(manifestBytes) !== binding.sha256)
+    throw new Error("QA restart archive manifest hash changed");
+  const manifest = parseManifest(manifestBytes);
+  verifyArchivedFiles(root, binding, manifest);
+  const archiveRelative = path.posix.dirname(binding.path);
   return [
-    entry.archive.path,
+    binding.path,
     `${archiveRelative}/intent.json`,
     ...manifest.files.map((file) => path.posix.join(archiveRelative, file.path)),
   ];

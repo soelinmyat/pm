@@ -1629,9 +1629,18 @@
                 }
               },
               "required_phases": {
-                "contains": {
-                  "const": "qa"
-                }
+                "allOf": [
+                  {
+                    "contains": {
+                      "const": "qa"
+                    }
+                  },
+                  {
+                    "contains": {
+                      "const": "review"
+                    }
+                  }
+                ]
               }
             }
           }

@@ -666,7 +666,11 @@ function referencedRunPaths(activeDir, session, result, resultPath) {
   // Restart archives are immutable audit evidence, never generated data: every
   // manifest-listed file is referenced so cleanup never removes a folder holding one.
   for (const entry of session.routing?.qa_restarts || [])
-    for (const relative of require("./lib/dev-qa-restart").archivedPaths(repoRoot, entry))
+    for (const relative of require("./lib/dev-qa-restart").archivedPaths(
+      repoRoot,
+      entry,
+      activeDir
+    ))
       found.add(path.resolve(repoRoot, relative));
   for (const name of ["gates.json", "runtime.json"]) {
     try {

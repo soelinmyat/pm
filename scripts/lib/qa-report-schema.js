@@ -421,6 +421,13 @@ function validateScreenshots(screenshots, issues) {
     integerInRange(screenshot.width, 1, 20_000, `${at}.width`, issues);
     integerInRange(screenshot.height, 1, 20_000, `${at}.height`, issues);
     if (typeof screenshot.path === "string") {
+      const runPrefix = path.basename(screenshot.path).match(/^run-(\d+)[-.]/);
+      if (runPrefix && Number(runPrefix[1]) !== screenshot.run)
+        add(
+          issues,
+          `${at}.path`,
+          `run-numbered evidence file must belong to run ${screenshot.run}; write a new run-${screenshot.run}- file instead of reusing another run's`
+        );
       if (paths.has(screenshot.path)) add(issues, `${at}.path`, "must be unique");
       else paths.add(screenshot.path);
     }
