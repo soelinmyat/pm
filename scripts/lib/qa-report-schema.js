@@ -332,6 +332,8 @@ function validateQaReport(report, options = {}) {
   required(report, TOP_LEVEL_FIELDS, "report", issues);
   // After a QA restart, a new lineage report must name that restart's archive,
   // which no report written before the restart can contain.
+  // Predecessor snapshots are validated without a live session; the marker is
+  // only enforced against the session that owns the current lineage.
   const lastRestart = options.session?.routing?.qa_restarts?.at(-1);
   if (lastRestart && report.restart_archive_sha256 !== lastRestart.archive.sha256)
     add(
@@ -339,7 +341,7 @@ function validateQaReport(report, options = {}) {
       "report.restart_archive_sha256",
       `must equal the latest QA restart archive ${lastRestart.archive.sha256}`
     );
-  if (!lastRestart && report.restart_archive_sha256 !== undefined)
+  if (options.session && !lastRestart && report.restart_archive_sha256 !== undefined)
     add(issues, "report.restart_archive_sha256", "is only valid after a QA restart");
   if (report.schema_version !== 2) add(issues, "report.schema_version", "must equal 2");
   if (!sha(report.commit)) add(issues, "report.commit", "must be a Git object ID");

@@ -271,7 +271,7 @@ function unfinishedArchive(root, directory, session) {
         const manifest = parseManifest(
           readProjectInput(root, `${relative}/manifest.json`, MAX_BYTES).bytes
         );
-        if (JSON.parse(manifest.session).run_id !== session.run_id) continue;
+        if (manifest.archived_session.run_id !== session.run_id) continue;
       } else if (!fs.existsSync(path.join(root, relative, "qa"))) continue;
       if (pending)
         throw new Error("more than one unfinished QA restart archive exists; re-observe first");
@@ -379,7 +379,7 @@ function restartLocked({
     manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
     manifest = parseManifest(manifestBytes);
     if (
-      JSON.parse(manifest.session).run_id !== session.run_id ||
+      manifest.archived_session.run_id !== session.run_id ||
       manifest.commit !== options.commit ||
       manifest.reason !== options.reason.trim()
     )
@@ -471,6 +471,9 @@ function restartLocked({
         integrity_issue_count: issues.length,
         // The exact release transaction before its evidence is withdrawn.
         transaction: intent.transaction ?? null,
+        intent_sha256: digest(
+          readProjectInput(root, `${archiveRelative}/intent.json`, MAX_BYTES).bytes
+        ),
         files: files.map((absolute) => entryRecord(root, archivedQa, absolute)),
       };
       manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
@@ -511,6 +514,7 @@ function parseManifest(bytes) {
     "integrity_issues",
     "integrity_issue_count",
     "transaction",
+    "intent_sha256",
     "files",
   ]);
   const fileValid = (file) =>
@@ -542,15 +546,36 @@ function parseManifest(bytes) {
       typeof manifest.transaction === "string"
     ) ||
     !Array.isArray(manifest.files) ||
-    !manifest.files.every(fileValid)
+    !manifest.files.every(fileValid) ||
+    !(manifest.intent_sha256 === undefined || /^sha256:[a-f0-9]{64}$/.test(manifest.intent_sha256))
   )
     throw new Error("QA restart manifest is not a valid schema_version 1 manifest");
-  return manifest;
+  // Nested JSON is validated here too, so callers never parse it independently.
+  let archivedSession;
+  try {
+    archivedSession = JSON.parse(manifest.session);
+    if (typeof manifest.transaction === "string") JSON.parse(manifest.transaction);
+  } catch {
+    throw new Error("QA restart manifest holds unparseable session or transaction bytes");
+  }
+  if (typeof archivedSession?.run_id !== "string")
+    throw new Error("QA restart manifest session has no run_id");
+  return { ...manifest, archived_session: archivedSession };
 }
 
 // Every archived file must still match the manifest that the session binds.
 function verifyArchivedFiles(root, binding, manifest) {
   const archiveRelative = path.posix.dirname(binding.path);
+  if (manifest.intent_sha256) {
+    let intentBytes;
+    try {
+      intentBytes = readProjectInput(root, `${archiveRelative}/intent.json`, MAX_BYTES).bytes;
+    } catch (error) {
+      throw new Error(`QA restart archive is missing intent.json: ${error.message}`);
+    }
+    if (digest(intentBytes) !== manifest.intent_sha256)
+      throw new Error("QA restart archive file changed: intent.json");
+  }
   // The archived file set must be exactly the manifest's: nothing added later.
   const archivedQa = path.join(root, archiveRelative, "qa");
   const onDisk = fs.existsSync(archivedQa)
@@ -602,7 +627,7 @@ function assertQaRestartArchives(session) {
     if (digest(manifestBytes) !== entry.archive.sha256)
       throw new Error("QA restart archive manifest hash changed");
     const manifest = parseManifest(manifestBytes);
-    const archived = JSON.parse(manifest.session);
+    const archived = manifest.archived_session;
     if (
       archived.run_id !== session.run_id ||
       manifest.commit !== entry.commit ||
@@ -681,7 +706,19 @@ function assertQaRestartDeliveryReady(session, transaction, effect) {
   assertQaRestartArchives(session);
 }
 
+// Every project-relative path a recorded restart archive holds, for cleanup.
+function archivedPaths(root, entry) {
+  const archiveRelative = path.posix.dirname(entry.archive.path);
+  const manifest = parseManifest(readProjectInput(root, entry.archive.path, MAX_BYTES).bytes);
+  return [
+    entry.archive.path,
+    `${archiveRelative}/intent.json`,
+    ...manifest.files.map((file) => path.posix.join(archiveRelative, file.path)),
+  ];
+}
+
 module.exports = {
+  archivedPaths,
   restartQa,
   assertQaRestartArchives,
   assertQaRestartDeliveryReady,

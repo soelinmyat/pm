@@ -663,9 +663,11 @@ function referencedRunPaths(activeDir, session, result, resultPath) {
   collectContractArtifactPaths(session, activeDir, repoRoot, found);
   collectContractArtifactPaths(result, activeDir, repoRoot, found);
   if (resultPath) found.add(path.resolve(resultPath));
-  // Restart archives are immutable audit evidence, never generated data.
+  // Restart archives are immutable audit evidence, never generated data: every
+  // manifest-listed file is referenced so cleanup never removes a folder holding one.
   for (const entry of session.routing?.qa_restarts || [])
-    found.add(path.resolve(repoRoot, path.posix.dirname(entry.archive.path)));
+    for (const relative of require("./lib/dev-qa-restart").archivedPaths(repoRoot, entry))
+      found.add(path.resolve(repoRoot, relative));
   for (const name of ["gates.json", "runtime.json"]) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(activeDir, name), "utf8"));
@@ -960,14 +962,13 @@ function gateCommand(options) {
   const releaseLock = acquireSessionLock(sessionPath);
   let plan;
   try {
+    // Fail fast with the real reason; the canonical gate check refuses it too.
     if (
       options.name === "qa" &&
       options.status === "skipped" &&
       readSession(sessionPath).routing?.qa_restarts
     )
-      throw new Error(
-        "a restarted QA lineage requires a complete new QA run; QA cannot be skipped"
-      );
+      throw new Error("a restarted QA lineage requires a complete new QA run; it cannot skip QA");
     plan = planGateWrite({
       sessionPath,
       session: readSession(sessionPath),

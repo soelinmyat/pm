@@ -941,9 +941,13 @@ function validateRouting(routing, errors) {
       !Array.isArray(routing.required_gates) ||
       !routing.required_gates.includes("qa") ||
       !Array.isArray(routing.required_phases) ||
-      !routing.required_phases.includes("qa")
+      !routing.required_phases.includes("qa") ||
+      !routing.required_phases.includes("review") ||
+      routing.required_phases.indexOf("qa") > routing.required_phases.indexOf("review")
     )
-      errors.push(issue("$.routing.qa_restarts", "requires the QA phase and gate"));
+      errors.push(
+        issue("$.routing.qa_restarts", "requires the QA gate and QA routed before Review")
+      );
   }
   if (routing.qa_recovery !== undefined) {
     const r = routing.qa_recovery;

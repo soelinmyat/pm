@@ -4416,7 +4416,7 @@ test("a restarted lineage cannot skip QA, and the manifest keeps the pre-restart
     { cwd: repo.root, encoding: "utf8" }
   );
   assert.notEqual(skipped.status, 0);
-  assert.match(skipped.stderr, /cannot be skipped/);
+  assert.match(skipped.stderr, /cannot skip QA/);
 });
 
 test("an interrupted restart resumes even after the session file changed", (t) => {
@@ -4500,4 +4500,21 @@ test("delivery waits while an interrupted QA restart is unfinished", (t) => {
       assertQaRestartDeliveryReady(session, { release: { prepared_commit: repo.head() } }, "push"),
     /interrupted QA restart must be finished/
   );
+});
+
+test("restart archives list every archived file for completion cleanup", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  const paths = restart.archivedPaths(repo.root, restarted.routing.qa_restarts[0]);
+  const dir = path.posix.dirname(result.archive.path);
+  assert.ok(paths.includes(result.archive.path));
+  assert.ok(paths.includes(`${dir}/intent.json`));
+  assert.ok(paths.includes(`${dir}/qa/report.json`));
+  fs.appendFileSync(path.join(repo.root, dir, "intent.json"), " ");
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /intent.json/);
 });
