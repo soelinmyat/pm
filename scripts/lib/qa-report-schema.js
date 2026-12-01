@@ -328,8 +328,19 @@ function validateReportLocation(repoRoot, expectedPath, issues) {
 function validateQaReport(report, options = {}) {
   const issues = [];
   if (!object(report)) return [issue("report", "must be an object")];
-  closed(report, TOP_LEVEL_FIELDS, "report", issues);
+  closed(report, [...TOP_LEVEL_FIELDS, "restart_archive_sha256"], "report", issues);
   required(report, TOP_LEVEL_FIELDS, "report", issues);
+  // After a QA restart, a new lineage report must name that restart's archive,
+  // which no report written before the restart can contain.
+  const lastRestart = options.session?.routing?.qa_restarts?.at(-1);
+  if (lastRestart && report.restart_archive_sha256 !== lastRestart.archive.sha256)
+    add(
+      issues,
+      "report.restart_archive_sha256",
+      `must equal the latest QA restart archive ${lastRestart.archive.sha256}`
+    );
+  if (!lastRestart && report.restart_archive_sha256 !== undefined)
+    add(issues, "report.restart_archive_sha256", "is only valid after a QA restart");
   if (report.schema_version !== 2) add(issues, "report.schema_version", "must equal 2");
   if (!sha(report.commit)) add(issues, "report.commit", "must be a Git object ID");
   if (options.expectedCommit && report.commit !== options.expectedCommit) {

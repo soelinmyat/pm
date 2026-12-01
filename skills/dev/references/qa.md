@@ -968,7 +968,7 @@ This needs no approval because it can only demand more evidence:
 - it archives the whole `qa/` directory and the original session under `recovery/restart-qa/<session-digest>/` with a hash manifest and the observed integrity issues;
 - it records the archive in `routing.qa_restarts`;
 - it clears live QA evidence, attempts and downstream Review/Ship certification, and returns the session to the QA phase;
-- it grants nothing: the next QA run is a complete `initial` run 1 at current HEAD, followed by fresh Review and verification.
+- it grants nothing: the next QA run is a complete `initial` run 1 at current HEAD, followed by fresh Review and verification. That new report must set top-level `restart_archive_sha256` to the latest `routing.qa_restarts[].archive.sha256`, so no report from before the restart can be reused; QA cannot be skipped on a restarted lineage, and delivery waits while an interrupted restart is unfinished.
 
 It refuses intact history, a history whose latest anchored run failed (a restart must never discard unresolved findings; fix and re-verify instead), and a session with open blockers (a restart never settles another blocker). An interrupted restart resumes from its own archive. It also refuses when the accepted report is missing altogether (no archive holds it), since there is then no accepted history to archive. Delivery and session completion re-verify every restart archive byte for byte.
 

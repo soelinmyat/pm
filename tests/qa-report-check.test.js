@@ -3989,6 +3989,14 @@ test("restart-qa archives damaged history and requires a complete new QA run", (
   assert.equal(fs.existsSync(reportPath), false);
   // Nothing is granted: a fresh, complete passing run is required and records as run 1.
   const fresh = writePassingReport(restarted, repo.head());
+  // A report that does not name this restart (e.g. copied back from before it) is refused.
+  assert.throws(
+    () => recordResult(restarted, phaseResult(restarted, repo.head(), fresh.reportPath)),
+    /restart_archive_sha256/
+  );
+  const freshReport = JSON.parse(fs.readFileSync(fresh.reportPath, "utf8"));
+  freshReport.restart_archive_sha256 = result.archive.sha256;
+  fs.writeFileSync(fresh.reportPath, `${JSON.stringify(freshReport, null, 2)}\n`);
   const recorded = recordResult(restarted, phaseResult(restarted, repo.head(), fresh.reportPath));
   assert.equal(recorded.evidence.qa.qa_run_count, 1);
   assert.equal(recorded.routing.qa_restarts.length, 1);
@@ -4472,4 +4480,24 @@ test("a symlink inside damaged QA evidence is archived as observed damage, not f
   assert.equal(link.symlink, "/etc/hosts");
   const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
   assert.doesNotThrow(() => restart.assertQaRestartArchives(restarted));
+});
+
+test("delivery waits while an interrupted QA restart is unfinished", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath } = restartableSession(repo);
+  const archiveRoot = path.join(
+    path.dirname(sessionPath),
+    "recovery",
+    "restart-qa",
+    "e".repeat(64)
+  );
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const { assertQaRestartDeliveryReady } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () =>
+      assertQaRestartDeliveryReady(session, { release: { prepared_commit: repo.head() } }, "push"),
+    /interrupted QA restart must be finished/
+  );
 });

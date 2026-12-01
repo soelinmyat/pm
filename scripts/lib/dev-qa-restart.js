@@ -220,10 +220,11 @@ function restartQa(options) {
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   const transactionPath = path.join(root, transactionRelative);
   return withReleaseTransactionLock(transactionPath, () => {
-    if (fs.existsSync(transactionPath)) {
-      const transaction = JSON.parse(
-        readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
-      );
+    const transactionBytes = fs.existsSync(transactionPath)
+      ? readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
+      : null;
+    if (transactionBytes !== null) {
+      const transaction = JSON.parse(transactionBytes);
       const inFlight = Object.entries(transaction.effects || {}).find(
         ([, effect]) =>
           effect?.status === "attempting" ||
@@ -240,9 +241,7 @@ function restartQa(options) {
       relative,
       directory,
       sessionPath,
-      transactionBytes: fs.existsSync(transactionPath)
-        ? readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
-        : null,
+      transactionBytes,
       withdrawEvidence: () => withdrawDeliveryEvidence(root, transactionRelative),
     });
   });
@@ -257,23 +256,31 @@ function unfinishedArchive(root, directory, session) {
   const recorded = new Set(
     (session.routing.qa_restarts || []).map((entry) => path.posix.dirname(entry.archive.path))
   );
-  const pending = [];
-  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
-    const relative = `${directory}/recovery/restart-qa/${entry.name}`;
-    if (recorded.has(relative)) continue;
-    const manifestPath = path.join(root, relative, "manifest.json");
-    if (fs.existsSync(manifestPath)) {
-      const manifest = parseManifest(
-        readProjectInput(root, `${relative}/manifest.json`, MAX_BYTES).bytes
-      );
-      if (JSON.parse(manifest.session).run_id !== session.run_id) continue;
-    } else if (!fs.existsSync(path.join(root, relative, "qa"))) continue;
-    pending.push(relative);
+  let pending = null;
+  let seen = 0;
+  const handle = fs.opendirSync(base);
+  try {
+    for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+      seen += 1;
+      if (seen > MAX_RESTARTS * 4)
+        throw new Error("QA restart recovery folder exceeds its entry budget");
+      if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+      const relative = `${directory}/recovery/restart-qa/${entry.name}`;
+      if (recorded.has(relative)) continue;
+      if (fs.existsSync(path.join(root, relative, "manifest.json"))) {
+        const manifest = parseManifest(
+          readProjectInput(root, `${relative}/manifest.json`, MAX_BYTES).bytes
+        );
+        if (JSON.parse(manifest.session).run_id !== session.run_id) continue;
+      } else if (!fs.existsSync(path.join(root, relative, "qa"))) continue;
+      if (pending)
+        throw new Error("more than one unfinished QA restart archive exists; re-observe first");
+      pending = relative;
+    }
+  } finally {
+    handle.closeSync();
   }
-  if (pending.length > 1)
-    throw new Error("more than one unfinished QA restart archive exists; re-observe first");
-  return pending[0] || null;
+  return pending;
 }
 
 // Withdraw delivery evidence bound before the restart so delivery must bind the
@@ -408,25 +415,42 @@ function restartLocked({
         throw new Error("QA restart intent does not belong to this session; re-observe first");
     } else {
       intent = { session: sessionBytes.toString("utf8"), transaction: transactionBytes };
+      if (Buffer.byteLength(JSON.stringify(intent, null, 2)) + 1 > MAX_BYTES)
+        throw new Error("QA restart intent exceeds its byte budget");
       writeProjectJsonAtomic(root, intentRelative, intent, {
         replace: false,
         fileMode: 0o600,
         directoryMode: 0o700,
       });
     }
-    let movedNow = false;
     if (fs.existsSync(qaDirectory)) {
       if (fs.existsSync(archivedQa))
         throw new Error("QA restart found both live and archived QA directories; re-observe first");
       fs.renameSync(qaDirectory, archivedQa);
-      movedNow = true;
     }
     // Until the manifest exists, a validation failure puts the live QA back.
+    // The intent authenticates this archive, so whichever invocation moved it,
+    // an unmanifested archive is rolled back when the live directory is absent.
     const rollback = (error) => {
-      if (movedNow && !fs.existsSync(qaDirectory)) fs.renameSync(archivedQa, qaDirectory);
+      if (
+        !fs.existsSync(path.join(root, manifestRelative)) &&
+        fs.existsSync(archivedQa) &&
+        !fs.existsSync(qaDirectory)
+      )
+        fs.renameSync(archivedQa, qaDirectory);
       throw error;
     };
     try {
+      // The moved snapshot must still hold the exact accepted report bytes that
+      // eligibility was judged on.
+      const latestAnchor = session.evidence.qa.qa_run_anchors.at(-1);
+      const archivedReport = path.join(archivedQa, "report.json");
+      if (
+        !fs.existsSync(archivedReport) ||
+        digest(boundedReport(root, archivedReport)).slice(7) !==
+          String(latestAnchor.report_sha256).replace(/^sha256:/, "")
+      )
+        throw new Error("the QA report changed while it was being archived; re-run restart-qa");
       const files = fs.existsSync(archivedQa) ? listEntries(archivedQa) : [];
       let totalBytes = 0;
       for (const absolute of files) {
@@ -611,6 +635,17 @@ function relocateQaRestarts(session, activeDir, archiveDir) {
 // Delivery on a restarted lineage needs intact archives plus a newly recorded
 // QA lineage and fresh downstream certification, i.e. the session is back in Ship.
 function assertQaRestartDeliveryReady(session, transaction, effect) {
+  // An interrupted restart (QA moved, session not yet saved) blocks delivery
+  // until restart-qa is run again and finishes.
+  const sessionDirectory = `.pm/dev-sessions/${session.slug}`;
+  if (
+    session.source?.repo_root &&
+    session.routing &&
+    unfinishedArchive(session.source.repo_root, sessionDirectory, session)
+  )
+    throw new Error(
+      "an interrupted QA restart must be finished (run restart-qa again) before delivery"
+    );
   if (!session.routing?.qa_restarts) return;
   const lastRestart = session.routing.qa_restarts.at(-1);
   const restartedAt = Date.parse(lastRestart.recorded_at);

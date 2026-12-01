@@ -9,7 +9,11 @@ const path = require("node:path");
 const { acquireOwnedLock } = require("./owned-lock");
 
 function withReleaseTransactionLock(transactionPath, fn) {
-  fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
+  const directory = path.dirname(transactionPath);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Never lock (or later write) through a symlinked transaction directory.
+  if (fs.lstatSync(directory).isSymbolicLink())
+    throw new Error(`release transaction directory must not be a symlink: ${directory}`);
   const release = acquireOwnedLock(`${transactionPath}.lock`, {
     attempts: 200,
     waitMs: 25,

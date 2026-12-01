@@ -1614,6 +1614,27 @@
             "required": ["decision_log"],
             "properties": { "decision_log": { "type": "array", "minItems": 1 } }
           }
+        },
+        {
+          "if": {
+            "required": [
+              "qa_restarts"
+            ]
+          },
+          "then": {
+            "properties": {
+              "required_gates": {
+                "contains": {
+                  "const": "qa"
+                }
+              },
+              "required_phases": {
+                "contains": {
+                  "const": "qa"
+                }
+              }
+            }
+          }
         }
       ]
     },

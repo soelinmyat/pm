@@ -937,8 +937,13 @@ function validateRouting(routing, errors) {
       errors.push(
         issue("$.routing.qa_restarts", "must list immutable QA restart archive bindings")
       );
-    if (!Array.isArray(routing.required_gates) || !routing.required_gates.includes("qa"))
-      errors.push(issue("$.routing.qa_restarts", "requires the QA gate"));
+    if (
+      !Array.isArray(routing.required_gates) ||
+      !routing.required_gates.includes("qa") ||
+      !Array.isArray(routing.required_phases) ||
+      !routing.required_phases.includes("qa")
+    )
+      errors.push(issue("$.routing.qa_restarts", "requires the QA phase and gate"));
   }
   if (routing.qa_recovery !== undefined) {
     const r = routing.qa_recovery;
