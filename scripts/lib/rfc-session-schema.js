@@ -401,7 +401,7 @@ function renderMaintenanceArtifact(session) {
   const markers = [
     lifecycleMarker(html),
     artifactLifecycleMarker(html),
-    visibleLifecycleMarker(html),
+    ...visibleLifecycleMarkers(html),
   ]
     .filter(Boolean)
     .sort((a, b) => b.valueStart - a.valueStart);
@@ -1704,25 +1704,39 @@ function canonicalizeLifecycle(html) {
   if (artifactMarker) {
     canonical = `${canonical.slice(0, artifactMarker.valueStart)}<LIFECYCLE>${canonical.slice(artifactMarker.valueEnd)}`;
   }
-  const visibleMarker = visibleLifecycleMarker(canonical);
-  canonical = `${canonical.slice(0, visibleMarker.valueStart)}<LIFECYCLE>${canonical.slice(visibleMarker.valueEnd)}`;
+  for (const marker of visibleLifecycleMarkers(canonical)) {
+    canonical =
+      canonical.slice(0, marker.valueStart) + "<LIFECYCLE>" + canonical.slice(marker.valueEnd);
+  }
   return canonical;
 }
 
-function visibleLifecycleMarker(html) {
-  const pattern =
-    /<([a-z][a-z0-9-]*)\b(?=[^>]*\bdata-pm-lifecycle(?:=["'][^"']*["'])?)[^>]*>\s*(draft|reviewed|approved|superseded)\s*<\/\1>/gi;
-  const matches = [...html.matchAll(pattern)];
-  if (matches.length !== 1) {
-    throw new Error("RFC HTML must contain exactly one visible data-pm-lifecycle marker");
+function visibleLifecycleMarkers(html) {
+  // Capture real attributes as tokens so status words in titles and other values stay significant.
+  const element =
+    /<([a-z][a-z0-9-]*)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>\s*(draft|reviewed|approved|superseded)\s*<\/\1>/dgi;
+  const attributes = /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/dg;
+  const markers = [];
+  for (const match of html.matchAll(element)) {
+    for (const attr of match[2].matchAll(attributes)) {
+      if (attr[1].toLowerCase() !== "data-pm-lifecycle") continue;
+      const [valueStart, valueEnd] = match.indices[3];
+      // Replace right-to-left: the text follows the optional mirrored attribute.
+      const ranges = [{ valueStart, valueEnd }];
+      const value = attr[2] ?? attr[3] ?? attr[4];
+      if (value && /^(draft|reviewed|approved|superseded)$/i.test(value)) {
+        if (value.toLowerCase() !== match[3].toLowerCase())
+          throw new Error("RFC lifecycle attribute and visible label disagree");
+        const [start, end] = attr.indices[2] ?? attr.indices[3] ?? attr.indices[4];
+        const offset = match.indices[2][0];
+        ranges.push({ valueStart: offset + start, valueEnd: offset + end });
+      }
+      markers.push(ranges);
+    }
   }
-  const match = matches[0];
-  const valueOffset = match[0].toLowerCase().indexOf(match[2].toLowerCase());
-  return {
-    lifecycle: match[2].toLowerCase(),
-    valueStart: match.index + valueOffset,
-    valueEnd: match.index + valueOffset + match[2].length,
-  };
+  if (markers.length !== 1)
+    throw new Error("RFC HTML must contain exactly one visible data-pm-lifecycle marker");
+  return markers[0];
 }
 
 function artifactLifecycleMarker(html) {

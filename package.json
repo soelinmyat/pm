@@ -23,6 +23,9 @@
     "prepare-release": "node scripts/prepare-release.js",
     "bump": "node scripts/bump-version.js"
   },
+  "c8": {
+    "merge-async": true
+  },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "ajv": "^8.20.0",
