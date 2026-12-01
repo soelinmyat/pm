@@ -12,7 +12,7 @@ Create immutable `target.json` for the current committed diff and a reviewer pla
 
 ## How
 
-Before freezing a formal target, check whether an exhaustive sweep is due (see `02-dispatch.md` § Exhaustive sweep). If it is, run it per lens (it needs no target or allocation), commit its `fix` groups first, and then freeze the formal target at the resulting HEAD.
+Before freezing a formal target, check whether an exhaustive sweep is due (see `02-dispatch.md` § Exhaustive sweep). If it is, run it per lens (it needs no target or allocation), commit its `fix` groups first (only under existing implementation authority; an advisory Review carries them instead), and then freeze the formal target at the resulting HEAD.
 
 When repository policy requires MCP coverage, read `${CLAUDE_PLUGIN_ROOT}/references/mcp-feature-coverage.md`. Include the current coverage report and test outputs in reviewer context. Check parity and non-applicability against the full diff and acceptance criteria in this same review round.
 
