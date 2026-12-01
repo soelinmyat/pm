@@ -51,6 +51,7 @@ const { readProjectInput } = require("./project-file");
 const {
   GIT_MERGE_TRUST_CONFIG,
   gitExec: git,
+  gitMergeExec,
   trustedDiffArgs,
   trustedRemergeArgs,
 } = require("./git-env");
@@ -67,6 +68,8 @@ const REMERGE_DIFF_FORMAT = "remerge-diff-v1";
 // Bounds the first-parent walk from a certified commit to HEAD. A branch that
 // has grown this many commits since its last review needs a full round anyway.
 const MAX_FIRST_PARENT_WALK = 200;
+// Well under diff.renameLimit, which trustedRemergeArgs pins at 1000.
+const MAX_REMERGE_ROWS = 500;
 // Matches any slot index so an over-cap chain is reported as a cap violation
 // rather than silently dropped by the filename filter; MAX_DELTA_SUPPLEMENTS
 // stays the single place the cap is enforced.
@@ -495,7 +498,7 @@ function baseMergeParents(root, commit, baseCommits) {
 
 // Exported for review-delta's `show`, which hands the reviewer these bytes.
 function remergeBytes(root, merge) {
-  return git(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
+  return gitMergeExec(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
 }
 
 // `.git/info/attributes` is local to this clone and cannot be switched off by
@@ -520,7 +523,7 @@ function isCleanBaseMerge(root, commit, baseCommits) {
   const parents = baseMergeParents(root, commit, baseCommits);
   if (!parents || localMergeAttributes(root)) return false;
   try {
-    git(root, [
+    gitMergeExec(root, [
       ...GIT_MERGE_TRUST_CONFIG,
       "merge-tree",
       "--write-tree",
@@ -552,7 +555,7 @@ function advanceThroughCleanBaseMerges(root, from, to, baseCommits) {
 // so only they count against the budget. Every touched path is still scoped.
 function computeRemergeDelta(root, merge) {
   const bytes = remergeBytes(root, merge);
-  const rawNumstat = git(root, trustedRemergeArgs("--numstat", "-z", merge), null);
+  const rawNumstat = gitMergeExec(root, trustedRemergeArgs("--numstat", "-z", merge), null);
   const rows = parseNumstat(rawNumstat);
   const priced = priceRows(rows, (row) => row.added);
   const codeLines = priced.codeLines;
@@ -562,6 +565,10 @@ function computeRemergeDelta(root, merge) {
   // here, so there is no resolution for one reviewer to read.
   if (rows.length === 0)
     ineligible ||= "the merge had conflicts but its remerge-diff is empty; run a full review round";
+  // Past Git's rename limit renames go undetected, and the rename guard below
+  // could not see one; a resolution that large takes a full round anyway.
+  if (rows.length > MAX_REMERGE_ROWS)
+    ineligible ||= `the merge resolution touches ${rows.length} paths; run a full review round`;
   if (localMergeAttributes(root))
     ineligible ||= ".git/info/attributes sets a merge attribute; run a full review round";
   // A rename the resolution adds could carry a certified file to a new,

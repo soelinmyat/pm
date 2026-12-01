@@ -737,3 +737,15 @@ test("a clone-local merge attribute turns off merge freshness", () => {
     fs.rmSync(repo.dir, { recursive: true, force: true });
   }
 });
+
+test("re-merges ignore the system attributes file", () => {
+  const { gitMergeExec } = require("../scripts/lib/git-env");
+  const repo = makeRepo();
+  try {
+    // A shell alias prints the environment Git hands its children.
+    const env = gitMergeExec(repo.dir, ["-c", "alias.showenv=!env", "showenv"]);
+    assert.match(env, /^GIT_ATTR_NOSYSTEM=1$/m);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});

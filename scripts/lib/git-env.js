@@ -157,19 +157,30 @@ function cleanGitEnv(extraEnv = {}) {
 // environment hardening above cannot drift between call sites: four separate
 // copies previously diverged, and two of them never sanitized the environment
 // at all.
-function gitExec(root, args, encoding = "utf8", input = undefined) {
+function gitExec(root, args, encoding = "utf8", input = undefined, extraEnv = {}) {
   return execFileSync("git", args, {
     cwd: root,
     encoding,
     input,
-    env: cleanGitEnv(),
+    env: cleanGitEnv(extraEnv),
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     maxBuffer: 64 * 1024 * 1024,
   });
 }
 
+// Re-merges read only the repository's tracked attributes: the system file is
+// switched off here, the user-wide one by GIT_MERGE_TRUST_CONFIG, and a merge
+// attribute in .git/info/attributes turns merge freshness off at the caller.
+const GIT_MERGE_TRUST_ENV = Object.freeze({ GIT_ATTR_NOSYSTEM: "1" });
+
+function gitMergeExec(root, args, encoding = "utf8") {
+  return gitExec(root, args, encoding, undefined, GIT_MERGE_TRUST_ENV);
+}
+
 module.exports = {
   GIT_ENV_KEYS_TO_CLEAR,
+  GIT_MERGE_TRUST_ENV,
+  gitMergeExec,
   GIT_DIFF_TRUST_CONFIG,
   GIT_DIFF_TRUST_FLAGS,
   GIT_MERGE_TRUST_CONFIG,
