@@ -150,9 +150,10 @@ function restartQa(options) {
   // QA evidence is archived and reset, and refuse an in-flight effect.
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   const transactionPath = path.join(root, transactionRelative);
-  const release = fs.existsSync(transactionPath)
-    ? acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 })
-    : () => {};
+  // Always take the canonical release lock (creating its directory if needed)
+  // so transaction initialization and begin serialize with the restart.
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
+  const release = acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 });
   try {
     if (fs.existsSync(transactionPath)) {
       const transaction = JSON.parse(
@@ -299,17 +300,16 @@ function parseManifest(bytes) {
 
 // Every archived file must still match the manifest that the session binds.
 function verifyArchivedFiles(root, binding, manifest) {
-  const archiveRoot = path.join(root, path.posix.dirname(binding.path));
+  const archiveRelative = path.posix.dirname(binding.path);
   for (const file of manifest.files) {
-    const absolute = path.join(archiveRoot, file.path);
-    const relative = path.relative(archiveRoot, absolute);
-    if (relative.startsWith("..") || path.isAbsolute(relative))
+    if (typeof file?.path !== "string" || file.path.split("/").includes(".."))
       throw new Error("QA restart manifest names a file outside its archive");
     let bytes;
     try {
-      bytes = fs.readFileSync(absolute);
-    } catch {
-      throw new Error(`QA restart archive is missing ${file.path}`);
+      // The project reader refuses symlinks and paths outside the project.
+      bytes = readProjectInput(root, path.posix.join(archiveRelative, file.path), MAX_BYTES).bytes;
+    } catch (error) {
+      throw new Error(`QA restart archive is missing ${file.path}: ${error.message}`);
     }
     if (digest(bytes) !== file.sha256 || bytes.length !== file.bytes)
       throw new Error(`QA restart archive file changed: ${file.path}`);

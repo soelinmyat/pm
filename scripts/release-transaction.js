@@ -378,8 +378,27 @@ function resolveAdvanceCommit(cwd, requested) {
 }
 
 function initializeDeliveryTransaction(args, cwd, transactionPath) {
+  // Check and create under the canonical release lock so a concurrent QA
+  // restart or prepare-release cannot interleave with initialization.
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
+  const release = acquireOwnedLock(`${transactionPath}.lock`, {
+    attempts: 200,
+    waitMs: 25,
+    invalidGraceMs: 1000,
+    timeoutMessage: `timed out waiting for release transaction lock: ${transactionPath}`,
+  });
+  try {
+    return initializeDeliveryTransactionLocked(args, cwd, transactionPath);
+  } finally {
+    release();
+  }
+}
+
+function initializeDeliveryTransactionLocked(args, cwd, transactionPath) {
   if (fs.existsSync(transactionPath)) {
-    const existing = readCanonicalTransaction(transactionPath);
+    const existing = normalizeReleaseTransaction(
+      readJson(transactionPath, "release transaction")
+    ).transaction;
     return {
       ok: true,
       decision: "already-initialized",

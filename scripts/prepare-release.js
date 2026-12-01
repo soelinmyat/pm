@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { writeJsonAtomic } = require("./lib/atomic-file");
+const { acquireOwnedLock } = require("./lib/owned-lock");
 const { loadDevSession } = require("./lib/dev-session-location");
 const { createReleaseTransaction, transactionIssues } = require("./lib/release-transaction-schema");
 
@@ -175,7 +176,17 @@ function finalizeTransaction(root, session, intent, transactionPath) {
     manifestHashes: manifests,
     timestamp: new Date().toISOString(),
   });
-  writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
+  // Create the transaction under the canonical release lock so a concurrent
+  // QA restart or initializer cannot interleave with its creation.
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
+  const release = acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 });
+  try {
+    if (fs.existsSync(transactionPath))
+      throw new Error("a release transaction appeared concurrently; re-run prepare-release");
+    writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
+  } finally {
+    release();
+  }
   return transaction;
 }
 
