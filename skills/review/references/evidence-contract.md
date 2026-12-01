@@ -107,7 +107,7 @@ Required support by category is checked. Evidence files and line bounds must exi
 
 ## Exhaustive sweeps
 
-Sweep outputs under `.pm/dev-sessions/{slug}/review/sweeps/{commit}/` are advisory working notes. They are never bound into a target, result, report or gate, never satisfy a lens, and never reduce the formal round's coverage or freshness requirements. Formal reviewer prompts must not cap finding counts below the checker's limits; the round text budget limits the report, not discovery.
+Sweep outputs under `.pm/dev-sessions/{slug}/review/sweeps/{commit}/attempt-{N}/` are advisory, write-once working notes. They are never bound into a target, result, report or gate, never satisfy a lens, and never reduce the formal round's coverage or freshness requirements. Sweep fixes need the same implementation authority, eligibility and regression evidence as `04-resolve.md`; decision-required groups are carried to the formal round, never fixed in the sweep. Formal prompts share the round's 24-finding and 7,200-character limits across reviewers and never add a smaller count cap; the budget limits the report, not discovery.
 
 ## Decisions
 

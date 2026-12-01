@@ -95,7 +95,7 @@ Resolve session paths with `deriveSessionSlug` from `scripts/lib/session-slug.js
 
 - [ ] `runs/{run-id}/round-{N}/target.json`, every planned result, and the round report are preserved; a pass also publishes canonical `review/report.json`, plus `review/report.html` when presentation is required.
 - [ ] The user confirmed the implementation scope, or the Dev/RFC session supplies it.
-- [ ] When due (M+ or state/concurrency/external-effect risk, or after a failed round), an uncapped sweep ran and its triaged fixes are in the reviewed commit.
+- [ ] When due (M+, a design-risk trigger, or after a failed round), an uncapped sweep ran, its `fix` groups are in the reviewed commit, and its `carry` groups reached the formal round.
 - [ ] `review-check.js` passes against current HEAD and the authoritative remote base.
 - [ ] All applicable logical lenses have exact verdict coverage; disputes and decisions are explicit.
 - [ ] Review-owned blockers are resolved in a new complete round or the gate is reported failed/blocked.
