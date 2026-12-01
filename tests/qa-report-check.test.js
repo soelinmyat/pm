@@ -4123,8 +4123,34 @@ test("a restarted lineage cannot deliver before new QA and Review, and relocatio
   const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
   const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
   assert.throws(
-    () => restart.assertQaRestartDeliveryReady(restarted),
-    /requires new QA and fresh Review/
+    () =>
+      restart.assertQaRestartDeliveryReady(restarted, {
+        release: { prepared_commit: repo.head() },
+      }),
+    /requires new QA and fresh Review at the prepared commit/
+  );
+  // Even with QA and Review present, evidence recorded before the restart or
+  // at another commit cannot authorize delivery.
+  const stale = structuredClone(restarted);
+  stale.phase = "ship";
+  stale.evidence.qa = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: "2020-01-01T00:00:00.000Z",
+    qa_run_count: 1,
+    qa_run_anchors: [
+      { run: 1, commit: repo.head(), verdict: "pass", report_sha256: "c".repeat(64) },
+    ],
+  };
+  stale.evidence.review = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: new Date().toISOString(),
+  };
+  assert.throws(
+    () =>
+      restart.assertQaRestartDeliveryReady(stale, { release: { prepared_commit: repo.head() } }),
+    /prepared commit/
   );
   const activeDir = path.dirname(sessionPath);
   const archiveDir = path.join(path.dirname(activeDir), "completed", "qa-restart");
@@ -4232,4 +4258,9 @@ test("restart-qa withdraws delivery evidence bound before the restart", (t) => {
   restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
   const after = JSON.parse(fs.readFileSync(transactionPath, "utf8"));
   assert.equal(after.evidence.qa, null);
+  // An interrupted restart (session saved, evidence not yet withdrawn) finishes on replay.
+  fs.writeFileSync(transactionPath, JSON.stringify(transaction));
+  const replay = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(replay.idempotent, true);
+  assert.equal(JSON.parse(fs.readFileSync(transactionPath, "utf8")).evidence.qa, null);
 });

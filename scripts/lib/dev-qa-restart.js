@@ -26,6 +26,9 @@ const { checkQaReport, RETAINED_FILE_DRIFT } = require("./qa-report-schema");
 const { relocateArchiveBinding, resetDownstreamCertification } = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
+// Archived QA files follow the QA evidence contract's own limits.
+const MAX_ARCHIVED_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_ARCHIVED_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
@@ -174,7 +177,8 @@ function restartQa(options) {
     const result = restartLocked({ options, root, relative, directory, sessionPath });
     // Withdraw delivery evidence bound before the restart so delivery must bind
     // the new QA, Review and verification evidence. Only more evidence is demanded.
-    if (fs.existsSync(transactionPath) && !result.idempotent) {
+    // Runs on idempotent replays too, so an interrupted restart always finishes.
+    if (fs.existsSync(transactionPath)) {
       const transaction = JSON.parse(
         readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
       );
@@ -283,6 +287,17 @@ function restartLocked({ options, root, relative, directory, sessionPath }) {
     throw new Error("a QA restart archive directory exists without its manifest; re-observe first");
 
   const files = fs.existsSync(qaDirectory) ? listFiles(qaDirectory) : [];
+  // Bound the archive by the QA evidence limits before reading anything, and
+  // read through the project reader (no symlinks, no paths outside the project).
+  let totalBytes = 0;
+  for (const absolute of files) {
+    const size = fs.lstatSync(absolute).size;
+    if (size > MAX_ARCHIVED_FILE_BYTES)
+      throw new Error(`QA restart refuses an oversized QA file: ${path.basename(absolute)}`);
+    totalBytes += size;
+    if (totalBytes > MAX_ARCHIVED_TOTAL_BYTES)
+      throw new Error("QA restart archive exceeds the QA evidence byte budget");
+  }
   const manifest = {
     schema_version: 1,
     commit: options.commit,
@@ -291,7 +306,11 @@ function restartLocked({ options, root, relative, directory, sessionPath }) {
     session: sessionBytes.toString("utf8"),
     integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
     files: files.map((absolute) => {
-      const bytes = fs.readFileSync(absolute);
+      const bytes = readProjectInput(
+        root,
+        path.relative(root, absolute).split(path.sep).join("/"),
+        MAX_ARCHIVED_FILE_BYTES
+      ).bytes;
       return {
         path: `qa/${path.relative(qaDirectory, absolute).split(path.sep).join("/")}`,
         sha256: digest(bytes),
@@ -336,7 +355,11 @@ function verifyArchivedFiles(root, binding, manifest) {
     let bytes;
     try {
       // The project reader refuses symlinks and paths outside the project.
-      bytes = readProjectInput(root, path.posix.join(archiveRelative, file.path), MAX_BYTES).bytes;
+      bytes = readProjectInput(
+        root,
+        path.posix.join(archiveRelative, file.path),
+        MAX_ARCHIVED_FILE_BYTES
+      ).bytes;
     } catch (error) {
       throw new Error(`QA restart archive is missing ${file.path}: ${error.message}`);
     }
@@ -393,17 +416,28 @@ function relocateQaRestarts(session, activeDir, archiveDir) {
 
 // Delivery on a restarted lineage needs intact archives plus a newly recorded
 // QA lineage and fresh downstream certification, i.e. the session is back in Ship.
-function assertQaRestartDeliveryReady(session) {
+function assertQaRestartDeliveryReady(session, transaction) {
   if (!session.routing?.qa_restarts) return;
   assertQaRestartArchives(session);
+  const restartedAt = Date.parse(session.routing.qa_restarts.at(-1).recorded_at);
+  const prepared = transaction?.release?.prepared_commit;
+  const current = (evidence) => evidence?.verified_commit || evidence?.commit;
+  const after = (evidence) => Date.parse(evidence?.recorded_at || "") >= restartedAt;
   if (
     session.status !== "active" ||
     session.phase !== "ship" ||
     !Array.isArray(session.evidence?.qa?.qa_run_anchors) ||
     session.evidence.qa.qa_run_anchors.length === 0 ||
-    !session.evidence?.review?.commit
+    !after(session.evidence.qa) ||
+    !after(session.evidence.review) ||
+    !prepared ||
+    current(session.evidence.qa) !== prepared ||
+    current(session.evidence.review) !== prepared ||
+    runGit(["rev-parse", "HEAD"], session.source.worktree) !== prepared
   )
-    throw new Error("a restarted QA lineage requires new QA and fresh Review before delivery");
+    throw new Error(
+      "a restarted QA lineage requires new QA and fresh Review at the prepared commit before delivery"
+    );
 }
 
 module.exports = {
