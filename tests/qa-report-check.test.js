@@ -4277,3 +4277,43 @@ test("a file added to a restart archive after its manifest is detected", (t) => 
   );
   assert.throws(() => restart.assertQaRestartArchives(restarted), /file set does not match/);
 });
+
+test("restart-qa needs the accepted report: missing entirely is refused, an interrupted move resumes", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const accepted = fs.readFileSync(reportPath);
+  fs.rmSync(reportPath);
+  assert.throws(
+    () => restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /accepted QA report; it is missing/
+  );
+  fs.writeFileSync(reportPath, accepted);
+  // Simulate a crash right after the live qa/ moved into the archive.
+  const sessionBytes = fs.readFileSync(sessionPath);
+  const archiveId = crypto.createHash("sha256").update(sessionBytes).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.match(result.integrity_issues[0].message, /already moved into the restart archive/);
+  assert.equal(JSON.parse(fs.readFileSync(sessionPath, "utf8")).phase, "qa");
+});
+
+test("restart-qa puts the live QA back when archiving fails before its manifest", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const big = path.join(path.dirname(outputPath), "oversized.bin");
+  fs.writeFileSync(big, Buffer.alloc(17 * 1024 * 1024));
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /oversized QA file/
+  );
+  assert.ok(fs.existsSync(reportPath), "live QA was restored");
+  assert.ok(fs.existsSync(big));
+});

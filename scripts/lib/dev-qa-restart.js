@@ -58,7 +58,7 @@ function listFiles(directory) {
   return files.sort();
 }
 
-function integrityIssues(session, reportPath) {
+function integrityIssues(session, reportPath, archivedReportPath) {
   const anchors = session.evidence?.qa?.qa_run_anchors;
   if (!Array.isArray(anchors) || anchors.length === 0)
     throw new Error("QA restart requires anchored QA history; run dev-session anchor-qa-history");
@@ -67,8 +67,25 @@ function integrityIssues(session, reportPath) {
     throw new Error(
       "QA restart cannot discard an unresolved failing run; fix its findings and re-verify instead"
     );
-  if (!fs.existsSync(reportPath))
-    return [{ path: "report", message: "canonical QA report is missing" }];
+  if (!fs.existsSync(reportPath)) {
+    // Only an interrupted restart leaves the live report missing: its archived
+    // copy must be the exact accepted bytes of the latest anchored run.
+    if (
+      archivedReportPath &&
+      fs.existsSync(archivedReportPath) &&
+      digest(fs.readFileSync(archivedReportPath)).slice(7) ===
+        String(latest.report_sha256).replace(/^sha256:/, "")
+    )
+      return [
+        {
+          path: "report",
+          message: "canonical QA report was already moved into the restart archive",
+        },
+      ];
+    throw new Error(
+      "QA restart requires the accepted QA report; it is missing and no interrupted restart archive holds it"
+    );
+  }
   // Only damage qualifies. The live report must still be the exact accepted
   // bytes of the latest anchored run; a report that changed (for example an
   // unrecorded failing candidate) goes through normal QA recording instead.
@@ -281,49 +298,64 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
   } else {
     // Integrity is judged on the live history. After an interrupted move the
     // live report is gone, which is itself damage.
-    const issues = integrityIssues(session, path.join(qaDirectory, "report.json"));
+    const issues = integrityIssues(
+      session,
+      path.join(qaDirectory, "report.json"),
+      path.join(archivedQa, "report.json")
+    );
     if (issues.length === 0)
       throw new Error("QA history is intact; continue with the normal QA re-verification instead");
     // Move first so the archived snapshot cannot change, then hash exactly it.
+    let movedNow = false;
     if (fs.existsSync(qaDirectory)) {
       if (fs.existsSync(archivedQa))
         throw new Error("QA restart found both live and archived QA directories; re-observe first");
       fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
       fs.renameSync(qaDirectory, archivedQa);
+      movedNow = true;
     }
-    const files = fs.existsSync(archivedQa) ? listFiles(archivedQa) : [];
-    let totalBytes = 0;
-    for (const absolute of files) {
-      const size = fs.lstatSync(absolute).size;
-      if (size > MAX_ARCHIVED_FILE_BYTES)
-        throw new Error(`QA restart refuses an oversized QA file: ${path.basename(absolute)}`);
-      totalBytes += size;
-      if (totalBytes > MAX_ARCHIVED_TOTAL_BYTES)
-        throw new Error("QA restart archive exceeds the QA evidence byte budget");
-    }
-    manifest = {
-      schema_version: 1,
-      commit: options.commit,
-      reason: options.reason.trim(),
-      recorded_at: new Date().toISOString(),
-      session: sessionBytes.toString("utf8"),
-      integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
-      files: files.map((absolute) => {
-        const bytes = readProjectInput(
-          root,
-          path.relative(root, absolute).split(path.sep).join("/"),
-          MAX_ARCHIVED_FILE_BYTES
-        ).bytes;
-        return {
-          path: `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`,
-          sha256: digest(bytes),
-          bytes: bytes.length,
-        };
-      }),
+    // Until the manifest exists, a validation failure puts the live QA back.
+    const rollback = (error) => {
+      if (movedNow && !fs.existsSync(qaDirectory)) fs.renameSync(archivedQa, qaDirectory);
+      throw error;
     };
-    manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
-    if (manifestBytes.length > MAX_BYTES)
-      throw new Error("QA restart manifest exceeds its byte budget");
+    try {
+      const files = fs.existsSync(archivedQa) ? listFiles(archivedQa) : [];
+      let totalBytes = 0;
+      for (const absolute of files) {
+        const size = fs.lstatSync(absolute).size;
+        if (size > MAX_ARCHIVED_FILE_BYTES)
+          throw new Error(`QA restart refuses an oversized QA file: ${path.basename(absolute)}`);
+        totalBytes += size;
+        if (totalBytes > MAX_ARCHIVED_TOTAL_BYTES)
+          throw new Error("QA restart archive exceeds the QA evidence byte budget");
+      }
+      manifest = {
+        schema_version: 1,
+        commit: options.commit,
+        reason: options.reason.trim(),
+        recorded_at: new Date().toISOString(),
+        session: sessionBytes.toString("utf8"),
+        integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
+        files: files.map((absolute) => {
+          const bytes = readProjectInput(
+            root,
+            path.relative(root, absolute).split(path.sep).join("/"),
+            MAX_ARCHIVED_FILE_BYTES
+          ).bytes;
+          return {
+            path: `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`,
+            sha256: digest(bytes),
+            bytes: bytes.length,
+          };
+        }),
+      };
+      manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+      if (manifestBytes.length > MAX_BYTES)
+        throw new Error("QA restart manifest exceeds its byte budget");
+    } catch (error) {
+      rollback(error);
+    }
     writeProjectJsonAtomic(root, manifestRelative, manifest, {
       replace: false,
       fileMode: 0o600,
