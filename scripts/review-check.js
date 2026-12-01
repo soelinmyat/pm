@@ -105,12 +105,10 @@ const REVIEW_HISTORY_LEDGER = Symbol("review-history-ledger");
 const MAX_REVIEW_HISTORY_BYTES = 64 * 1024 * 1024;
 
 // The adjudication's bound prompt/output files belong to the retained package too.
-function adjudicationDispatchPaths(root, adjudicationPath) {
-  if (!adjudicationPath) return [];
+function adjudicationDispatchPaths(input) {
+  if (!input) return [];
   try {
-    const value = JSON.parse(
-      readProjectInput(root, adjudicationPath, MAX_JSON_BYTES).bytes.toString("utf8")
-    );
+    const value = JSON.parse(input.bytes.toString("utf8"));
     return ["prompt", "output"]
       .map((name) => value?.adjudicator?.[name]?.path)
       .filter((relative) => projectPath(relative));
@@ -129,19 +127,15 @@ function checkReview(options) {
   const warnings = [];
   // Later rounds recursively validate their frozen predecessors. Bound the
   // entire retained JSON/HTML package, not 50 independent per-round budgets.
-  for (const relative of [
-    options.targetPath,
-    options.reportPath,
-    options.humanReportPath,
-    options.decisionsPath,
-    options.adjudicationPath,
-    ...adjudicationDispatchPaths(root, options.adjudicationPath),
-    ...(options.resultPaths || []),
-  ].filter(Boolean)) {
+  // Inputs read here are kept for this check so the adjudication and its
+  // dispatch files are read once and reused for parsing and hashing.
+  const loadedInputs = new Map();
+  const charge = (relative) => {
     const ledger = options[REVIEW_HISTORY_LEDGER];
-    if (ledger.paths.has(relative)) continue;
+    if (ledger.paths.has(relative)) return true;
     try {
       const input = readProjectInput(root, relative, MAX_JSON_BYTES);
+      loadedInputs.set(relative, input);
       ledger.paths.add(relative);
       ledger.bytes += input.bytes.length;
       if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) {
@@ -150,15 +144,27 @@ function checkReview(options) {
           "history",
           `retained Review package exceeds the ${MAX_REVIEW_HISTORY_BYTES}-byte aggregate resource budget`
         );
-        return { ok: false, issues, report: null };
+        return false;
       }
     } catch (error) {
       if (error.code !== "ENOENT") {
         add(issues, "history", error.message);
-        return { ok: false, issues, report: null };
+        return false;
       }
     }
-  }
+    return true;
+  };
+  for (const relative of [
+    options.targetPath,
+    options.reportPath,
+    options.humanReportPath,
+    options.decisionsPath,
+    options.adjudicationPath,
+    ...(options.resultPaths || []),
+  ].filter(Boolean))
+    if (!charge(relative)) return { ok: false, issues, report: null };
+  for (const relative of adjudicationDispatchPaths(loadedInputs.get(options.adjudicationPath)))
+    if (!charge(relative)) return { ok: false, issues, report: null };
   const targetFile = readJson(root, options.targetPath, "target", issues);
   if (!targetFile) return { ok: false, issues, report: null };
   const target = targetFile.value;
@@ -255,9 +261,12 @@ function checkReview(options) {
   const conservative = conservativeMergeTarget(target);
   let merged = mergeSignals(signals, decisions, { conservative });
   validateDecisionCoverage(merged, decisions, issues);
-  const adjudicationFile = options.adjudicationPath
-    ? readJson(root, options.adjudicationPath, "adjudication", issues)
-    : null;
+  const cachedAdjudication = loadedInputs.get(options.adjudicationPath);
+  const adjudicationFile = !options.adjudicationPath
+    ? null
+    : cachedAdjudication
+      ? loadedJson(cachedAdjudication, "adjudication", issues)
+      : readJson(root, options.adjudicationPath, "adjudication", issues);
   if (adjudicationFile) {
     const expected = reviewRoot
       ? expectedReviewPath(reviewRoot, target.review_round, "adjudication")
@@ -267,6 +276,7 @@ function checkReview(options) {
     const verdicts = validateAdjudication(
       root,
       reviewRoot,
+      loadedInputs,
       adjudicationFile.value,
       target,
       targetFile,
@@ -1777,7 +1787,15 @@ function adjudicatedQuestion(findings) {
 // carry exactly one canonical ADJUDICATION-INPUT line (see
 // adjudicationInputEnvelope for its fields), and the recorded verdicts must be
 // exactly the ones the adjudicator returned.
-function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues) {
+function validateAdjudicatorDispatch(
+  root,
+  reviewRoot,
+  loadedInputs,
+  value,
+  target,
+  merged,
+  issues
+) {
   const adjudicator = object(value?.adjudicator) ? value.adjudicator : {};
   const files = {};
   for (const name of ["prompt", "output"]) {
@@ -1789,7 +1807,12 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
       ? expectedReviewPath(reviewRoot, target.review_round, `adjudication-${name}`)
       : null;
     if (expected && bound.path !== expected) add(issues, `${label}.path`, `must equal ${expected}`);
-    const file = validateExactBinding(root, bound, label, issues);
+    const cached = loadedInputs.get(bound.path);
+    let file;
+    if (cached) {
+      file = { ...cached, sha256: digest(cached.bytes) };
+      if (file.sha256 !== bound.sha256) add(issues, `${label}.sha256`, "does not match file bytes");
+    } else file = validateExactBinding(root, bound, label, issues);
     if (file && file.bytes.length > MAX_JSON_BYTES)
       add(issues, label, `exceeds ${MAX_JSON_BYTES} bytes`);
     else files[name] = file;
@@ -1797,9 +1820,18 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
   if (files.prompt) {
     const prompt = files.prompt.bytes.toString("utf8");
     const envelope = adjudicationInputEnvelope(value, merged);
-    const markers = prompt.split("ADJUDICATION-INPUT").length - 1;
-    const line = prompt.split(/\r?\n/).find((item) => item.includes("ADJUDICATION-INPUT"));
-    if (!envelope || markers !== 1 || line?.trim() !== envelope)
+    // The canonical line may itself quote the marker inside finding text, so
+    // remove that one line and then reject the marker anywhere else.
+    const lines = prompt.split(/\r?\n/);
+    const canonical = envelope ? lines.filter((item) => item.trim() === envelope).length : 0;
+    const remainder = envelope
+      ? lines.filter((item, index) => index !== lines.findIndex((row) => row.trim() === envelope))
+      : lines;
+    if (
+      !envelope ||
+      canonical !== 1 ||
+      remainder.some((item) => item.includes("ADJUDICATION-INPUT"))
+    )
       add(
         issues,
         "adjudication.adjudicator.prompt",
@@ -1859,6 +1891,7 @@ function acceptanceBound(target) {
 function validateAdjudication(
   root,
   reviewRoot,
+  loadedInputs,
   value,
   target,
   targetFile,
@@ -1920,7 +1953,7 @@ function validateAdjudication(
         "must be independent of this round's planned reviewers"
       );
   }
-  validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues);
+  validateAdjudicatorDispatch(root, reviewRoot, loadedInputs, value, target, merged, issues);
   const criteria = value.acceptance_criteria;
   const criteriaDigest = Array.isArray(criteria)
     ? canonicalAcceptanceDigest(
@@ -2440,6 +2473,20 @@ function validateRenderedReportMarkers(markers, report, issues) {
   }
 }
 
+function loadedJson(input, label, issues) {
+  if (!input) return null;
+  try {
+    return {
+      ...input,
+      sha256: digest(input.bytes),
+      value: JSON.parse(input.bytes.toString("utf8")),
+    };
+  } catch (error) {
+    add(issues, label, `invalid JSON: ${error.message}`);
+    return null;
+  }
+}
+
 function readJson(root, relative, label, issues) {
   const file = readBoundFile(root, relative, `${label}.path`, issues, MAX_JSON_BYTES);
   if (!file) return null;
@@ -2624,12 +2671,11 @@ function questionText(value, limit) {
 
 // The question reaches a person verbatim, so it must be one bounded question.
 function singleQuestion(value) {
-  return (
-    text(value) &&
-    value.length <= 400 &&
-    value.trim().endsWith("?") &&
-    (value.match(/\?/g) || []).length === 1
-  );
+  if (!text(value) || value.length > 400 || /[\r\n]/.test(value)) return false;
+  const trimmed = value.trim();
+  if (!trimmed.endsWith("?") || (trimmed.match(/\?/g) || []).length !== 1) return false;
+  // One sentence: no sentence-ending punctuation followed by more text first.
+  return !/[.!;:]\s+\S/.test(trimmed.slice(0, -1));
 }
 
 function boundTargetGeneratorVersion(value, minimum = "1.13.22") {

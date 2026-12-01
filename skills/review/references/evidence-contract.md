@@ -186,7 +186,7 @@ node "$PM_PLUGIN_ROOT/scripts/review-check.js" \
   --write-report
 ```
 
-Repeat `--result` for every planned reviewer and add `--decisions` when present. After rendering HTML, rerun the same command without `--write-report`.
+Repeat `--result` for every planned reviewer, add `--decisions` when present, and add `--adjudication ".pm/dev-sessions/{slug}/review/runs/{RUN_ID}/round-{N}/adjudication.json"` whenever the round has decision-required findings on a conservative-merge target (`--from-report` rechecks pick it up from the report's `adjudication` binding). The same applies to the structured command without `--human-report`. After rendering HTML, rerun the same command without `--write-report`.
 
 Source, test, contract, and design-token locators are resolved from the target's frozen Git commit, from its authenticated merge base for deleted files, or from that merge base when a rename locator uses the frozen `old_path`; they are never resolved from a later worktree. Trace and benchmark evidence uses `artifact:<project-path>#<literal UTF-8 locator>` and includes the artifact's exact `sha256`. Upstream-gate evidence includes an exact `sha256` and points to JSON with a recognized `outcome` and a `commit` exactly equal to the target source commit. Optional Design Critique evidence follows the same current-commit rule. Missing locators, digest drift, stale commits, symlinked inputs, or malformed gate semantics fail validation.
 
