@@ -475,8 +475,9 @@ function baseCommitCandidates(root, { authoritativeBaseCommit = null, baseRef = 
     return validCommitish(authoritativeBaseCommit) && commitExists(root, authoritativeBaseCommit)
       ? [fullCommit(root, authoritativeBaseCommit)]
       : [];
-  if (typeof baseRef !== "string" || !/^[A-Za-z0-9._/-]+$/.test(baseRef)) return [];
+  if (typeof baseRef !== "string" || baseRef.length === 0) return [];
   try {
+    git(root, ["check-ref-format", `refs/remotes/${baseRef}`]);
     return [fullCommit(root, `refs/remotes/${baseRef}`)];
   } catch {
     return [];

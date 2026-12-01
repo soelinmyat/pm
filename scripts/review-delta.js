@@ -281,7 +281,6 @@ function buildCommand(options) {
       diff_format: delta.diff_format,
       ...(segment.remerge ? { delta_mode: DELTA_MODE_REMERGE } : {}),
     },
-    review_command: reviewCommand(root, reviewDir),
     budget: {
       code_lines: delta.code_lines,
       max_code_lines: MAX_DELTA_CODE_LINES,
@@ -302,7 +301,8 @@ function buildCommand(options) {
     chain_index: pending.chain_index,
     prior_commit: segment.prior,
     commit: segment.commit,
-    review_command: pending.review_command,
+    // Machine-local, so it is returned here and never stored with the record.
+    review_command: reviewCommand(root, reviewDir),
     merge_resolution: segment.remerge,
     remaining_commits: segment.remaining,
     code_lines: delta.code_lines,

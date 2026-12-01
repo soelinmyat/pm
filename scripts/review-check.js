@@ -2671,9 +2671,12 @@ function questionText(value, limit) {
 }
 
 // The question reaches a person verbatim, so it must be one bounded question.
-// A full stop ends a sentence unless the word before it is an abbreviation,
-// an initialism or a version: "e.g.", "Dr.", "U.S.", "v1.16".
-const ABBREVIATION_RE = /^(?:[A-Z][a-z]{0,2}|(?:[A-Za-z]\.)+[A-Za-z]?|v?\d+(?:\.\d+)*|etc|vs)$/;
+// A full stop ends a sentence unless the word before it is an initialism
+// ("e.g.", "U.S.") or one of a few listed abbreviations ("Dr.", "etc.").
+const ABBREVIATION_RE = /^(?:(?:[A-Za-z]\.)+[A-Za-z]|Dr|Mr|Mrs|Ms|St|Jr|Sr|No|etc|vs|approx)$/;
+// Sentence enders other than the ASCII full stop, exclamation and question.
+const OTHER_TERMINATORS_RE =
+  /[\u2026\u203C\u2047-\u2049\u3002\uFE52\uFE57\uFF01\uFF0E\uFF1F\uFF61]/u;
 
 function singleQuestion(value) {
   // \p{Cc} covers tabs and line breaks; U+2028/2029 are Unicode line breaks.
@@ -2681,7 +2684,7 @@ function singleQuestion(value) {
   const trimmed = value.trim();
   if (!trimmed.endsWith("?") || (trimmed.match(/\?/g) || []).length !== 1) return false;
   const body = trimmed.slice(0, -1);
-  if (body.includes("!")) return false;
+  if (body.includes("!") || OTHER_TERMINATORS_RE.test(body)) return false;
   // Every full stop followed by more text must close an abbreviation.
   for (const match of body.matchAll(/(\S+)\.(?=\s|$)/g))
     if (!ABBREVIATION_RE.test(match[1])) return false;
