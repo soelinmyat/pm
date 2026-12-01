@@ -130,7 +130,12 @@ When uncertain, choose `decision-required`. A wrong `within-approved-scope` ship
   "run_id": "<target.run_id>",
   "review_round": 1,
   "target": { "path": "<target.json path>", "sha256": "<target sha256>" },
-  "adjudicator": { "worker_id": "adjudicator", "runtime": "<host and model>" },
+  "adjudicator": {
+    "worker_id": "adjudicator",
+    "runtime": "<host and model>",
+    "prompt": { "path": "<round-N>/adjudication/prompt.txt", "sha256": "<sha256>" },
+    "output": { "path": "<round-N>/adjudication/output.txt", "sha256": "<sha256>" }
+  },
   "acceptance_criteria": ["<exact criteria array from the Dev session>"],
   "verdicts": [
     {
@@ -152,6 +157,6 @@ When uncertain, choose `decision-required`. A wrong `within-approved-scope` ship
 }
 ```
 
-Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
+Save the exact prompt you sent as `round-{N}/adjudication/prompt.txt` (it must contain every criterion and every adjudicated finding ID verbatim) and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
 
 **Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.

@@ -217,11 +217,17 @@ function mergeSignals(signals, decisions, options = {}) {
   for (const [id, rows] of [...byId].sort(([left], [right]) => left.localeCompare(right))) {
     rows.sort((left, right) => String(left.reviewer_id).localeCompare(String(right.reviewer_id)));
     const decision = decisionByFinding.get(id) || null;
-    const lead = [...rows].sort(
-      (left, right) =>
-        right.confidence - left.confidence ||
-        severityRank(right.severity) - severityRank(left.severity) ||
-        String(left.reviewer_id).localeCompare(String(right.reviewer_id))
+    // Conservative merge takes canonical detail from the strictest signal so the
+    // fix, issue and verify text match the merged severity and fix kind.
+    const lead = [...rows].sort((left, right) =>
+      conservative
+        ? severityRank(right.severity) - severityRank(left.severity) ||
+          FIX_KIND_STRENGTH.indexOf(right.fix_kind) - FIX_KIND_STRENGTH.indexOf(left.fix_kind) ||
+          right.confidence - left.confidence ||
+          String(left.reviewer_id).localeCompare(String(right.reviewer_id))
+        : right.confidence - left.confidence ||
+          severityRank(right.severity) - severityRank(left.severity) ||
+          String(left.reviewer_id).localeCompare(String(right.reviewer_id))
     )[0];
     const severity = rows
       .map((row) => row.severity)
@@ -318,7 +324,9 @@ function applyAdjudication(merged, verdicts) {
         governing_criteria: [...verdict.governing_criteria],
         rationale: verdict.rationale,
       };
-      if (!finding.decision) unresolved.delete(finding.id);
+      // keep-review is safety-monotonic; any other local decision row stays unresolved.
+      if (!finding.decision || finding.decision.action === "keep-review")
+        unresolved.delete(finding.id);
     } else {
       finding.adjudication = {
         verdict: verdict.verdict,

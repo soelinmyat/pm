@@ -5482,18 +5482,40 @@ function adjudicationFixture(t, criteria = ADJUDICATION_CRITERIA) {
   setFindingForLens(round, "bug", finding);
   const dir = path.dirname(targetPath);
   const adjudicationPath = `${dir}/adjudication.json`;
-  const writeAdjudication = (verdicts, overrides = {}) =>
+  const writeAdjudication = (verdicts, overrides = {}, dispatch = {}) => {
+    const promptPath = `${dir}/adjudication/prompt.txt`;
+    const outputPath = `${dir}/adjudication/output.txt`;
+    fs.mkdirSync(path.join(fixture.root, dir, "adjudication"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fixture.root, promptPath),
+      dispatch.prompt ??
+        `Adjudicate against:\n${criteria.join("\n")}\nFindings: ${verdicts
+          .map((item) => item.finding_id)
+          .join(", ")}\n`
+    );
+    fs.writeFileSync(
+      path.join(fixture.root, outputPath),
+      dispatch.output ?? JSON.stringify({ verdicts })
+    );
+    const { adjudicator: adjudicatorOverride, ...rest } = overrides;
     write(fixture.root, adjudicationPath, {
       schema_version: 1,
       run_id: runId,
       review_round: 1,
       target: binding(fixture.root, targetPath),
-      adjudicator: { worker_id: "adjudicator", runtime: "claude-subagent" },
+      adjudicator: {
+        worker_id: "adjudicator",
+        runtime: "claude-subagent",
+        prompt: binding(fixture.root, promptPath),
+        output: binding(fixture.root, outputPath),
+        ...adjudicatorOverride,
+      },
       acceptance_criteria: [...criteria],
       verdicts,
       checked_at: new Date().toISOString(),
-      ...overrides,
+      ...rest,
     });
+  };
   const check = (options = {}) =>
     checkReview({
       root: fixture.root,
@@ -5752,4 +5774,75 @@ test("a decision-required finding without an acceptance contract still yields on
   assert.equal(result.report.outcome, "blocked");
   assert.match(result.report.next_action, /Ask the product owner this question/);
   assert.ok(result.report.next_action.includes(finding.issue));
+});
+
+test("adjudication must bind the adjudicator's real prompt and raw output", (t) => {
+  const fixture = adjudicationFixture(t);
+  for (const [name, dispatch, expected] of [
+    ["substituted verdicts", { output: JSON.stringify({ verdicts: [] }) }, /raw JSON output/],
+    ["prompt without criteria", { prompt: "Rule on these findings." }, /every approved criterion/],
+  ]) {
+    fixture.writeAdjudication([fixture.within], {}, dispatch);
+    const result = fixture.check();
+    assert.equal(result.ok, false, name);
+    assert.match(JSON.stringify(result.issues), expected, name);
+  }
+  fixture.writeAdjudication([fixture.within]);
+  const promptFile = path.join(fixture.round.root, `${fixture.dir}/adjudication/prompt.txt`);
+  fs.appendFileSync(promptFile, "edited after binding\n");
+  const tampered = fixture.check();
+  assert.equal(tampered.ok, false);
+  assert.match(JSON.stringify(tampered.issues), /does not match file bytes/);
+});
+
+test("legacy decision-required reports keep their original next action", (t) => {
+  const fixture = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+  });
+  pinLegacyGenerator(fixture);
+  setFindingForLens(fixture, "bug", {
+    ...validFinding("bug"),
+    fix_kind: "decision",
+    decision_required: true,
+  });
+  const result = checkReview({
+    root: fixture.root,
+    targetPath: fixture.targetPath,
+    resultPaths: fixture.resultPaths,
+    reportPath: fixture.roundReportPath,
+    writeReport: true,
+    verifyBrowser: false,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.equal(
+    result.report.next_action,
+    "Resolve reviewer disagreement or deferred blockers before continuing."
+  );
+});
+
+test("a generated fallback question stays one bounded question", (t) => {
+  const fixture = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+  });
+  setFindingForLens(fixture, "bug", {
+    ...validFinding("bug"),
+    issue: `Should we drop it? Or keep it? ${"x".repeat(400)}`,
+    fix_kind: "decision",
+    decision_required: true,
+  });
+  const result = checkReview({
+    root: fixture.root,
+    targetPath: fixture.targetPath,
+    resultPaths: fixture.resultPaths,
+    reportPath: fixture.roundReportPath,
+    writeReport: true,
+    verifyBrowser: false,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  const question = result.report.next_action.split(": ").slice(1).join(": ");
+  assert.equal((question.match(/\?/g) || []).length, 1);
 });

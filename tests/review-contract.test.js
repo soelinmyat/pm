@@ -647,3 +647,57 @@ test("adjudication reroutes only cited in-scope decisions and never dismisses", 
   assert.equal(kept.findings[0].decision_required, true);
   assert.equal(kept.findings[0].adjudication.question, "Which callers keep the old value?");
 });
+
+test("keep-review does not stop an in-scope adjudication from clearing the decision", () => {
+  const first = {
+    ...sampleFinding(),
+    reviewer_id: "worker-a",
+    fix_kind: "decision",
+    decision_required: true,
+  };
+  first.id = findingId(first);
+  const merged = mergeSignals(
+    [first],
+    [
+      {
+        finding_id: first.id,
+        approver: "Reviewer",
+        action: "keep-review",
+        rationale: "Keep it in Review.",
+        decided_at: "2026-12-01T00:00:00Z",
+      },
+    ],
+    CONSERVATIVE
+  );
+  const within = applyAdjudication(merged, [
+    {
+      finding_id: first.id,
+      verdict: "within-approved-scope",
+      governing_criteria: [1],
+      fix_kind: "behavioral",
+      remedy: "Invalidate the cache after the write.",
+      rationale: "Criterion 1 requires fresh reads.",
+    },
+  ]);
+  assert.deepEqual(within.unresolved_disagreements, []);
+});
+
+test("conservative merge takes canonical detail from the strictest signal", () => {
+  const strict = {
+    ...sampleFinding(),
+    reviewer_id: "worker-b",
+    severity: "critical",
+    confidence: 80,
+    fix: "Strict remedy.",
+  };
+  strict.id = findingId(strict);
+  const confident = {
+    ...strict,
+    reviewer_id: "worker-a",
+    severity: "low",
+    confidence: 99,
+    fix: "Lenient remedy.",
+  };
+  const merged = mergeSignals([confident, strict], [], CONSERVATIVE);
+  assert.equal(merged.findings[0].fix, "Strict remedy.");
+});
