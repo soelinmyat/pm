@@ -501,17 +501,24 @@ function remergeBytes(root, merge) {
   return gitMergeExec(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
 }
 
-// `.git/info/attributes` is local to this clone and cannot be switched off by
-// config. A merge attribute there can change how Git re-merges, so a clone
-// that sets one gets no merge freshness at all rather than a local verdict.
-function localMergeAttributes(root) {
+// Two clone-local inputs can change how Git re-merges and cannot be pinned by
+// config: a merge attribute in `.git/info/attributes`, and a custom
+// `merge.<name>.driver` that a tracked attribute may select. A clone with
+// either gets no merge freshness at all rather than a local verdict.
+function cloneMergeOverrides(root) {
   try {
     const file = path.resolve(
       root,
       git(root, ["rev-parse", "--git-path", "info/attributes"]).trim()
     );
-    return /(^|\s)-?!?merge(=|\s|$)/m.test(fs.readFileSync(file, "utf8"));
+    if (/(^|\s)-?!?merge(=|\s|$)/m.test(fs.readFileSync(file, "utf8"))) return true;
   } catch {
+    // No info/attributes file.
+  }
+  try {
+    return git(root, ["config", "--get-regexp", "^merge\\..+\\.driver$"]).trim().length > 0;
+  } catch {
+    // Exit 1: no custom merge driver is configured.
     return false;
   }
 }
@@ -521,7 +528,7 @@ function localMergeAttributes(root) {
 // committed exactly as Git left it also has an empty remerge-diff.
 function isCleanBaseMerge(root, commit, baseCommits) {
   const parents = baseMergeParents(root, commit, baseCommits);
-  if (!parents || localMergeAttributes(root)) return false;
+  if (!parents || cloneMergeOverrides(root)) return false;
   try {
     gitMergeExec(root, [
       ...GIT_MERGE_TRUST_CONFIG,
@@ -538,13 +545,19 @@ function isCleanBaseMerge(root, commit, baseCommits) {
 }
 
 // Moves a certified commit forward through clean merges from the base. Returns
-// `to` when every commit between them is one, else `from` unchanged so the
-// caller's own continuity check reports the gap.
-function advanceThroughCleanBaseMerges(root, from, to, baseCommits) {
+// `to` when every commit between them is one and none carries content a delta
+// review rejected, else `from` unchanged so the caller's own continuity check
+// reports the gap.
+function advanceThroughCleanBaseMerges(root, from, to, baseCommits, rejected = []) {
   if (from === to || baseCommits.length === 0) return { commit: from, merges: 0 };
   const between = firstParentPath(root, from, to);
   if (!between || between.length === 0) return { commit: from, merges: 0 };
-  if (!between.every((commit) => isCleanBaseMerge(root, commit, baseCommits)))
+  if (
+    !between.every(
+      (commit) =>
+        isCleanBaseMerge(root, commit, baseCommits) && !rejectsCommit(root, rejected, commit)
+    )
+  )
     return { commit: from, merges: 0 };
   return { commit: to, merges: between.length };
 }
@@ -569,8 +582,9 @@ function computeRemergeDelta(root, merge) {
   // could not see one; a resolution that large takes a full round anyway.
   if (rows.length > MAX_REMERGE_ROWS)
     ineligible ||= `the merge resolution touches ${rows.length} paths; run a full review round`;
-  if (localMergeAttributes(root))
-    ineligible ||= ".git/info/attributes sets a merge attribute; run a full review round";
+  if (cloneMergeOverrides(root))
+    ineligible ||=
+      "this clone sets a merge attribute or a custom merge driver; run a full review round";
   // A rename the resolution adds could carry a certified file to a new,
   // uncertified path, which the either-endpoint scope rule would accept.
   const renamed = rows.find((row) => row.old_path);
@@ -781,7 +795,7 @@ function validateSupplementChain({
     const supplements = preread || readSupplements(root, reviewDir);
     const bases =
       baseCommits || baseCommitCandidates(root, { baseRef: target?.source?.base_ref || null });
-    const rejected = supplements.length > 0 ? rejectedDeltaStates(root, reviewDir) : [];
+    const rejected = rejectedDeltaStates(root, reviewDir);
     if (supplements.length > MAX_DELTA_SUPPLEMENTS)
       return fail(`delta chain exceeds the ${MAX_DELTA_SUPPLEMENTS}-supplement cap`);
     const frozenCommit = target?.source?.commit || report?.source?.commit;
@@ -802,7 +816,7 @@ function validateSupplementChain({
     let prior = frozenCommit;
     let cleanMerges = 0;
     const advance = (to) => {
-      const moved = advanceThroughCleanBaseMerges(root, prior, to, bases);
+      const moved = advanceThroughCleanBaseMerges(root, prior, to, bases, rejected);
       prior = moved.commit;
       cleanMerges += moved.merges;
     };

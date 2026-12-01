@@ -148,12 +148,16 @@ function chainState(root, reviewDir, report, target) {
 // of ordinary commits up to the next base merge (or HEAD). A branch whose
 // first-parent history does not pass through the certified commit keeps the
 // single prior...HEAD delta, which the ancestry and budget checks then judge.
-function nextDeltaSegment(root, certified, head, bases) {
+function nextDeltaSegment(root, certified, head, bases, rejected) {
   const between = bases.length > 0 ? firstParentPath(root, certified, head) : null;
   if (!between) return { prior: certified, commit: head, remerge: false, remaining: 0 };
   let index = 0;
   let prior = certified;
-  while (index < between.length && isCleanBaseMerge(root, between[index], bases))
+  while (
+    index < between.length &&
+    isCleanBaseMerge(root, between[index], bases) &&
+    !rejectsCommit(root, rejected, between[index])
+  )
     prior = between[index++];
   if (index === between.length) return null;
   if (baseMergeParents(root, between[index], bases))
@@ -230,7 +234,8 @@ function buildCommand(options) {
       "certified commit is not an ancestor of HEAD; a rebase needs content identity or a full round"
     );
   const bases = baseCommitCandidates(root, { baseRef: target.source.base_ref || null });
-  const segment = nextDeltaSegment(root, prior, head, bases);
+  const rejected = rejectedDeltaStates(root, reviewDir);
+  const segment = nextDeltaSegment(root, prior, head, bases, rejected);
   if (!segment)
     return {
       ok: true,
@@ -244,10 +249,7 @@ function buildCommand(options) {
     throw new Error(
       `delta budget exhausted (${MAX_DELTA_SUPPLEMENTS} supplements); run a full review round`
     );
-  if (
-    segment.commit !== head &&
-    rejectsCommit(root, rejectedDeltaStates(root, reviewDir), segment.commit)
-  )
+  if (segment.commit !== head && rejectsCommit(root, rejected, segment.commit))
     throw new Error(
       `${segment.commit.slice(0, 12)} carries content a delta review rejected; run a full review round`
     );

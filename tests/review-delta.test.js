@@ -749,3 +749,65 @@ test("re-merges ignore the system attributes file", () => {
     fs.rmSync(repo.dir, { recursive: true, force: true });
   }
 });
+
+test("a custom merge driver in the clone turns off merge freshness", () => {
+  const { repo } = certifiedRepo();
+  try {
+    mergeFromMain(repo, { "src/other.js": "upstream\n" });
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, true);
+    repo.run("config", "merge.keepmine.driver", "true");
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, false);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a conflict resolution that moves a certified file is refused", () => {
+  const { repo } = certifiedRepo();
+  try {
+    const merge = mergeFromMain(
+      repo,
+      { "src/app.js": "line1\nline2\nline3\nmain\n" },
+      { "src/app.js": "line1\nline2\nline3\nfeature\nmain\n" }
+    );
+    // Amend the resolution to move the certified file somewhere new.
+    repo.run("mv", "src/app.js", "src/moved.js");
+    repo.run("commit", "-q", "--amend", "--no-edit");
+    const amended = repo.run("rev-parse", "HEAD");
+    assert.notEqual(amended, merge);
+    // Detected as a rename it is ineligible; undetected, the new path is
+    // outside the certified set. Either way the resolution is not certified.
+    assert.throws(
+      () => buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR }),
+      /renames src\/app\.js|src\/moved\.js outside the certified/
+    );
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a conflict resolution touching more than 500 paths is ineligible", () => {
+  const { computeRemergeDelta } = require("../scripts/lib/review-freshness");
+  const { repo } = certifiedRepo();
+  try {
+    mergeFromMain(
+      repo,
+      { "src/app.js": "line1\nline2\nline3\nmain\n" },
+      { "src/app.js": "line1\nline2\nline3\nfeature\nmain\n" }
+    );
+    // Hundreds of new objects would otherwise start a background gc that is
+    // still writing when the fixture is removed.
+    repo.run("config", "gc.auto", "0");
+    fs.mkdirSync(path.join(repo.dir, "tests"), { recursive: true });
+    for (let index = 0; index < 501; index++)
+      fs.writeFileSync(path.join(repo.dir, `tests/many-${index}.txt`), `${index}\n`);
+    repo.run("add", "-A");
+    repo.run("commit", "-q", "--amend", "--no-edit");
+    assert.match(
+      computeRemergeDelta(repo.dir, repo.run("rev-parse", "HEAD")).ineligible,
+      /touches 50[0-9] paths/
+    );
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
