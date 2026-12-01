@@ -22,13 +22,19 @@ const { writeJsonAtomic } = require("./atomic-file");
 const { transactionIssues } = require("./release-transaction-schema");
 const { runGit } = require("../loop-git");
 const { appendTransition } = require("./workflow-runtime/records");
-const { checkQaReport, RETAINED_FILE_DRIFT } = require("./qa-report-schema");
+const {
+  checkQaReport,
+  MAX_QA_EVIDENCE_BYTES,
+  MAX_QA_EVIDENCE_TOTAL_BYTES,
+  MAX_QA_REPORT_BYTES,
+  RETAINED_FILE_DRIFT,
+} = require("./qa-report-schema");
 const { relocateArchiveBinding, resetDownstreamCertification } = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
-// Archived QA files follow the QA evidence contract's own limits.
-const MAX_ARCHIVED_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_ARCHIVED_TOTAL_BYTES = 64 * 1024 * 1024;
+// Archived QA files follow the QA contract: retained evidence plus the report.
+const MAX_ARCHIVED_FILE_BYTES = Math.max(MAX_QA_EVIDENCE_BYTES, MAX_QA_REPORT_BYTES);
+const MAX_ARCHIVED_TOTAL_BYTES = MAX_QA_EVIDENCE_TOTAL_BYTES + MAX_QA_REPORT_BYTES;
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
@@ -136,9 +142,7 @@ function restartedSession(session, archive, binding) {
 function restartQa(options) {
   const { value: located } = require("./dev-session-location").loadDevSession(
     path.resolve(path.dirname(options.sessionPath), "../../.."),
-    {
-      sessionPath: options.sessionPath,
-    }
+    { sessionPath: options.sessionPath }
   );
   if (fs.realpathSync(located.source.repo_root) !== fs.realpathSync(located.source.worktree))
     throw new Error("QA restart requires a co-located session and worktree");
@@ -151,12 +155,10 @@ function restartQa(options) {
   if (typeof options.reason !== "string" || !options.reason.trim() || options.reason.length > 2000)
     throw new Error("QA restart requires a bounded non-empty reason");
 
-  // Hold the release-transaction lock so no delivery effect can begin while
-  // QA evidence is archived and reset, and refuse an in-flight effect.
+  // Always hold the canonical release lock (creating its directory if needed)
+  // so transaction initialization and begin serialize with the restart.
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   const transactionPath = path.join(root, transactionRelative);
-  // Always take the canonical release lock (creating its directory if needed)
-  // so transaction initialization and begin serialize with the restart.
   fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
   const release = acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 });
   try {
@@ -174,31 +176,39 @@ function restartQa(options) {
           `QA restart refuses while delivery effect ${inFlight[0]} is attempting; observe and reconcile it first`
         );
     }
-    const result = restartLocked({ options, root, relative, directory, sessionPath });
-    // Withdraw delivery evidence bound before the restart so delivery must bind
-    // the new QA, Review and verification evidence. Only more evidence is demanded.
-    // Runs on idempotent replays too, so an interrupted restart always finishes.
-    if (fs.existsSync(transactionPath)) {
-      const transaction = JSON.parse(
-        readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
-      );
-      if (transaction.evidence && Object.values(transaction.evidence).some(Boolean)) {
-        transaction.evidence = Object.fromEntries(
-          Object.keys(transaction.evidence).map((key) => [key, null])
-        );
-        const issues = transactionIssues(transaction);
-        if (issues.length)
-          throw new Error(`QA restart could not withdraw delivery evidence: ${issues[0]}`);
-        writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
-      }
-    }
-    return result;
+    return restartLocked({
+      options,
+      root,
+      relative,
+      directory,
+      sessionPath,
+      withdrawEvidence: () => withdrawDeliveryEvidence(root, transactionRelative),
+    });
   } finally {
     release();
   }
 }
 
-function restartLocked({ options, root, relative, directory, sessionPath }) {
+// Withdraw delivery evidence bound before the restart so delivery must bind the
+// new QA, Review and verification evidence. It only demands more evidence, so
+// it runs before the session is saved and again on every replay.
+function withdrawDeliveryEvidence(root, transactionRelative) {
+  const transactionPath = path.join(root, transactionRelative);
+  if (!fs.existsSync(transactionPath)) return;
+  const transaction = JSON.parse(
+    readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
+  );
+  if (!transaction.evidence || !Object.values(transaction.evidence).some(Boolean)) return;
+  transaction.evidence = Object.fromEntries(
+    Object.keys(transaction.evidence).map((key) => [key, null])
+  );
+  const issues = transactionIssues(transaction);
+  if (issues.length)
+    throw new Error(`QA restart could not withdraw delivery evidence: ${issues[0]}`);
+  writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
+}
+
+function restartLocked({ options, root, relative, directory, sessionPath, withdrawEvidence }) {
   const { validateSession, writeSession } = require("./dev-session-schema");
   const sessionBytes = readProjectInput(root, relative, MAX_BYTES).bytes;
   const session = JSON.parse(sessionBytes);
@@ -228,37 +238,36 @@ function restartLocked({ options, root, relative, directory, sessionPath }) {
   const branch = runGit(["branch", "--show-current"], session.source.worktree);
   if (head !== options.commit || branch !== session.source.branch)
     throw new Error("QA restart commit and branch must equal current HEAD");
-
   assertQaRestartArchives(session);
-  // Replaying a completed restart is idempotent: the session already records
-  // this exact restart and has not started a new QA lineage yet.
+
+  // Replaying a completed restart is idempotent; it still finishes withdrawal.
   const lastRestart = session.routing.qa_restarts?.at(-1);
   if (lastRestart && !session.evidence.qa) {
     const prior = parseManifest(readProjectInput(root, lastRestart.archive.path, MAX_BYTES).bytes);
-    if (prior.commit === options.commit && prior.reason === options.reason.trim())
+    if (prior.commit === options.commit && prior.reason === options.reason.trim()) {
+      withdrawEvidence();
       return {
         session,
         archive: lastRestart.archive,
         integrity_issues: prior.integrity_issues,
         idempotent: true,
       };
+    }
   }
-  const qaDirectory = path.join(root, directory, "qa");
-  const issues = integrityIssues(session, path.join(qaDirectory, "report.json"));
-  if (issues.length === 0)
-    throw new Error("QA history is intact; continue with the normal QA re-verification instead");
 
-  const archiveId = digest(sessionBytes).slice(7);
-  const archiveRelative = `${directory}/recovery/restart-qa/${archiveId}`;
+  const qaDirectory = path.join(root, directory, "qa");
+  const archiveRelative = `${directory}/recovery/restart-qa/${digest(sessionBytes).slice(7)}`;
   const archiveRoot = path.join(root, archiveRelative);
   const manifestRelative = `${archiveRelative}/manifest.json`;
   const archivedQa = path.join(archiveRoot, "qa");
 
-  // Resume an interrupted restart of this exact session: its manifest binds the
-  // session bytes, so the same archive is finished rather than replaced.
-  if (fs.existsSync(path.join(root, manifestRelative))) {
-    const manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
-    const manifest = parseManifest(manifestBytes);
+  let manifest;
+  let manifestBytes;
+  const resumed = fs.existsSync(path.join(root, manifestRelative));
+  if (resumed) {
+    // Resume an interrupted restart of this exact session from its manifest.
+    manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
+    manifest = parseManifest(manifestBytes);
     if (
       manifest.session !== sessionBytes.toString("utf8") ||
       manifest.commit !== options.commit ||
@@ -267,72 +276,71 @@ function restartLocked({ options, root, relative, directory, sessionPath }) {
       throw new Error(
         "an existing QA restart archive does not match this request; re-observe first"
       );
+    if (fs.existsSync(qaDirectory))
+      throw new Error("QA restart found both live and archived QA directories; re-observe first");
+  } else {
+    // Integrity is judged on the live history. After an interrupted move the
+    // live report is gone, which is itself damage.
+    const issues = integrityIssues(session, path.join(qaDirectory, "report.json"));
+    if (issues.length === 0)
+      throw new Error("QA history is intact; continue with the normal QA re-verification instead");
+    // Move first so the archived snapshot cannot change, then hash exactly it.
     if (fs.existsSync(qaDirectory)) {
       if (fs.existsSync(archivedQa))
         throw new Error("QA restart found both live and archived QA directories; re-observe first");
+      fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
       fs.renameSync(qaDirectory, archivedQa);
     }
-    const binding = { path: manifestRelative, sha256: digest(manifestBytes) };
-    verifyArchivedFiles(root, binding, manifest);
-    const next = restartedSession(session, manifest, binding);
-    writeSession(sessionPath, next);
-    return {
-      session: next,
-      archive: binding,
-      integrity_issues: manifest.integrity_issues,
-      resumed: true,
+    const files = fs.existsSync(archivedQa) ? listFiles(archivedQa) : [];
+    let totalBytes = 0;
+    for (const absolute of files) {
+      const size = fs.lstatSync(absolute).size;
+      if (size > MAX_ARCHIVED_FILE_BYTES)
+        throw new Error(`QA restart refuses an oversized QA file: ${path.basename(absolute)}`);
+      totalBytes += size;
+      if (totalBytes > MAX_ARCHIVED_TOTAL_BYTES)
+        throw new Error("QA restart archive exceeds the QA evidence byte budget");
+    }
+    manifest = {
+      schema_version: 1,
+      commit: options.commit,
+      reason: options.reason.trim(),
+      recorded_at: new Date().toISOString(),
+      session: sessionBytes.toString("utf8"),
+      integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
+      files: files.map((absolute) => {
+        const bytes = readProjectInput(
+          root,
+          path.relative(root, absolute).split(path.sep).join("/"),
+          MAX_ARCHIVED_FILE_BYTES
+        ).bytes;
+        return {
+          path: `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`,
+          sha256: digest(bytes),
+          bytes: bytes.length,
+        };
+      }),
     };
+    manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+    if (manifestBytes.length > MAX_BYTES)
+      throw new Error("QA restart manifest exceeds its byte budget");
+    writeProjectJsonAtomic(root, manifestRelative, manifest, {
+      replace: false,
+      fileMode: 0o600,
+      directoryMode: 0o700,
+    });
   }
-  if (fs.existsSync(archivedQa))
-    throw new Error("a QA restart archive directory exists without its manifest; re-observe first");
-
-  const files = fs.existsSync(qaDirectory) ? listFiles(qaDirectory) : [];
-  // Bound the archive by the QA evidence limits before reading anything, and
-  // read through the project reader (no symlinks, no paths outside the project).
-  let totalBytes = 0;
-  for (const absolute of files) {
-    const size = fs.lstatSync(absolute).size;
-    if (size > MAX_ARCHIVED_FILE_BYTES)
-      throw new Error(`QA restart refuses an oversized QA file: ${path.basename(absolute)}`);
-    totalBytes += size;
-    if (totalBytes > MAX_ARCHIVED_TOTAL_BYTES)
-      throw new Error("QA restart archive exceeds the QA evidence byte budget");
-  }
-  const manifest = {
-    schema_version: 1,
-    commit: options.commit,
-    reason: options.reason.trim(),
-    recorded_at: new Date().toISOString(),
-    session: sessionBytes.toString("utf8"),
-    integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
-    files: files.map((absolute) => {
-      const bytes = readProjectInput(
-        root,
-        path.relative(root, absolute).split(path.sep).join("/"),
-        MAX_ARCHIVED_FILE_BYTES
-      ).bytes;
-      return {
-        path: `qa/${path.relative(qaDirectory, absolute).split(path.sep).join("/")}`,
-        sha256: digest(bytes),
-        bytes: bytes.length,
-      };
-    }),
-  };
-  const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
-  if (manifestBytes.length > MAX_BYTES)
-    throw new Error("QA restart manifest exceeds its byte budget");
   const binding = { path: manifestRelative, sha256: digest(manifestBytes) };
-  const next = restartedSession(session, manifest, binding);
-
-  writeProjectJsonAtomic(root, manifestRelative, manifest, {
-    replace: false,
-    fileMode: 0o600,
-    directoryMode: 0o700,
-  });
-  if (fs.existsSync(qaDirectory)) fs.renameSync(qaDirectory, archivedQa);
   verifyArchivedFiles(root, binding, manifest);
+  const next = restartedSession(session, manifest, binding);
+  withdrawEvidence();
   writeSession(sessionPath, next);
-  return { session: next, archive: binding, integrity_issues: manifest.integrity_issues };
+  return {
+    session: next,
+    archive: binding,
+    integrity_issues: manifest.integrity_issues,
+    ...(resumed ? { resumed: true } : {}),
+  };
 }
 
 function parseManifest(bytes) {
@@ -349,6 +357,16 @@ function parseManifest(bytes) {
 // Every archived file must still match the manifest that the session binds.
 function verifyArchivedFiles(root, binding, manifest) {
   const archiveRelative = path.posix.dirname(binding.path);
+  // The archived file set must be exactly the manifest's: nothing added later.
+  const archivedQa = path.join(root, archiveRelative, "qa");
+  const onDisk = fs.existsSync(archivedQa)
+    ? listFiles(archivedQa).map(
+        (absolute) => `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`
+      )
+    : [];
+  const listed = manifest.files.map((file) => file.path).sort();
+  if (JSON.stringify(onDisk) !== JSON.stringify(listed))
+    throw new Error("QA restart archive file set does not match its manifest");
   for (const file of manifest.files) {
     if (typeof file?.path !== "string" || file.path.split("/").includes(".."))
       throw new Error("QA restart manifest names a file outside its archive");

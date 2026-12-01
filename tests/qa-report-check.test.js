@@ -4082,13 +4082,11 @@ test("an interrupted restart resumes from its own archive and later tampering is
   fs.writeFileSync(outputPath, "overwritten by a later run\n");
   const reason = "run-1 receipt was overwritten";
   const restart = require("../scripts/lib/dev-qa-restart");
-  // Simulate a crash after the manifest was published but before the session moved.
+  // Simulate a crash after the archive and manifest were written but before the session was saved.
   const before = fs.readFileSync(sessionPath);
   const first = restart.restartQa({ sessionPath, commit: repo.head(), reason });
   fs.writeFileSync(sessionPath, before);
   const qaArchive = path.join(repo.root, path.dirname(first.archive.path), "qa");
-  const live = path.join(path.dirname(sessionPath), "qa");
-  fs.renameSync(qaArchive, live);
   const resumed = restart.restartQa({ sessionPath, commit: repo.head(), reason });
   assert.equal(resumed.resumed, true);
   assert.deepEqual(resumed.archive, first.archive);
@@ -4263,4 +4261,19 @@ test("restart-qa withdraws delivery evidence bound before the restart", (t) => {
   const replay = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
   assert.equal(replay.idempotent, true);
   assert.equal(JSON.parse(fs.readFileSync(transactionPath, "utf8")).evidence.qa, null);
+});
+
+test("a file added to a restart archive after its manifest is detected", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  fs.writeFileSync(
+    path.join(repo.root, path.dirname(result.archive.path), "qa", "late-file.json"),
+    "{}"
+  );
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /file set does not match/);
 });
