@@ -213,7 +213,7 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.1",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.0"), "1.16.0"])
 );
-// RFC lifecycle verification preserves the native capture evidence format.
+// Review sweep guidance does not change the native capture evidence format.
 COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.2",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.1"), "1.16.1"])

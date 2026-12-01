@@ -8,6 +8,7 @@ requires:
   - tdd.md
   - implementation-flow.md
   - subagent-dev.md
+  - design-risks.md
 gates:
   - tdd
 required_capabilities:
@@ -34,6 +35,7 @@ Keep only the session record, reports, receipts and the evidence they reference 
 For a project requiring MCP coverage, follow `${CLAUDE_PLUGIN_ROOT}/references/mcp-feature-coverage.md`: implement the scoped agent workflows and retain current MCP test output for every applicable acceptance criterion. Prepare the session coverage report for final Review and verification.
 
 1. Read the canonical session. Read the RFC Execution Contract first when present. Treat acceptance criteria and explicit non-goals as the scope boundary; use legacy issue-card detail only when intake recorded that fallback.
+1a. **Design risks before code.** When `references/design-risks.md` applies (runtime file I/O or persisted state, locks, concurrency, or external effects), answer its seven items in one line each before writing code. Record the answers in the implementation phase result's `summary` field; treat a bound RFC approach as read-only input, and route any change to the approved approach through RFC maintenance. Put the applicable answers into every affected delegated unit's packet `inputs` so the implementer reads them before editing, and require its result to name any deviation.
 2. Validate `task.work_units` with `scripts/lib/dev-work-units.js`. A unit must name its dependencies and owned paths. Reject cycles, unknown dependencies, or requested authority broader than the parent session.
 3. Use inline execution for one ordered unit. For multiple units, call `analyzeWorkUnits` and delegate only its `runnable` set; ownership overlaps and ambiguous globs serialize. Before dispatch, record each unit with `dev-session work-unit --session {session_path} --id {id} --status running --worktree {assigned_worktree}`. The runner verifies the shared Git common directory and persists that worktree's branch and base SHA. Root remains responsible for integrating completed commits and resolving conflicts. Register a worktree created for the unit with `dev-session resource-add --kind worktree --created-by <unit-id> --path <worktree>`.
 4. Build each execution packet with `scripts/dev-prompt.js`. Set `phase: "implementation"`. For RFC-derived units, read the durable `task.work_units[].contract` and pass its acceptance criteria, approach, verification commands, test hooks, and optional `design_context` into the corresponding worker packet. Supply that complete object as the builder's `design_context` field. For a direct approved-proposal route, use `task.design_context`; a supplied work-unit contract carries the same exact object. Never reconstruct or selectively copy either contract from memory. A UI worker receives the complete source-bound prototype tree plus visual and experience invariants; a nonvisual worker receives honest experience invariants without invented visual constraints. Without a bound design context, set `ui_impact` from the observed affected surface; do not invent an approved context. Include only current-phase material and the strict worker result schema. Do not repeat provider-specific coaching; model, effort, sandbox, and permissions come from `model-profiles.json`.
@@ -52,6 +54,7 @@ Read `multi-task-dispatch.md` only when more than one validated work unit exists
 
 - Every routed work unit is completed, or the phase has a structured blocker with bounded remediation.
 - Behavioral changes have observed red/green evidence; exceptions carry a specific non-behavioral reason.
+- When `references/design-risks.md` applies, every item has a one-line answer in the phase result's `summary`, and delegated units received them.
 - Accepted commits are reachable from the current worktree HEAD and required tests pass after integration.
 - For product UI the Design Director will review, the build brief and the handoff note exist, and the handoff note's `commit` is current HEAD.
 - The implementation phase result validates and has been recorded by the runner.

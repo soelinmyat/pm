@@ -107,6 +107,16 @@ Compute finding IDs with `findingId` from `scripts/lib/review-contract.js`; neve
 
 For targets with `relevance_policy: changed-hunk-anchor-v1`, every finding needs 1–8 causal `change_anchors`. Every anchor includes a single-line `relation` (maximum 500 characters) and an `affected_ref` that exactly names either the finding's primary locator or one Git-backed evidence locator. Use `head` for added/current changed lines and `base` for removed lines; each must overlap a source/test/contract/design-token evidence locator on the same causal path. Use `path` only for a changed non-textual path with no line hunk; its relation and affected locator make the cross-file effect explicit. A finding's primary line may describe unchanged code, but the anchor must identify the frozen cause and bind its affected location. Anchors are retained for audit and deliberately excluded from finding identity.
 
+## Exhaustive sweep brief
+
+Use your assigned lens brief and the shared calibration above, with three differences:
+
+- **Report everything.** There is no finding limit and no text budget. Include every concrete issue you can substantiate, at any severity, including the design-risk checklist items (`../../dev/references/design-risks.md`) and every sibling path that shares a root cause.
+- **Group by root cause.** Each group names the cause once and lists every affected location.
+- **Lighter evidence.** Cite `path:line` locators at the swept commit. Deterministic IDs, change anchors and the formal result schema are not required.
+
+Output JSON only: `{ "commit": "<sha>", "lens": "<lens>", "groups": [ { "cause": "...", "severity": "critical|high|medium|low", "confidence": 0, "fix_kind": "mechanical|behavioral|decision", "decision_required": false, "locations": ["path:line", ...], "issue": "...", "fix": "..." } ] }`. Set `decision_required: true` when resolving the group needs a product, design, architecture or authority choice; the orchestrator then carries it to the formal round instead of fixing it. An empty `groups` array means you found nothing.
+
 ## Decision adjudicator brief
 
 **Goal:** decide, for each `decision_required` finding in the current draft, whether the approved acceptance criteria already determine the remedy. The answer replaces a person rubber-stamping a technical fix; it never replaces a real product decision.
