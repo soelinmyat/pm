@@ -4529,3 +4529,38 @@ test("restart archives list every archived file for completion cleanup", (t) => 
   fs.appendFileSync(path.join(repo.root, dir, "intent.json"), " ");
   assert.throws(() => restart.assertQaRestartArchives(restarted), /intent.json/);
 });
+
+test("an interrupted restart still finishes after another command changed the transaction", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(transactionPath, JSON.stringify({ effects: {} }));
+  const archiveId = crypto.createHash("sha256").update(fs.readFileSync(sessionPath)).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(archiveRoot, "intent.json"),
+    JSON.stringify({
+      schema_version: 1,
+      commit: repo.head(),
+      reason: "damaged",
+      recorded_at: new Date().toISOString(),
+      session: fs.readFileSync(sessionPath, "utf8"),
+      transaction: JSON.stringify({ effects: {} }),
+      integrity_issues: [
+        { path: "report", message: "receipt drifted", code: "retained-file-drift" },
+      ],
+      integrity_issue_count: 1,
+    })
+  );
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const changed = JSON.stringify({ effects: {}, note: "changed meanwhile" });
+  fs.writeFileSync(transactionPath, changed);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.transaction, changed);
+});

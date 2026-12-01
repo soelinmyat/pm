@@ -419,11 +419,6 @@ function restartLocked({
         throw new Error(
           "QA restart intent does not match this session and request; re-observe first"
         );
-      // The withdrawn evidence must be exactly what the intent archived.
-      if ((intent.transaction ?? null) !== transactionBytes)
-        throw new Error(
-          "the release transaction changed since the interrupted restart began; re-observe first"
-        );
     } else {
       intent = {
         schema_version: 1,
@@ -493,7 +488,9 @@ function restartLocked({
         integrity_issues: intent.integrity_issues,
         integrity_issue_count: intent.integrity_issue_count,
         // The exact release transaction before its evidence is withdrawn.
-        transaction: intent.transaction ?? null,
+        // The transaction actually withdrawn: current bytes under the held lock
+        // (another release command may have changed it since the intent).
+        transaction: transactionBytes,
         intent_sha256: digest(
           readProjectInput(root, `${archiveRelative}/intent.json`, MAX_BYTES).bytes
         ),
