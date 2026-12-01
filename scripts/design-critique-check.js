@@ -218,7 +218,6 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.2",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.1"), "1.16.1"])
 );
-// Merge-from-base freshness does not change the native capture evidence format.
 COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.3",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.2"), "1.16.2"])

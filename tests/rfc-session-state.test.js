@@ -90,7 +90,7 @@ test("RFC session separates technical review from explicit human approval", () =
     session = recordResult(session, passed(session));
     assert.equal(session.phase, "generation");
 
-    const artifact = makeArtifact(repo);
+    const artifact = makeArtifact(repo, { valuedMarker: true });
     session = recordResult(
       session,
       passed(session, { artifact, evidence: [evidence("artifact")] })
@@ -739,7 +739,7 @@ test("handoff rejects substantive HTML changes disguised as lifecycle evidence",
   try {
     let session = routedSession(repo);
     session = recordResult(session, passed(session));
-    const artifact = makeArtifact(repo);
+    const artifact = makeArtifact(repo, { valuedMarker: true });
     session = recordResult(
       session,
       passed(session, { artifact, evidence: [evidence("artifact")] })
@@ -770,6 +770,10 @@ test("handoff rejects substantive HTML changes disguised as lifecycle evidence",
         ),
       /changed substantive HTML/
     );
+    const relabeled = updateArtifactHtml(repo, artifact, (html) =>
+      html.replace("Different design", "").replace('title="draft"', 'title="approved"')
+    );
+    assert.throws(() => buildApprovalAudit(session, relabeled), /changed substantive HTML/);
   } finally {
     repo.cleanup();
   }
@@ -1518,7 +1522,9 @@ function makeArtifact(repo, options = {}) {
       '  <nav aria-label="RFC sections"><a href="#brief">Brief</a></nav>',
       `  <main id="content" data-sidecar-hash="${hash}">`,
       "  <h1>Safe approval RFC</h1>",
-      "  <p>Status: <span data-pm-lifecycle>Draft</span></p>",
+      options.valuedMarker
+        ? '  <p>Status: <span title="draft" data-pm-lifecycle="draft">Draft</span></p>'
+        : "  <p>Status: <span data-pm-lifecycle>Draft</span></p>",
       '  <section id="brief"></section>',
       '  <code>{"status":"draft"}</code>',
       '  <section id="execution-contract"></section>',
@@ -1569,6 +1575,7 @@ function approveArtifactHtml(html) {
   return html
     .replace('"lifecycle":"draft"', '"lifecycle":"approved"')
     .replace('{"status":"draft"}', '{"status":"approved"}')
+    .replace('data-pm-lifecycle="draft">Draft', 'data-pm-lifecycle="approved">Approved')
     .replace("data-pm-lifecycle>Draft", "data-pm-lifecycle>Approved");
 }
 
