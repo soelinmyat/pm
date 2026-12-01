@@ -4197,3 +4197,39 @@ test("restart-qa accepts real-world damage: a drifted receipt beside a started r
   assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
   assert.equal(JSON.parse(fs.readFileSync(sessionPath, "utf8")).phase, "qa");
 });
+
+test("restart-qa withdraws delivery evidence bound before the restart", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  const {
+    bindReleaseEvidence,
+    createReleaseTransaction,
+  } = require("../scripts/lib/release-transaction-schema");
+  let transaction = createReleaseTransaction({
+    releaseMode: "delivery-only",
+    runId: session.run_id,
+    slug: session.slug,
+    repository: "acme/widget",
+    deliveryRemote: "origin",
+    headBranch: session.source.branch,
+    baseBranch: "main",
+    pushUrlSha256: `sha256:${"a".repeat(64)}`,
+    preparedCommit: repo.head(),
+    manifestHashes: [],
+  });
+  transaction = bindReleaseEvidence(transaction, {
+    kind: "qa",
+    commit: repo.head(),
+    artifact: `.pm/dev-sessions/${session.slug}/gates.json`,
+    sha256: `sha256:${"b".repeat(64)}`,
+  });
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(transactionPath, JSON.stringify(transaction));
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const after = JSON.parse(fs.readFileSync(transactionPath, "utf8"));
+  assert.equal(after.evidence.qa, null);
+});

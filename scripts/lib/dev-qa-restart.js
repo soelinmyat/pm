@@ -18,6 +18,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
 const { acquireOwnedLock } = require("./owned-lock");
+const { writeJsonAtomic } = require("./atomic-file");
+const { transactionIssues } = require("./release-transaction-schema");
 const { runGit } = require("../loop-git");
 const { appendTransition } = require("./workflow-runtime/records");
 const { checkQaReport, RETAINED_FILE_DRIFT } = require("./qa-report-schema");
@@ -169,7 +171,24 @@ function restartQa(options) {
           `QA restart refuses while delivery effect ${inFlight[0]} is attempting; observe and reconcile it first`
         );
     }
-    return restartLocked({ options, root, relative, directory, sessionPath });
+    const result = restartLocked({ options, root, relative, directory, sessionPath });
+    // Withdraw delivery evidence bound before the restart so delivery must bind
+    // the new QA, Review and verification evidence. Only more evidence is demanded.
+    if (fs.existsSync(transactionPath) && !result.idempotent) {
+      const transaction = JSON.parse(
+        readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
+      );
+      if (transaction.evidence && Object.values(transaction.evidence).some(Boolean)) {
+        transaction.evidence = Object.fromEntries(
+          Object.keys(transaction.evidence).map((key) => [key, null])
+        );
+        const issues = transactionIssues(transaction);
+        if (issues.length)
+          throw new Error(`QA restart could not withdraw delivery evidence: ${issues[0]}`);
+        writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
+      }
+    }
+    return result;
   } finally {
     release();
   }
@@ -185,6 +204,16 @@ function restartLocked({ options, root, relative, directory, sessionPath }) {
     throw new Error("QA restart requires an active or blocked session");
   if (!session.routing.required_gates.includes("qa"))
     throw new Error("QA restart requires a session routed through QA");
+  // An optimized delivery candidate has its own invalidation protocol; restart
+  // only applies to comprehensive delivery or a candidate not yet published.
+  if (
+    session.candidate?.route &&
+    session.candidate.route !== "comprehensive" &&
+    !["implementation", "invalidated"].includes(session.candidate.state)
+  )
+    throw new Error(
+      "QA restart refuses an active optimized delivery candidate; invalidate the candidate first"
+    );
   // A restart only replaces damaged QA evidence. It never settles another
   // blocker (a product decision, a dependency, another phase's failure).
   if (session.blockers.some((entry) => !entry.resolved_at))
