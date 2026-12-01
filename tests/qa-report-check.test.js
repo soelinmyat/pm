@@ -4054,3 +4054,46 @@ test("the restart-qa CLI refuses intact history without changing the session", (
   assert.match(result.stderr, /QA history is intact/);
   assert.deepEqual(fs.readFileSync(sessionPath), before);
 });
+
+test("restart-qa refuses a session with an open blocker instead of settling it", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  session.status = "blocked";
+  session.blockers.push({
+    code: "product-decision",
+    phase: session.phase,
+    reason: "Which plan tier keeps the legacy limit?",
+    recorded_at: session.updated_at,
+  });
+  writeSession(sessionPath, session);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /open blockers/
+  );
+});
+
+test("an interrupted restart resumes from its own archive and later tampering is detected", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const reason = "run-1 receipt was overwritten";
+  const restart = require("../scripts/lib/dev-qa-restart");
+  // Simulate a crash after the manifest was published but before the session moved.
+  const before = fs.readFileSync(sessionPath);
+  const first = restart.restartQa({ sessionPath, commit: repo.head(), reason });
+  fs.writeFileSync(sessionPath, before);
+  const qaArchive = path.join(repo.root, path.dirname(first.archive.path), "qa");
+  const live = path.join(path.dirname(sessionPath), "qa");
+  fs.renameSync(qaArchive, live);
+  const resumed = restart.restartQa({ sessionPath, commit: repo.head(), reason });
+  assert.equal(resumed.resumed, true);
+  assert.deepEqual(resumed.archive, first.archive);
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.doesNotThrow(() => restart.assertQaRestartArchives(restarted));
+  fs.appendFileSync(path.join(qaArchive, "report.json"), " ");
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /archive file changed/);
+});

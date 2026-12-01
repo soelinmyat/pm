@@ -20,6 +20,7 @@ const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
 const { runGit } = require("../loop-git");
 const { appendTransition } = require("./workflow-runtime/records");
 const { checkQaReport } = require("./qa-report-schema");
+const { resetDownstreamCertification } = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVED_FILES = 2000;
@@ -72,26 +73,12 @@ function restartedSession(session, archive, binding) {
   // starts a fresh QA lineage that must be completed from run 1.
   next.attempts = next.attempts.filter((attempt) => attempt.phase !== "qa");
   delete next.evidence.qa;
-  for (const phase of ["review", "ship", "retro"]) {
-    if (next.evidence[phase])
-      next.evidence[phase] = {
-        commit: null,
-        records: [],
-        recorded_at: archive.recorded_at,
-        ...(next.evidence[phase].recovery_history
-          ? { recovery_history: next.evidence[phase].recovery_history }
-          : {}),
-      };
-  }
+  resetDownstreamCertification(next, archive.recorded_at);
   next.routing.qa_restarts = [
     ...(next.routing.qa_restarts || []),
     { archive: binding, commit: archive.commit, recorded_at: archive.recorded_at },
   ];
   next.routing.reasons.push(`QA restarted after damaged history: ${archive.reason}`);
-  for (const blocker of next.blockers.filter((entry) => !entry.resolved_at)) {
-    blocker.resolved_at = archive.recorded_at;
-    blocker.resolution = `QA restarted from damaged history; fresh QA and downstream certification required: ${archive.reason}`;
-  }
   next.phase = "qa";
   next.phase_attempt = 1;
   next.status = "active";
@@ -137,11 +124,18 @@ function restartQa(options) {
     throw new Error("QA restart requires an active or blocked session");
   if (!session.routing.required_gates.includes("qa"))
     throw new Error("QA restart requires a session routed through QA");
+  // A restart only replaces damaged QA evidence. It never settles another
+  // blocker (a product decision, a dependency, another phase's failure).
+  if (session.blockers.some((entry) => !entry.resolved_at))
+    throw new Error(
+      "QA restart refuses a session with open blockers; resolve them through their own path first"
+    );
   const head = runGit(["rev-parse", "HEAD"], session.source.worktree);
   const branch = runGit(["branch", "--show-current"], session.source.worktree);
   if (head !== options.commit || branch !== session.source.branch)
     throw new Error("QA restart commit and branch must equal current HEAD");
 
+  assertQaRestartArchives(session);
   const qaDirectory = path.join(root, directory, "qa");
   const issues = integrityIssues(session, path.join(qaDirectory, "report.json"));
   if (issues.length === 0)
@@ -150,8 +144,40 @@ function restartQa(options) {
   const archiveId = digest(sessionBytes).slice(7);
   const archiveRelative = `${directory}/recovery/restart-qa/${archiveId}`;
   const archiveRoot = path.join(root, archiveRelative);
-  if (fs.existsSync(archiveRoot))
-    throw new Error("a QA restart archive already exists for this exact session; re-observe first");
+  const manifestRelative = `${archiveRelative}/manifest.json`;
+  const archivedQa = path.join(archiveRoot, "qa");
+
+  // Resume an interrupted restart of this exact session: its manifest binds the
+  // session bytes, so the same archive is finished rather than replaced.
+  if (fs.existsSync(path.join(root, manifestRelative))) {
+    const manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
+    const manifest = JSON.parse(manifestBytes);
+    if (
+      manifest.session !== sessionBytes.toString("utf8") ||
+      manifest.commit !== options.commit ||
+      manifest.reason !== options.reason.trim()
+    )
+      throw new Error(
+        "an existing QA restart archive does not match this request; re-observe first"
+      );
+    if (fs.existsSync(qaDirectory)) {
+      if (fs.existsSync(archivedQa))
+        throw new Error("QA restart found both live and archived QA directories; re-observe first");
+      fs.renameSync(qaDirectory, archivedQa);
+    }
+    const binding = { path: manifestRelative, sha256: digest(manifestBytes) };
+    verifyArchivedFiles(root, binding, manifest);
+    const next = restartedSession(session, manifest, binding);
+    writeSession(sessionPath, next);
+    return {
+      session: next,
+      archive: binding,
+      integrity_issues: manifest.integrity_issues,
+      resumed: true,
+    };
+  }
+  if (fs.existsSync(archivedQa))
+    throw new Error("a QA restart archive directory exists without its manifest; re-observe first");
 
   const files = fs.existsSync(qaDirectory) ? listFiles(qaDirectory) : [];
   const manifest = {
@@ -170,7 +196,6 @@ function restartQa(options) {
       };
     }),
   };
-  const manifestRelative = `${archiveRelative}/manifest.json`;
   const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
   if (manifestBytes.length > MAX_BYTES)
     throw new Error("QA restart manifest exceeds its byte budget");
@@ -182,9 +207,83 @@ function restartQa(options) {
     fileMode: 0o600,
     directoryMode: 0o700,
   });
-  if (fs.existsSync(qaDirectory)) fs.renameSync(qaDirectory, path.join(archiveRoot, "qa"));
+  if (fs.existsSync(qaDirectory)) fs.renameSync(qaDirectory, archivedQa);
+  verifyArchivedFiles(root, binding, manifest);
   writeSession(sessionPath, next);
   return { session: next, archive: binding, integrity_issues: manifest.integrity_issues };
 }
 
-module.exports = { restartQa };
+// Every archived file must still match the manifest that the session binds.
+function verifyArchivedFiles(root, binding, manifest) {
+  const archiveRoot = path.join(root, path.posix.dirname(binding.path));
+  for (const file of manifest.files) {
+    const absolute = path.join(archiveRoot, file.path);
+    const relative = path.relative(archiveRoot, absolute);
+    if (relative.startsWith("..") || path.isAbsolute(relative))
+      throw new Error("QA restart manifest names a file outside its archive");
+    let bytes;
+    try {
+      bytes = fs.readFileSync(absolute);
+    } catch {
+      throw new Error(`QA restart archive is missing ${file.path}`);
+    }
+    if (digest(bytes) !== file.sha256 || bytes.length !== file.bytes)
+      throw new Error(`QA restart archive file changed: ${file.path}`);
+  }
+}
+
+// Re-verify every recorded restart archive: the manifest bytes must equal the
+// session's binding, belong to this session's run, and still hold every file.
+function assertQaRestartArchives(session) {
+  const restarts = session.routing?.qa_restarts;
+  if (!restarts) return;
+  const root = session.source.repo_root;
+  for (const entry of restarts) {
+    let manifestBytes;
+    try {
+      manifestBytes = readProjectInput(root, entry.archive.path, MAX_BYTES).bytes;
+    } catch (error) {
+      throw new Error(`QA restart archive is unreadable: ${error.message}`);
+    }
+    if (digest(manifestBytes) !== entry.archive.sha256)
+      throw new Error("QA restart archive manifest hash changed");
+    const manifest = JSON.parse(manifestBytes);
+    const archived = JSON.parse(manifest.session);
+    if (
+      archived.run_id !== session.run_id ||
+      manifest.commit !== entry.commit ||
+      manifest.recorded_at !== entry.recorded_at
+    )
+      throw new Error("QA restart archive does not belong to this session's restart record");
+    verifyArchivedFiles(root, entry.archive, manifest);
+  }
+}
+
+// Session completion moves the session directory; rebind each restart archive
+// after checking its bytes at the active location (as relocateQaRecovery does).
+function relocateQaRestarts(session, activeDir, archiveDir) {
+  const restarts = session.routing?.qa_restarts;
+  if (!restarts) return;
+  const root = session.source.repo_root;
+  const inside = (base, value) => {
+    const relative = path.relative(base, value);
+    return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : null;
+  };
+  for (const entry of restarts) {
+    const oldPath = path.resolve(root, entry.archive.path);
+    const relative = inside(activeDir, oldPath) || inside(archiveDir, oldPath);
+    if (!relative) throw new Error("QA restart archive is outside the active session");
+    const sourcePath = path
+      .relative(root, path.join(activeDir, relative))
+      .split(path.sep)
+      .join("/");
+    const bytes = readProjectInput(root, sourcePath, MAX_BYTES).bytes;
+    if (digest(bytes) !== entry.archive.sha256) throw new Error("QA restart archive hash changed");
+    entry.archive.path = path
+      .relative(root, path.join(archiveDir, relative))
+      .split(path.sep)
+      .join("/");
+  }
+}
+
+module.exports = { restartQa, assertQaRestartArchives, relocateQaRestarts };

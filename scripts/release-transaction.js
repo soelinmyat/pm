@@ -302,6 +302,8 @@ function runCommand(args, options = {}) {
       // beginEffect is pure. Reconciliation decisions grant no execution; every
       // new action is checked before mutateTransaction persists the attempt.
       if (begun.decision === "execute") {
+        // A restarted QA lineage is only valid while its archived history is intact.
+        require("./lib/dev-qa-restart").assertQaRestartArchives(session);
         const existingPr = require("./lib/dev-qa-recovery").assertRecoveryDeliveryReady(
           session,
           transaction,

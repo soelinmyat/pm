@@ -1518,7 +1518,10 @@
                 "properties": {
                   "path": {
                     "type": "string",
-                    "pattern": "^\\.pm/dev-sessions/.+/recovery/restart-qa/[a-f0-9]{64}/manifest\\.json$"
+                    "pattern": "^\\.pm/dev-sessions/(?:completed/)?[a-z0-9._/-]+/recovery/restart-qa/[a-f0-9]{64}/manifest\\.json$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    }
                   },
                   "sha256": {
                     "type": "string",

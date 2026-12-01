@@ -626,6 +626,7 @@ function archiveTerminalRun(sessionPath, session, result, resultPath, retentionR
     session.source.repo_root
   );
   require("./lib/dev-qa-recovery").relocateQaRecovery(archivedSession, activeDir, archiveDir);
+  require("./lib/dev-qa-restart").relocateQaRestarts(archivedSession, activeDir, archiveDir);
   writeSession(sessionPath, archivedSession);
   rebaseKnownRunJsonArtifacts(
     activeDir,

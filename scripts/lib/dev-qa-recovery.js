@@ -143,6 +143,22 @@ function assertEligible(session, transaction, commit) {
     throw new Error("first QA recovery refuses an existing release tag");
 }
 
+// Withdraw Review/Ship/Retro certification after QA evidence is replaced, while
+// keeping Review's retained recovery anchors live.
+function resetDownstreamCertification(session, recordedAt) {
+  for (const phase of ["review", "ship", "retro"]) {
+    if (session.evidence[phase])
+      session.evidence[phase] = {
+        commit: null,
+        records: [],
+        recorded_at: recordedAt,
+        ...(session.evidence[phase].recovery_history
+          ? { recovery_history: session.evidence[phase].recovery_history }
+          : {}),
+      };
+  }
+}
+
 function recoveredSession(archive, archiveBinding) {
   const { validateSession, RUNNER_VERSION } = require("./dev-session-schema");
   const next = JSON.parse(archive.session);
@@ -157,17 +173,7 @@ function recoveredSession(archive, archiveBinding) {
   };
   // Exact predecessor certification stays in the immutable archive. Keep the
   // Review lineage anchors live, but require a new passing Review record.
-  for (const phase of ["review", "ship", "retro"]) {
-    if (next.evidence[phase])
-      next.evidence[phase] = {
-        commit: null,
-        records: [],
-        recorded_at: archive.recorded_at,
-        ...(next.evidence[phase].recovery_history
-          ? { recovery_history: next.evidence[phase].recovery_history }
-          : {}),
-      };
-  }
+  resetDownstreamCertification(next, archive.recorded_at);
   for (const blocker of next.blockers.filter((entry) => !entry.resolved_at)) {
     blocker.resolved_at = archive.recorded_at;
     blocker.resolution = `Required first QA; delivery remains uncertified: ${archive.reason}`;
@@ -428,4 +434,9 @@ function relocateQaRecovery(session, activeDir, archiveDir) {
   if (digest(bytes) !== binding.sha256) throw new Error("QA recovery archive hash changed");
   binding.path = path.relative(root, path.join(archiveDir, relative)).split(path.sep).join("/");
 }
-module.exports = { requireQa, assertRecoveryDeliveryReady, relocateQaRecovery };
+module.exports = {
+  requireQa,
+  assertRecoveryDeliveryReady,
+  relocateQaRecovery,
+  resetDownstreamCertification,
+};
