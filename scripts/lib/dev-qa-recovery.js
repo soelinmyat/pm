@@ -416,27 +416,33 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
     );
   return prNumber;
 }
-function relocateQaRecovery(session, activeDir, archiveDir) {
-  const binding = session.routing.qa_recovery?.archive;
-  if (!binding) return;
-  const root = session.source.repo_root;
+// Rebind an archive file from the active session directory to its completed
+// location. Completion writes the relocated binding before renaming the
+// directory, so a retry must verify the same bytes still at the active path.
+function relocateArchiveBinding(root, binding, activeDir, archiveDir, label) {
   const oldPath = path.resolve(root, binding.path);
   const inside = (base, value) => {
     const relative = path.relative(base, value);
     return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : null;
   };
-  // Completion writes the relocated binding before renaming the directory.
-  // A retry must verify the same bytes still at their active location.
   const relative = inside(activeDir, oldPath) || inside(archiveDir, oldPath);
-  if (!relative) throw new Error("QA recovery archive is outside the active session");
+  if (!relative) throw new Error(`${label} archive is outside the active session`);
   const sourcePath = path.relative(root, path.join(activeDir, relative)).split(path.sep).join("/");
   const bytes = readProjectInput(root, sourcePath, MAX_BYTES).bytes;
-  if (digest(bytes) !== binding.sha256) throw new Error("QA recovery archive hash changed");
+  if (digest(bytes) !== binding.sha256) throw new Error(`${label} archive hash changed`);
   binding.path = path.relative(root, path.join(archiveDir, relative)).split(path.sep).join("/");
+  return { sourcePath, bytes };
+}
+
+function relocateQaRecovery(session, activeDir, archiveDir) {
+  const binding = session.routing.qa_recovery?.archive;
+  if (!binding) return;
+  relocateArchiveBinding(session.source.repo_root, binding, activeDir, archiveDir, "QA recovery");
 }
 module.exports = {
   requireQa,
   assertRecoveryDeliveryReady,
   relocateQaRecovery,
+  relocateArchiveBinding,
   resetDownstreamCertification,
 };

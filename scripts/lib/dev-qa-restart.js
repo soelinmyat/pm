@@ -20,12 +20,15 @@ const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
 const { runGit } = require("../loop-git");
 const { appendTransition } = require("./workflow-runtime/records");
 const { checkQaReport } = require("./qa-report-schema");
-const { resetDownstreamCertification } = require("./dev-qa-recovery");
+const { relocateArchiveBinding, resetDownstreamCertification } = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
+// Checker messages that mean a file an accepted run bound has drifted or vanished.
+const DAMAGE =
+  /does not match retained file bytes|could not read retained evidence|must resolve to the retained prior QA report|must bind the exact accepted QA report bytes/;
 const digest = (bytes) => `sha256:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 
 function listFiles(directory) {
@@ -56,13 +59,26 @@ function integrityIssues(session, reportPath) {
     );
   if (!fs.existsSync(reportPath))
     return [{ path: "report", message: "canonical QA report is missing" }];
+  // Only damage qualifies. The live report must still be the exact accepted
+  // bytes of the latest anchored run; a report that changed (for example an
+  // unrecorded failing candidate) goes through normal QA recording instead.
+  const reportHash = digest(fs.readFileSync(reportPath)).slice(7);
+  if (reportHash !== String(latest.report_sha256).replace(/^sha256:/, ""))
+    throw new Error(
+      "QA restart requires the live report to be the latest accepted run; record or re-verify the current candidate instead"
+    );
   const checked = checkQaReport({
     session,
     reportPath,
     expectedCommit: latest.commit,
     requirePassing: false,
   });
-  return checked.ok ? [] : checked.issues;
+  if (checked.ok) return [];
+  if (!checked.issues.some((entry) => DAMAGE.test(entry.message)))
+    throw new Error(
+      "QA history fails validation without a drifted or missing retained file; fix the reported issue instead of restarting"
+    );
+  return checked.issues;
 }
 
 function restartedSession(session, archive, binding) {
@@ -151,7 +167,7 @@ function restartQa(options) {
   // session bytes, so the same archive is finished rather than replaced.
   if (fs.existsSync(path.join(root, manifestRelative))) {
     const manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
-    const manifest = JSON.parse(manifestBytes);
+    const manifest = parseManifest(manifestBytes);
     if (
       manifest.session !== sessionBytes.toString("utf8") ||
       manifest.commit !== options.commit ||
@@ -213,6 +229,17 @@ function restartQa(options) {
   return { session: next, archive: binding, integrity_issues: manifest.integrity_issues };
 }
 
+function parseManifest(bytes) {
+  const manifest = JSON.parse(bytes);
+  if (
+    manifest?.schema_version !== 1 ||
+    typeof manifest.session !== "string" ||
+    !Array.isArray(manifest.files)
+  )
+    throw new Error("QA restart manifest must be schema_version 1 with session and files");
+  return manifest;
+}
+
 // Every archived file must still match the manifest that the session binds.
 function verifyArchivedFiles(root, binding, manifest) {
   const archiveRoot = path.join(root, path.posix.dirname(binding.path));
@@ -247,7 +274,7 @@ function assertQaRestartArchives(session) {
     }
     if (digest(manifestBytes) !== entry.archive.sha256)
       throw new Error("QA restart archive manifest hash changed");
-    const manifest = JSON.parse(manifestBytes);
+    const manifest = parseManifest(manifestBytes);
     const archived = JSON.parse(manifest.session);
     if (
       archived.run_id !== session.run_id ||
@@ -265,25 +292,37 @@ function relocateQaRestarts(session, activeDir, archiveDir) {
   const restarts = session.routing?.qa_restarts;
   if (!restarts) return;
   const root = session.source.repo_root;
-  const inside = (base, value) => {
-    const relative = path.relative(base, value);
-    return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : null;
-  };
   for (const entry of restarts) {
-    const oldPath = path.resolve(root, entry.archive.path);
-    const relative = inside(activeDir, oldPath) || inside(archiveDir, oldPath);
-    if (!relative) throw new Error("QA restart archive is outside the active session");
-    const sourcePath = path
-      .relative(root, path.join(activeDir, relative))
-      .split(path.sep)
-      .join("/");
-    const bytes = readProjectInput(root, sourcePath, MAX_BYTES).bytes;
-    if (digest(bytes) !== entry.archive.sha256) throw new Error("QA restart archive hash changed");
-    entry.archive.path = path
-      .relative(root, path.join(archiveDir, relative))
-      .split(path.sep)
-      .join("/");
+    const { sourcePath, bytes } = relocateArchiveBinding(
+      root,
+      entry.archive,
+      activeDir,
+      archiveDir,
+      "QA restart"
+    );
+    // Check every archived file at its active location before the move.
+    verifyArchivedFiles(root, { path: sourcePath }, parseManifest(bytes));
   }
 }
 
-module.exports = { restartQa, assertQaRestartArchives, relocateQaRestarts };
+// Delivery on a restarted lineage needs intact archives plus a newly recorded
+// QA lineage and fresh downstream certification, i.e. the session is back in Ship.
+function assertQaRestartDeliveryReady(session) {
+  if (!session.routing?.qa_restarts) return;
+  assertQaRestartArchives(session);
+  if (
+    session.status !== "active" ||
+    session.phase !== "ship" ||
+    !Array.isArray(session.evidence?.qa?.qa_run_anchors) ||
+    session.evidence.qa.qa_run_anchors.length === 0 ||
+    !session.evidence?.review?.commit
+  )
+    throw new Error("a restarted QA lineage requires new QA and fresh Review before delivery");
+}
+
+module.exports = {
+  restartQa,
+  assertQaRestartArchives,
+  assertQaRestartDeliveryReady,
+  relocateQaRestarts,
+};

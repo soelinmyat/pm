@@ -4097,3 +4097,46 @@ test("an interrupted restart resumes from its own archive and later tampering is
   fs.appendFileSync(path.join(qaArchive, "report.json"), " ");
   assert.throws(() => restart.assertQaRestartArchives(restarted), /archive file changed/);
 });
+
+test("restart-qa refuses a live report that is not the latest accepted run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  // An unrecorded candidate replaced the accepted report.
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+  report.verdict = "fail";
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /latest accepted run/
+  );
+});
+
+test("a restarted lineage cannot deliver before new QA and Review, and relocation checks archived files", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.throws(
+    () => restart.assertQaRestartDeliveryReady(restarted),
+    /requires new QA and fresh Review/
+  );
+  const activeDir = path.dirname(sessionPath);
+  const archiveDir = path.join(path.dirname(activeDir), "completed", "qa-restart");
+  const archivedReport = path.join(
+    repo.root,
+    path.dirname(result.archive.path),
+    "qa",
+    "report.json"
+  );
+  fs.appendFileSync(archivedReport, " ");
+  assert.throws(
+    () => restart.relocateQaRestarts(structuredClone(restarted), activeDir, archiveDir),
+    /archive file changed/
+  );
+});
