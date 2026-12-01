@@ -311,7 +311,8 @@ function runCommand(args, options = {}) {
         const existingPr = require("./lib/dev-qa-recovery").assertRecoveryDeliveryReady(
           session,
           transaction,
-          args.effect
+          args.effect,
+          { canonicalEvidenceChecked: Boolean(session.routing?.qa_restarts) }
         );
         if (args.effect === "create-pr" && Number.isInteger(existingPr)) {
           // Recovery can observe its already published PR, never authorize

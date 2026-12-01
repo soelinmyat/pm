@@ -2198,7 +2198,7 @@ function validateNoSymlinkPath(evidenceRoot, candidate, at, issues) {
       return false;
     }
     if (stat.isSymbolicLink()) {
-      add(issues, `${at}.path`, `symbolic links are not allowed: ${cursor}`);
+      add(issues, `${at}.path`, `symbolic links are not allowed: ${cursor}`, RETAINED_FILE_DRIFT);
       return false;
     }
   }

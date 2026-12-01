@@ -4420,6 +4420,11 @@ test("an interrupted restart resumes even after the session file changed", (t) =
   const archiveId = crypto.createHash("sha256").update(fs.readFileSync(sessionPath)).digest("hex");
   const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
   fs.mkdirSync(archiveRoot, { recursive: true });
+  const original = fs.readFileSync(sessionPath, "utf8");
+  fs.writeFileSync(
+    path.join(archiveRoot, "intent.json"),
+    JSON.stringify({ session: original, transaction: null })
+  );
   fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
   // The session file changed afterwards (for example its updated_at).
   session.updated_at = new Date().toISOString();
@@ -4427,6 +4432,8 @@ test("an interrupted restart resumes even after the session file changed", (t) =
   const { restartQa } = require("../scripts/lib/dev-qa-restart");
   const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
   assert.equal(path.basename(path.dirname(result.archive.path)), archiveId);
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.session, original, "the manifest keeps the pre-move session bytes");
 });
 
 test("a dot-delimited run filename must also belong to its own run", (t) => {
@@ -4446,4 +4453,23 @@ test("a dot-delimited run filename must also belong to its own run", (t) => {
   fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   const checked = checkQaReport({ session, reportPath, expectedCommit: repo.head() });
   assert.ok(checked.issues.some((entry) => /must belong to run 1/.test(entry.message)));
+});
+
+test("a symlink inside damaged QA evidence is archived as observed damage, not followed", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.rmSync(outputPath);
+  fs.symlinkSync("/etc/hosts", outputPath);
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "receipt replaced",
+  });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  const link = manifest.files.find((file) => typeof file.symlink === "string");
+  assert.equal(link.symlink, "/etc/hosts");
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.doesNotThrow(() => restart.assertQaRestartArchives(restarted));
 });

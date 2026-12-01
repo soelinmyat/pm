@@ -48,9 +48,10 @@ const PASSING = new Set(["pass", "pass-with-concerns"]);
 const digest = (bytes) => `sha256:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 
 // Iterative walk that counts every entry (directories included) against the
-// budget before descending, bounds depth, and rejects anything that is not a
-// regular file or a plain directory.
-function listFiles(directory) {
+// budget before descending and bounds depth. Regular files and symlinks are
+// returned (a symlink is recorded as observed damage, never followed);
+// sockets, FIFOs and devices are refused.
+function listEntries(directory) {
   const files = [];
   const stack = [{ dir: directory, depth: 0 }];
   let entries = 0;
@@ -65,7 +66,7 @@ function listFiles(directory) {
           throw new Error("QA restart archive exceeds its file budget");
         const absolute = path.join(dir, entry.name);
         if (entry.isDirectory()) stack.push({ dir: absolute, depth: depth + 1 });
-        else if (entry.isFile()) files.push(absolute);
+        else if (entry.isFile() || entry.isSymbolicLink()) files.push(absolute);
         else
           throw new Error(
             `QA restart refuses a non-regular entry in QA evidence: ${path.relative(directory, absolute)}`
@@ -76,6 +77,20 @@ function listFiles(directory) {
     }
   }
   return files.sort();
+}
+
+// Manifest record for one archived entry: a regular file by hash, or a symlink
+// by its link text (read without following).
+function entryRecord(root, archivedQa, absolute) {
+  const relative = `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`;
+  if (fs.lstatSync(absolute).isSymbolicLink())
+    return { path: relative, symlink: fs.readlinkSync(absolute) };
+  const bytes = readProjectInput(
+    root,
+    path.relative(root, absolute).split(path.sep).join("/"),
+    MAX_ARCHIVED_FILE_BYTES
+  ).bytes;
+  return { path: relative, sha256: digest(bytes), bytes: bytes.length };
 }
 
 function boundedReport(root, absolute) {
@@ -380,11 +395,29 @@ function restartLocked({
     if (issues.length === 0)
       throw new Error("QA history is intact; continue with the normal QA re-verification instead");
     // Move first so the archived snapshot cannot change, then hash exactly it.
+    // Record the exact pre-move session and transaction first, so an interrupted
+    // move resumes with the original bytes even if the session changes later.
+    const intentRelative = `${archiveRelative}/intent.json`;
+    let intent;
+    if (fs.existsSync(path.join(root, intentRelative))) {
+      intent = JSON.parse(readProjectInput(root, intentRelative, MAX_BYTES).bytes.toString("utf8"));
+      if (
+        typeof intent?.session !== "string" ||
+        JSON.parse(intent.session).run_id !== session.run_id
+      )
+        throw new Error("QA restart intent does not belong to this session; re-observe first");
+    } else {
+      intent = { session: sessionBytes.toString("utf8"), transaction: transactionBytes };
+      writeProjectJsonAtomic(root, intentRelative, intent, {
+        replace: false,
+        fileMode: 0o600,
+        directoryMode: 0o700,
+      });
+    }
     let movedNow = false;
     if (fs.existsSync(qaDirectory)) {
       if (fs.existsSync(archivedQa))
         throw new Error("QA restart found both live and archived QA directories; re-observe first");
-      fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
       fs.renameSync(qaDirectory, archivedQa);
       movedNow = true;
     }
@@ -394,7 +427,7 @@ function restartLocked({
       throw error;
     };
     try {
-      const files = fs.existsSync(archivedQa) ? listFiles(archivedQa) : [];
+      const files = fs.existsSync(archivedQa) ? listEntries(archivedQa) : [];
       let totalBytes = 0;
       for (const absolute of files) {
         const size = fs.lstatSync(absolute).size;
@@ -409,23 +442,12 @@ function restartLocked({
         commit: options.commit,
         reason: options.reason.trim(),
         recorded_at: new Date().toISOString(),
-        session: sessionBytes.toString("utf8"),
+        session: intent.session,
         integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
         integrity_issue_count: issues.length,
         // The exact release transaction before its evidence is withdrawn.
-        transaction: transactionBytes,
-        files: files.map((absolute) => {
-          const bytes = readProjectInput(
-            root,
-            path.relative(root, absolute).split(path.sep).join("/"),
-            MAX_ARCHIVED_FILE_BYTES
-          ).bytes;
-          return {
-            path: `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`,
-            sha256: digest(bytes),
-            bytes: bytes.length,
-          };
-        }),
+        transaction: intent.transaction ?? null,
+        files: files.map((absolute) => entryRecord(root, archivedQa, absolute)),
       };
       manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
       if (manifestBytes.length > MAX_BYTES)
@@ -453,19 +475,52 @@ function restartLocked({
   };
 }
 
+// The one closed validator for restart manifests; every caller consumes its result.
 function parseManifest(bytes) {
   const manifest = JSON.parse(bytes);
+  const fields = new Set([
+    "schema_version",
+    "commit",
+    "reason",
+    "recorded_at",
+    "session",
+    "integrity_issues",
+    "integrity_issue_count",
+    "transaction",
+    "files",
+  ]);
+  const fileValid = (file) =>
+    file &&
+    typeof file.path === "string" &&
+    (typeof file.symlink === "string"
+      ? Object.keys(file).sort().join(",") === "path,symlink"
+      : Object.keys(file).sort().join(",") === "bytes,path,sha256" &&
+        /^sha256:[a-f0-9]{64}$/.test(file.sha256) &&
+        Number.isInteger(file.bytes));
   if (
-    manifest?.schema_version !== 1 ||
+    !manifest ||
+    typeof manifest !== "object" ||
+    Object.keys(manifest).some((key) => !fields.has(key)) ||
+    manifest.schema_version !== 1 ||
+    !/^[a-f0-9]{40,64}$/.test(manifest.commit || "") ||
+    typeof manifest.reason !== "string" ||
+    !manifest.reason.trim() ||
+    Number.isNaN(Date.parse(manifest.recorded_at || "")) ||
     typeof manifest.session !== "string" ||
-    !Array.isArray(manifest.files) ||
+    !Array.isArray(manifest.integrity_issues) ||
+    !(
+      manifest.integrity_issue_count === undefined ||
+      Number.isInteger(manifest.integrity_issue_count)
+    ) ||
     !(
       manifest.transaction === undefined ||
       manifest.transaction === null ||
       typeof manifest.transaction === "string"
-    )
+    ) ||
+    !Array.isArray(manifest.files) ||
+    !manifest.files.every(fileValid)
   )
-    throw new Error("QA restart manifest must be schema_version 1 with session and files");
+    throw new Error("QA restart manifest is not a valid schema_version 1 manifest");
   return manifest;
 }
 
@@ -475,7 +530,7 @@ function verifyArchivedFiles(root, binding, manifest) {
   // The archived file set must be exactly the manifest's: nothing added later.
   const archivedQa = path.join(root, archiveRelative, "qa");
   const onDisk = fs.existsSync(archivedQa)
-    ? listFiles(archivedQa).map(
+    ? listEntries(archivedQa).map(
         (absolute) => `qa/${path.relative(archivedQa, absolute).split(path.sep).join("/")}`
       )
     : [];
@@ -485,6 +540,12 @@ function verifyArchivedFiles(root, binding, manifest) {
   for (const file of manifest.files) {
     if (typeof file?.path !== "string" || file.path.split("/").includes(".."))
       throw new Error("QA restart manifest names a file outside its archive");
+    if (typeof file.symlink === "string") {
+      const absolute = path.join(root, archiveRelative, file.path);
+      if (!fs.lstatSync(absolute).isSymbolicLink() || fs.readlinkSync(absolute) !== file.symlink)
+        throw new Error(`QA restart archive file changed: ${file.path}`);
+      continue;
+    }
     let bytes;
     try {
       // The project reader refuses symlinks and paths outside the project.

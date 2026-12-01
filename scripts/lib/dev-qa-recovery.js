@@ -303,7 +303,7 @@ function requireQa(options) {
   });
 }
 
-function assertRecoveryDeliveryReady(session, transaction, effect) {
+function assertRecoveryDeliveryReady(session, transaction, effect, options = {}) {
   const recovery = session.routing?.qa_recovery;
   if (!recovery) return;
   if (session.status !== "active" || session.phase !== "ship")
@@ -331,18 +331,17 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
     transaction.effects["create-pr"]?.target.existing_pr_number !== prNumber
   )
     throw new Error("QA recovery create-pr target must bind the historical existing_pr_number");
-  assertCanonicalDeliveryEvidence(
-    session,
-    transaction,
-    effect,
-    recovery.recorded_at,
-    "QA recovery"
-  );
+  // A later QA restart already ran the same check against its newer, stricter point.
+  if (!options.canonicalEvidenceChecked)
+    assertCanonicalDeliveryEvidence(
+      session,
+      transaction,
+      effect,
+      recovery.recorded_at,
+      "QA recovery"
+    );
   return prNumber;
 }
-// Rebind an archive file from the active session directory to its completed
-// location. Completion writes the relocated binding before renaming the
-// directory, so a retry must verify the same bytes still at the active path.
 // Shared by first-QA recovery and QA restart: every required release binding is
 // fresh since the recovery point, re-hashes to its artifact at the prepared
 // commit, and the canonical gate manifest passes (with post-merge handling).
@@ -427,6 +426,9 @@ function assertCanonicalDeliveryEvidence(session, transaction, effect, since, la
     );
 }
 
+// Rebind an archive file from the active session directory to its completed
+// location. Completion writes the relocated binding before renaming the
+// directory, so a retry must verify the same bytes still at the active path.
 function relocateArchiveBinding(root, binding, activeDir, archiveDir, label) {
   const oldPath = path.resolve(root, binding.path);
   const inside = (base, value) => {
