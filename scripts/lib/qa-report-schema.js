@@ -463,7 +463,7 @@ function validateReceipts(receipts, report, screenshots, issues) {
         else outputPaths.add(receipt.output.path);
         // Evidence files are write-once per run: a run-numbered file belongs to
         // that run only, so a later run cannot overwrite an earlier run's receipt.
-        const runPrefix = path.basename(receipt.output.path).match(/^run-(\d+)-/);
+        const runPrefix = path.basename(receipt.output.path).match(/^run-(\d+)[-.]/);
         if (runPrefix && Number(runPrefix[1]) !== receipt.run)
           add(
             issues,

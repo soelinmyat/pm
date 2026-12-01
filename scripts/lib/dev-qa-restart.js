@@ -29,7 +29,11 @@ const {
   MAX_QA_REPORT_BYTES,
   RETAINED_FILE_DRIFT,
 } = require("./qa-report-schema");
-const { relocateArchiveBinding, resetDownstreamCertification } = require("./dev-qa-recovery");
+const {
+  assertCanonicalDeliveryEvidence,
+  relocateArchiveBinding,
+  resetDownstreamCertification,
+} = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
 // Archived QA files follow the QA contract: retained evidence plus the report.
@@ -38,28 +42,51 @@ const MAX_ARCHIVED_TOTAL_BYTES = MAX_QA_EVIDENCE_TOTAL_BYTES + MAX_QA_REPORT_BYT
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
 const MAX_RESTARTS = 20;
+const MAX_ARCHIVE_DEPTH = 16;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
 
 const digest = (bytes) => `sha256:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 
+// Iterative walk that counts every entry (directories included) against the
+// budget before descending, bounds depth, and rejects anything that is not a
+// regular file or a plain directory.
 function listFiles(directory) {
   const files = [];
-  const walk = (current) => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const absolute = path.join(current, entry.name);
-      if (entry.isSymbolicLink())
-        throw new Error(`QA restart refuses a symbolic link in QA evidence: ${entry.name}`);
-      if (entry.isDirectory()) walk(absolute);
-      else if (entry.isFile()) files.push(absolute);
-      if (files.length > MAX_ARCHIVED_FILES)
-        throw new Error("QA restart archive exceeds its file budget");
+  const stack = [{ dir: directory, depth: 0 }];
+  let entries = 0;
+  while (stack.length) {
+    const { dir, depth } = stack.pop();
+    if (depth > MAX_ARCHIVE_DEPTH) throw new Error("QA restart archive exceeds its depth budget");
+    const handle = fs.opendirSync(dir);
+    try {
+      for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+        entries += 1;
+        if (entries > MAX_ARCHIVED_FILES)
+          throw new Error("QA restart archive exceeds its file budget");
+        const absolute = path.join(dir, entry.name);
+        if (entry.isDirectory()) stack.push({ dir: absolute, depth: depth + 1 });
+        else if (entry.isFile()) files.push(absolute);
+        else
+          throw new Error(
+            `QA restart refuses a non-regular entry in QA evidence: ${path.relative(directory, absolute)}`
+          );
+      }
+    } finally {
+      handle.closeSync();
     }
-  };
-  walk(directory);
+  }
   return files.sort();
 }
 
-function integrityIssues(session, reportPath, archivedReportPath) {
+function boundedReport(root, absolute) {
+  return readProjectInput(
+    root,
+    path.relative(root, absolute).split(path.sep).join("/"),
+    MAX_QA_REPORT_BYTES
+  ).bytes;
+}
+
+function integrityIssues(root, session, reportPath, archivedReportPath) {
   const anchors = session.evidence?.qa?.qa_run_anchors;
   if (!Array.isArray(anchors) || anchors.length === 0)
     throw new Error("QA restart requires anchored QA history; run dev-session anchor-qa-history");
@@ -74,7 +101,7 @@ function integrityIssues(session, reportPath, archivedReportPath) {
     if (
       archivedReportPath &&
       fs.existsSync(archivedReportPath) &&
-      digest(fs.readFileSync(archivedReportPath)).slice(7) ===
+      digest(boundedReport(root, archivedReportPath)).slice(7) ===
         String(latest.report_sha256).replace(/^sha256:/, "")
     )
       return [
@@ -90,7 +117,7 @@ function integrityIssues(session, reportPath, archivedReportPath) {
   // Only damage qualifies. The live report must still be the exact accepted
   // bytes of the latest anchored run; a report that changed (for example an
   // unrecorded failing candidate) goes through normal QA recording instead.
-  const reportBytes = fs.readFileSync(reportPath);
+  const reportBytes = boundedReport(root, reportPath);
   const reportHash = digest(reportBytes).slice(7);
   if (reportHash !== String(latest.report_sha256).replace(/^sha256:/, ""))
     throw new Error(
@@ -198,9 +225,40 @@ function restartQa(options) {
       relative,
       directory,
       sessionPath,
+      transactionBytes: fs.existsSync(transactionPath)
+        ? readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
+        : null,
       withdrawEvidence: () => withdrawDeliveryEvidence(root, transactionRelative),
     });
   });
+}
+
+// An interrupted restart is found by this session's run, not by the current
+// session bytes (which may have changed since): an archive directory the
+// session does not record yet, whose manifest (if any) belongs to this run.
+function unfinishedArchive(root, directory, session) {
+  const base = path.join(root, directory, "recovery", "restart-qa");
+  if (!fs.existsSync(base)) return null;
+  const recorded = new Set(
+    (session.routing.qa_restarts || []).map((entry) => path.posix.dirname(entry.archive.path))
+  );
+  const pending = [];
+  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+    const relative = `${directory}/recovery/restart-qa/${entry.name}`;
+    if (recorded.has(relative)) continue;
+    const manifestPath = path.join(root, relative, "manifest.json");
+    if (fs.existsSync(manifestPath)) {
+      const manifest = parseManifest(
+        readProjectInput(root, `${relative}/manifest.json`, MAX_BYTES).bytes
+      );
+      if (JSON.parse(manifest.session).run_id !== session.run_id) continue;
+    } else if (!fs.existsSync(path.join(root, relative, "qa"))) continue;
+    pending.push(relative);
+  }
+  if (pending.length > 1)
+    throw new Error("more than one unfinished QA restart archive exists; re-observe first");
+  return pending[0] || null;
 }
 
 // Withdraw delivery evidence bound before the restart so delivery must bind the
@@ -222,7 +280,15 @@ function withdrawDeliveryEvidence(root, transactionRelative) {
   writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
 }
 
-function restartLocked({ options, root, relative, directory, sessionPath, withdrawEvidence }) {
+function restartLocked({
+  options,
+  root,
+  relative,
+  directory,
+  sessionPath,
+  transactionBytes,
+  withdrawEvidence,
+}) {
   const { validateSession, writeSession } = require("./dev-session-schema");
   const sessionBytes = readProjectInput(root, relative, MAX_BYTES).bytes;
   const session = JSON.parse(sessionBytes);
@@ -230,8 +296,14 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
     throw new Error("QA restart requires a valid schema-v3 session");
   if (!["active", "blocked"].includes(session.status))
     throw new Error("QA restart requires an active or blocked session");
-  if (!session.routing.required_gates.includes("qa"))
-    throw new Error("QA restart requires a session routed through QA");
+  const phases = session.routing.required_phases;
+  if (
+    !session.routing.required_gates.includes("qa") ||
+    !phases.includes("qa") ||
+    !phases.includes("review") ||
+    phases.indexOf("qa") > phases.indexOf("review")
+  )
+    throw new Error("QA restart requires a session routed through QA and then Review");
   // An optimized delivery candidate has its own invalidation protocol; restart
   // only applies to comprehensive delivery or a candidate not yet published.
   if (
@@ -270,7 +342,9 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
   }
 
   const qaDirectory = path.join(root, directory, "qa");
-  const archiveRelative = `${directory}/recovery/restart-qa/${digest(sessionBytes).slice(7)}`;
+  const archiveRelative =
+    unfinishedArchive(root, directory, session) ||
+    `${directory}/recovery/restart-qa/${digest(sessionBytes).slice(7)}`;
   const archiveRoot = path.join(root, archiveRelative);
   const manifestRelative = `${archiveRelative}/manifest.json`;
   const archivedQa = path.join(archiveRoot, "qa");
@@ -283,7 +357,7 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
     manifestBytes = readProjectInput(root, manifestRelative, MAX_BYTES).bytes;
     manifest = parseManifest(manifestBytes);
     if (
-      manifest.session !== sessionBytes.toString("utf8") ||
+      JSON.parse(manifest.session).run_id !== session.run_id ||
       manifest.commit !== options.commit ||
       manifest.reason !== options.reason.trim()
     )
@@ -298,6 +372,7 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
     // Integrity is judged on the live history. After an interrupted move the
     // live report is gone, which is itself damage.
     const issues = integrityIssues(
+      root,
       session,
       path.join(qaDirectory, "report.json"),
       path.join(archivedQa, "report.json")
@@ -336,6 +411,9 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
         recorded_at: new Date().toISOString(),
         session: sessionBytes.toString("utf8"),
         integrity_issues: issues.slice(0, MAX_REPORTED_ISSUES),
+        integrity_issue_count: issues.length,
+        // The exact release transaction before its evidence is withdrawn.
+        transaction: transactionBytes,
         files: files.map((absolute) => {
           const bytes = readProjectInput(
             root,
@@ -380,7 +458,12 @@ function parseManifest(bytes) {
   if (
     manifest?.schema_version !== 1 ||
     typeof manifest.session !== "string" ||
-    !Array.isArray(manifest.files)
+    !Array.isArray(manifest.files) ||
+    !(
+      manifest.transaction === undefined ||
+      manifest.transaction === null ||
+      typeof manifest.transaction === "string"
+    )
   )
     throw new Error("QA restart manifest must be schema_version 1 with session and files");
   return manifest;
@@ -466,13 +549,14 @@ function relocateQaRestarts(session, activeDir, archiveDir) {
 
 // Delivery on a restarted lineage needs intact archives plus a newly recorded
 // QA lineage and fresh downstream certification, i.e. the session is back in Ship.
-function assertQaRestartDeliveryReady(session, transaction) {
+function assertQaRestartDeliveryReady(session, transaction, effect) {
   if (!session.routing?.qa_restarts) return;
-  assertQaRestartArchives(session);
-  const restartedAt = Date.parse(session.routing.qa_restarts.at(-1).recorded_at);
+  const lastRestart = session.routing.qa_restarts.at(-1);
+  const restartedAt = Date.parse(lastRestart.recorded_at);
   const prepared = transaction?.release?.prepared_commit;
   const current = (evidence) => evidence?.verified_commit || evidence?.commit;
   const after = (evidence) => Date.parse(evidence?.recorded_at || "") >= restartedAt;
+  // Inexpensive state checks first.
   if (
     session.status !== "active" ||
     session.phase !== "ship" ||
@@ -483,17 +567,22 @@ function assertQaRestartDeliveryReady(session, transaction) {
     !prepared ||
     current(session.evidence.qa) !== prepared ||
     current(session.evidence.review) !== prepared ||
-    // Every evidence kind the transaction requires must be re-bound after the restart.
-    ["review", "qa", "verification"].some(
-      (kind) =>
-        transaction?.evidence?.[kind]?.commit !== prepared ||
-        !(Date.parse(transaction.evidence[kind].checked_at || "") >= restartedAt)
-    ) ||
-    runGit(["rev-parse", "HEAD"], session.source.worktree) !== prepared
+    runGit(["rev-parse", "HEAD"], session.source.worktree) !== prepared ||
+    runGit(["branch", "--show-current"], session.source.worktree) !== session.source.branch
   )
     throw new Error(
       "a restarted QA lineage requires new QA and fresh Review at the prepared commit before delivery"
     );
+  // The same canonical evidence check first-QA recovery uses: every required
+  // binding fresh since the restart, re-hashed, and the gate manifest passing.
+  assertCanonicalDeliveryEvidence(
+    session,
+    transaction,
+    effect,
+    lastRestart.recorded_at,
+    "QA restart"
+  );
+  assertQaRestartArchives(session);
 }
 
 module.exports = {

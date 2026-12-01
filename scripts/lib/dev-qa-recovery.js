@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { acquireOwnedLock } = require("./owned-lock");
+const { withReleaseTransactionLock } = require("./release-transaction-lock");
 const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
 const { runGit } = require("../loop-git");
 const { transactionIssues } = require("./release-transaction-schema");
@@ -219,11 +219,7 @@ function requireQa(options) {
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   // Validate the path before the lock implementation can create anything.
   readProjectInput(root, transactionRelative, MAX_BYTES);
-  const release = acquireOwnedLock(path.join(root, transactionRelative) + ".lock", {
-    attempts: 200,
-    waitMs: 25,
-  });
-  try {
+  return withReleaseTransactionLock(path.join(root, transactionRelative), () => {
     const sessionBytes = readProjectInput(root, relative, MAX_BYTES).bytes;
     const session = JSON.parse(sessionBytes);
     if (session.schema_version !== 3 || validateSession(session).length)
@@ -304,9 +300,7 @@ function requireQa(options) {
     });
     writeSession(sessionPath, next);
     return { session: next, idempotent: false, archive: binding };
-  } finally {
-    release();
-  }
+  });
 }
 
 function assertRecoveryDeliveryReady(session, transaction, effect) {
@@ -337,9 +331,26 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
     transaction.effects["create-pr"]?.target.existing_pr_number !== prNumber
   )
     throw new Error("QA recovery create-pr target must bind the historical existing_pr_number");
+  assertCanonicalDeliveryEvidence(
+    session,
+    transaction,
+    effect,
+    recovery.recorded_at,
+    "QA recovery"
+  );
+  return prNumber;
+}
+// Rebind an archive file from the active session directory to its completed
+// location. Completion writes the relocated binding before renaming the
+// directory, so a retry must verify the same bytes still at the active path.
+// Shared by first-QA recovery and QA restart: every required release binding is
+// fresh since the recovery point, re-hashes to its artifact at the prepared
+// commit, and the canonical gate manifest passes (with post-merge handling).
+function assertCanonicalDeliveryEvidence(session, transaction, effect, since, label) {
+  const root = session.source.repo_root;
   for (const kind of ["qa", "review", "verification"]) {
-    if (!transaction.evidence[kind] || transaction.evidence[kind].checked_at < recovery.recorded_at)
-      throw new Error(`QA recovery requires fresh ${kind} release binding`);
+    if (!transaction.evidence[kind] || transaction.evidence[kind].checked_at < since)
+      throw new Error(`${label} requires fresh ${kind} release binding`);
     const bound = transaction.evidence[kind];
     const relative = path.isAbsolute(bound.artifact)
       ? path.relative(root, bound.artifact).split(path.sep).join("/")
@@ -348,7 +359,7 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
       bound.commit !== transaction.release.prepared_commit ||
       digest(readProjectInput(root, relative, MAX_BYTES).bytes) !== bound.sha256
     )
-      throw new Error(`QA recovery ${kind} release binding is stale or changed`);
+      throw new Error(`${label} ${kind} release binding is stale or changed`);
   }
   const { checkGateManifest } = require("../dev-gate-check");
   const manifestPath = `.pm/dev-sessions/${session.slug}/gates.json`;
@@ -372,7 +383,7 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
       `sha256:${base.remote_push_url_sha256}` !== transaction.source.push_url_sha256
     )
       throw new Error(
-        "QA recovery post-merge execution requires a matching verified merge and live destination"
+        `${label} post-merge execution requires a matching verified merge and live destination`
       );
     const review = JSON.parse(
       readProjectInput(root, `.pm/dev-sessions/${session.slug}/review/report.json`, MAX_BYTES).bytes
@@ -384,7 +395,7 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
       review.source.commit !== transaction.release.prepared_commit ||
       target.source.commit !== transaction.release.prepared_commit
     )
-      throw new Error("QA recovery post-merge Review must bind the exact prepared commit");
+      throw new Error(`${label} post-merge Review must bind the exact prepared commit`);
     evidenceBase = target.source.base_commit;
     runGit(
       ["merge-base", "--is-ancestor", evidenceBase, receipt.merge_sha],
@@ -412,13 +423,10 @@ function assertRecoveryDeliveryReady(session, transaction, effect) {
   });
   if (!checked.ok)
     throw new Error(
-      `QA recovery delivery gates failed: ${checked.issues.map((issue) => issue.message).join("; ")}`
+      `${label} delivery gates failed: ${checked.issues.map((issue) => issue.message).join("; ")}`
     );
-  return prNumber;
 }
-// Rebind an archive file from the active session directory to its completed
-// location. Completion writes the relocated binding before renaming the
-// directory, so a retry must verify the same bytes still at the active path.
+
 function relocateArchiveBinding(root, binding, activeDir, archiveDir, label) {
   const oldPath = path.resolve(root, binding.path);
   const inside = (base, value) => {
@@ -445,4 +453,5 @@ module.exports = {
   relocateQaRecovery,
   relocateArchiveBinding,
   resetDownstreamCertification,
+  assertCanonicalDeliveryEvidence,
 };

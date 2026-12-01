@@ -4122,9 +4122,11 @@ test("a restarted lineage cannot deliver before new QA and Review, and relocatio
   const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
   assert.throws(
     () =>
-      restart.assertQaRestartDeliveryReady(restarted, {
-        release: { prepared_commit: repo.head() },
-      }),
+      restart.assertQaRestartDeliveryReady(
+        restarted,
+        { release: { prepared_commit: repo.head() } },
+        "push"
+      ),
     /requires new QA and fresh Review at the prepared commit/
   );
   // Even with QA and Review present, evidence recorded before the restart or
@@ -4147,7 +4149,11 @@ test("a restarted lineage cannot deliver before new QA and Review, and relocatio
   };
   assert.throws(
     () =>
-      restart.assertQaRestartDeliveryReady(stale, { release: { prepared_commit: repo.head() } }),
+      restart.assertQaRestartDeliveryReady(
+        stale,
+        { release: { prepared_commit: repo.head() } },
+        "push"
+      ),
     /prepared commit/
   );
   const activeDir = path.dirname(sessionPath);
@@ -4358,10 +4364,86 @@ test("a restarted lineage delivers only with every transaction evidence kind re-
     release: { prepared_commit: repo.head() },
     evidence: { review: bound(later), qa: bound(later), verification: bound(later) },
   };
-  assert.doesNotThrow(() => restart.assertQaRestartDeliveryReady(ready, transaction));
-  transaction.evidence.verification = bound("2020-01-01T00:00:00.000Z");
+  // State is ready, so the shared canonical evidence check runs and re-hashes artifacts.
   assert.throws(
-    () => restart.assertQaRestartDeliveryReady(ready, transaction),
-    /prepared commit before delivery/
+    () => restart.assertQaRestartDeliveryReady(ready, transaction, "push"),
+    /QA restart (?:verification|qa|review) release binding is stale|ENOENT|no such file/
   );
+  // A binding from before the restart is refused before any artifact is read.
+  transaction.evidence.qa = bound("2020-01-01T00:00:00.000Z");
+  assert.throws(
+    () => restart.assertQaRestartDeliveryReady(ready, transaction, "push"),
+    /QA restart requires fresh qa release binding/
+  );
+});
+
+test("a restarted lineage cannot skip QA, and the manifest keeps the pre-restart transaction", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  const original = JSON.stringify({ effects: {} });
+  fs.writeFileSync(transactionPath, original);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.transaction, original);
+  assert.ok(manifest.integrity_issue_count >= manifest.integrity_issues.length);
+  const skipped = spawnSync(
+    process.execPath,
+    [
+      path.join(__dirname, "..", "scripts", "dev-session.js"),
+      "gate",
+      "--session",
+      sessionPath,
+      "--name",
+      "qa",
+      "--status",
+      "skipped",
+      "--reason",
+      "No UI impact",
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.notEqual(skipped.status, 0);
+  assert.match(skipped.stderr, /cannot be skipped/);
+});
+
+test("an interrupted restart resumes even after the session file changed", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  // Crash right after the move into an archive named for the old session bytes.
+  const archiveId = crypto.createHash("sha256").update(fs.readFileSync(sessionPath)).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  // The session file changed afterwards (for example its updated_at).
+  session.updated_at = new Date().toISOString();
+  writeSession(sessionPath, session);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(path.basename(path.dirname(result.archive.path)), archiveId);
+});
+
+test("a dot-delimited run filename must also belong to its own run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const session = createSession({ slug: "qa-run-dots", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const reportPath = expectedQaReportPath(session);
+  const outputPath = path.join(path.dirname(reportPath), "evidence", "run-2.json");
+  const output = qaOutput(repo.head(), "qa-run-1-tests", 12, 0);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, output);
+  const report = passingReport(repo.head(), outputPath);
+  report.coverage = coverageForSession(session);
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const checked = checkQaReport({ session, reportPath, expectedCommit: repo.head() });
+  assert.ok(checked.issues.some((entry) => /must belong to run 1/.test(entry.message)));
 });

@@ -303,7 +303,11 @@ function runCommand(args, options = {}) {
       // new action is checked before mutateTransaction persists the attempt.
       if (begun.decision === "execute") {
         // A restarted QA lineage is only valid while its archived history is intact.
-        require("./lib/dev-qa-restart").assertQaRestartDeliveryReady(session, transaction);
+        require("./lib/dev-qa-restart").assertQaRestartDeliveryReady(
+          session,
+          transaction,
+          args.effect
+        );
         const existingPr = require("./lib/dev-qa-recovery").assertRecoveryDeliveryReady(
           session,
           transaction,
