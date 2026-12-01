@@ -128,6 +128,9 @@ const GIT_MERGE_TRUST_CONFIG = Object.freeze([
   "merge.renameLimit=7000",
   "-c",
   "diff.renameLimit=1000",
+  // A user-wide attributes file can pick a merge driver for every clone.
+  "-c",
+  `core.attributesFile=${os.devNull}`,
 ]);
 
 function trustedRemergeArgs(...args) {

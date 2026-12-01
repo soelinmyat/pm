@@ -37,7 +37,7 @@ Merge freshness needs Git 2.38 or later (`git merge-tree --write-tree` and `git 
 
 A rejected stretch blocks only itself, so fix it where it is. For a rejected conflict resolution that is HEAD, amend the merge (`git commit --amend`) so the new merge carries the fixed resolution; a fix committed on top of it cannot help, because Build still reaches the rejected merge first. When later commits follow the rejected merge, rebuild the branch from its first parent: redo the merge with the fixed resolution, then cherry-pick the later commits; or take a full round. For a rejected run of ordinary commits that later commits follow, the fix has to land inside that run (rewrite it before any supplement is recorded) or the branch takes a full round.
 
-Remerge output depends on Git's merge machinery. Merge settings that change how Git re-merges (`merge.default`, `merge.conflictStyle`, `merge.renormalize`, rename detection and its limits) are pinned to Git's defaults. Custom merge drivers a repository selects through `.gitattributes` still apply. If a future Git renders the same merge differently, the recorded hash no longer matches and the chain falls back to a full round, which is the fail-closed direction.
+Remerge output depends on Git's merge machinery. Merge settings that change how Git re-merges (`merge.default`, `merge.conflictStyle`, `merge.renormalize`, rename detection and its limits, and the user-wide `core.attributesFile`) are pinned to Git's defaults. A clone whose `.git/info/attributes` sets a merge attribute gets no merge freshness: every merge takes a full round there. Custom merge drivers a repository selects through its tracked `.gitattributes` still apply. A conflict resolution that adds a rename is ineligible. If a future Git renders the same merge differently, the recorded hash no longer matches and the chain falls back to a full round, which is the fail-closed direction.
 
 ## Delta-supplement eligibility
 
@@ -73,12 +73,12 @@ Run from a clean worktree. `--root` defaults to the current directory; `--review
 Each `supplement-{N}.json` is immutable once written and binds:
 
 - `canonical_report` — path, exact SHA-256 of the canonical `report.json` bytes, and the frozen reviewed commit;
-- `prior_commit` — the certification head it extends (the reviewed commit for N=1, supplement 1's commit for N=2);
+- `prior_commit` — the certification head it extends (the reviewed commit for N=1, supplement 1's commit for N=2), or a clean base merge that follows that head along first parents;
 - `chain_index` — its position (1 or 2, contiguous);
 - `source` — the certified fix commit, its `tree` object ID (what a rejection is keyed on), and the exact `delta_diff_sha256` of `git diff --binary prior...commit` taken through `trustedDiffArgs`; for a conflicted base merge, `delta_mode: "remerge"` and the hash of `git show --remerge-diff --binary --full-index <merge>` taken through `trustedRemergeArgs` (which also pins `core.abbrev=no`, because conflict labels carry the parents' object names);
 - budget facts, changed-file inventory, the reviewer identity/lenses, and a `passed` result.
 
-Validation recomputes every hash and re-derives the delta from Git; a drifted report, drifted diff, gap in the chain, failed outcome, or chain head that is not the current commit rejects the whole chain.
+Validation recomputes every hash and re-derives the delta from Git; a drifted report, drifted diff, gap in the chain, failed outcome, or chain head that reaches the current commit neither directly nor through clean base merges rejects the whole chain.
 
 The two post-pass paths do not compose, and that is the intended contract rather than an omission. Content identity always measures the current commit against the **frozen reviewed commit**, so once a supplement is recorded, any rewrite of the chain — `--amend` (including a bare reword), a rebase, a squash — fails the chain (its recorded head is no longer HEAD) and fails identity (the rewritten content is not the frozen content) at the same time, and the branch takes a full round. Widening identity to accept a chain head would mean trusting a second, supplement-shaped certification to stand in for the reviewed one, which is the acceptance surface this design deliberately keeps to a single claim about trees. **So do not rewrite history after recording a supplement** — land the fix commits as-is, and if a rebase is unavoidable, do it before the first supplement.
 

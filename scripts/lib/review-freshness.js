@@ -498,12 +498,27 @@ function remergeBytes(root, merge) {
   return git(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
 }
 
+// `.git/info/attributes` is local to this clone and cannot be switched off by
+// config. A merge attribute there can change how Git re-merges, so a clone
+// that sets one gets no merge freshness at all rather than a local verdict.
+function localMergeAttributes(root) {
+  try {
+    const file = path.resolve(
+      root,
+      git(root, ["rev-parse", "--git-path", "info/attributes"]).trim()
+    );
+    return /(^|\s)-?!?merge(=|\s|$)/m.test(fs.readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 // Clean means Git merged the parents with no conflict and the commit adds
 // nothing to that automatic result. The conflict probe matters: a conflict
 // committed exactly as Git left it also has an empty remerge-diff.
 function isCleanBaseMerge(root, commit, baseCommits) {
   const parents = baseMergeParents(root, commit, baseCommits);
-  if (!parents) return false;
+  if (!parents || localMergeAttributes(root)) return false;
   try {
     git(root, [
       ...GIT_MERGE_TRUST_CONFIG,
@@ -547,6 +562,12 @@ function computeRemergeDelta(root, merge) {
   // here, so there is no resolution for one reviewer to read.
   if (rows.length === 0)
     ineligible ||= "the merge had conflicts but its remerge-diff is empty; run a full review round";
+  if (localMergeAttributes(root))
+    ineligible ||= ".git/info/attributes sets a merge attribute; run a full review round";
+  // A rename the resolution adds could carry a certified file to a new,
+  // uncertified path, which the either-endpoint scope rule would accept.
+  const renamed = rows.find((row) => row.old_path);
+  if (renamed) ineligible ||= `the merge resolution renames ${renamed.old_path} -> ${renamed.path}`;
   // Ordinary deltas catch an undecodable path with the tree cross-check; a
   // remerge has no tree to compare against, so refuse one outright.
   if (!Buffer.from(rawNumstat.toString("utf8"), "utf8").equals(rawNumstat))

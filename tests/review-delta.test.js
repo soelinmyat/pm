@@ -725,3 +725,15 @@ test("an authoritative base replaces the local tracking ref", () => {
     fs.rmSync(remoteDir, { recursive: true, force: true });
   }
 });
+
+test("a clone-local merge attribute turns off merge freshness", () => {
+  const { repo } = certifiedRepo();
+  try {
+    mergeFromMain(repo, { "src/other.js": "upstream\n" });
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, true);
+    fs.writeFileSync(path.join(repo.dir, ".git/info/attributes"), "*.js merge=union\n");
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, false);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
