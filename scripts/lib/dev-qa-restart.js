@@ -17,18 +17,17 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
+const { acquireOwnedLock } = require("./owned-lock");
 const { runGit } = require("../loop-git");
 const { appendTransition } = require("./workflow-runtime/records");
-const { checkQaReport } = require("./qa-report-schema");
+const { checkQaReport, RETAINED_FILE_DRIFT } = require("./qa-report-schema");
 const { relocateArchiveBinding, resetDownstreamCertification } = require("./dev-qa-recovery");
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
-// Checker messages that mean a file an accepted run bound has drifted or vanished.
-const DAMAGE =
-  /does not match retained file bytes|could not read retained evidence|must resolve to the retained prior QA report|must bind the exact accepted QA report bytes/;
+
 const digest = (bytes) => `sha256:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 
 function listFiles(directory) {
@@ -62,7 +61,8 @@ function integrityIssues(session, reportPath) {
   // Only damage qualifies. The live report must still be the exact accepted
   // bytes of the latest anchored run; a report that changed (for example an
   // unrecorded failing candidate) goes through normal QA recording instead.
-  const reportHash = digest(fs.readFileSync(reportPath)).slice(7);
+  const reportBytes = fs.readFileSync(reportPath);
+  const reportHash = digest(reportBytes).slice(7);
   if (reportHash !== String(latest.report_sha256).replace(/^sha256:/, ""))
     throw new Error(
       "QA restart requires the live report to be the latest accepted run; record or re-verify the current candidate instead"
@@ -74,9 +74,24 @@ function integrityIssues(session, reportPath) {
     requirePassing: false,
   });
   if (checked.ok) return [];
-  if (!checked.issues.some((entry) => DAMAGE.test(entry.message)))
+  let verdict = null;
+  try {
+    verdict = JSON.parse(reportBytes).verdict;
+  } catch {
+    verdict = null;
+  }
+  if (!PASSING.has(verdict))
+    throw new Error("QA restart requires the accepted latest report to be passing");
+  // The live report is byte-identical to the latest accepted passing run, so
+  // its content was validated when that run was accepted. Any issue now can
+  // only come from files around it changing (a drifted receipt also breaks the
+  // coverage rows that cite its assertions, and a started re-verification
+  // leaves its normal prior-report snapshot). Require that at least one bound
+  // retained file has actually drifted or vanished; the restart then demands a
+  // complete new run, so the remaining issues are never relied upon.
+  if (!checked.issues.some((entry) => entry.code === RETAINED_FILE_DRIFT))
     throw new Error(
-      "QA history fails validation without a drifted or missing retained file; fix the reported issue instead of restarting"
+      `QA history fails validation without a drifted or missing retained file (${checked.issues[0].path}: ${checked.issues[0].message}); fix that instead of restarting`
     );
   return checked.issues;
 }
@@ -114,7 +129,6 @@ function restartedSession(session, archive, binding) {
 
 // Caller holds the canonical Dev session lock.
 function restartQa(options) {
-  const { validateSession, writeSession } = require("./dev-session-schema");
   const { value: located } = require("./dev-session-location").loadDevSession(
     path.resolve(path.dirname(options.sessionPath), "../../.."),
     {
@@ -132,6 +146,36 @@ function restartQa(options) {
   if (typeof options.reason !== "string" || !options.reason.trim() || options.reason.length > 2000)
     throw new Error("QA restart requires a bounded non-empty reason");
 
+  // Hold the release-transaction lock so no delivery effect can begin while
+  // QA evidence is archived and reset, and refuse an in-flight effect.
+  const transactionRelative = `${directory}/ship/release-transaction.json`;
+  const transactionPath = path.join(root, transactionRelative);
+  const release = fs.existsSync(transactionPath)
+    ? acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 })
+    : () => {};
+  try {
+    if (fs.existsSync(transactionPath)) {
+      const transaction = JSON.parse(
+        readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
+      );
+      const inFlight = Object.entries(transaction.effects || {}).find(
+        ([, effect]) =>
+          effect?.status === "attempting" ||
+          (effect?.attempts || []).some((attempt) => attempt?.status === "attempting")
+      );
+      if (inFlight)
+        throw new Error(
+          `QA restart refuses while delivery effect ${inFlight[0]} is attempting; observe and reconcile it first`
+        );
+    }
+    return restartLocked({ options, root, relative, directory, sessionPath });
+  } finally {
+    release();
+  }
+}
+
+function restartLocked({ options, root, relative, directory, sessionPath }) {
+  const { validateSession, writeSession } = require("./dev-session-schema");
   const sessionBytes = readProjectInput(root, relative, MAX_BYTES).bytes;
   const session = JSON.parse(sessionBytes);
   if (session.schema_version !== 3 || validateSession(session).length)
@@ -152,6 +196,19 @@ function restartQa(options) {
     throw new Error("QA restart commit and branch must equal current HEAD");
 
   assertQaRestartArchives(session);
+  // Replaying a completed restart is idempotent: the session already records
+  // this exact restart and has not started a new QA lineage yet.
+  const lastRestart = session.routing.qa_restarts?.at(-1);
+  if (lastRestart && !session.evidence.qa) {
+    const prior = parseManifest(readProjectInput(root, lastRestart.archive.path, MAX_BYTES).bytes);
+    if (prior.commit === options.commit && prior.reason === options.reason.trim())
+      return {
+        session,
+        archive: lastRestart.archive,
+        integrity_issues: prior.integrity_issues,
+        idempotent: true,
+      };
+  }
   const qaDirectory = path.join(root, directory, "qa");
   const issues = integrityIssues(session, path.join(qaDirectory, "report.json"));
   if (issues.length === 0)

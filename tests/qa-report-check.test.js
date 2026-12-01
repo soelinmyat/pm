@@ -4140,3 +4140,60 @@ test("a restarted lineage cannot deliver before new QA and Review, and relocatio
     /archive file changed/
   );
 });
+
+test("restart-qa replays idempotently and refuses while a delivery effect is attempting", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(
+    transactionPath,
+    JSON.stringify({
+      effects: { push: { status: "attempting", attempts: [{ status: "attempting" }] } },
+    })
+  );
+  assert.throws(
+    () => restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /push is attempting/
+  );
+  fs.writeFileSync(transactionPath, JSON.stringify({ effects: {} }));
+  const first = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const replay = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(replay.idempotent, true);
+  assert.deepEqual(replay.archive, first.archive);
+});
+
+test("restart-qa refuses a validation failure with no drifted retained file", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath } = restartableSession(repo);
+  // Retained files are intact; only the anchored commit disagrees.
+  session.evidence.qa.qa_run_anchors.at(-1).commit = "b".repeat(40);
+  writeSession(sessionPath, session);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /without a drifted or missing retained file/
+  );
+});
+
+test("restart-qa accepts real-world damage: a drifted receipt beside a started re-verification snapshot", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  // The next run snapshotted the accepted report, then wrote its own receipt
+  // over this run's file (the CleanLog CLE-3591 failure).
+  fs.copyFileSync(reportPath, path.join(path.dirname(outputPath), "report-run-1.json"));
+  fs.writeFileSync(outputPath, JSON.stringify({ receipt_id: "qa-run-2-tests" }));
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "run-1 receipt overwritten",
+  });
+  assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
+  assert.equal(JSON.parse(fs.readFileSync(sessionPath, "utf8")).phase, "qa");
+});

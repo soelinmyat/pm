@@ -1880,7 +1880,12 @@ function validateRetainedEvidence(report, evidenceRoot, issues) {
         );
         break;
       }
-      add(issues, `${row.at}.path`, `could not read retained evidence: ${error.message}`);
+      add(
+        issues,
+        `${row.at}.path`,
+        `could not read retained evidence: ${error.message}`,
+        RETAINED_FILE_DRIFT
+      );
       continue;
     }
     if (bytes === null) continue;
@@ -1894,9 +1899,9 @@ function validateRetainedEvidence(report, evidenceRoot, issues) {
       break;
     }
     if (binding.bytes !== bytes.length)
-      add(issues, `${row.at}.bytes`, "does not match retained file bytes");
+      add(issues, `${row.at}.bytes`, "does not match retained file bytes", RETAINED_FILE_DRIFT);
     if (binding.sha256 !== digest(bytes))
-      add(issues, `${row.at}.sha256`, "does not match retained file bytes");
+      add(issues, `${row.at}.sha256`, "does not match retained file bytes", RETAINED_FILE_DRIFT);
     if (row.kind === "screenshot") {
       if (screenshotDecodedBudgetExceeded) continue;
       try {
@@ -2277,9 +2282,9 @@ function localId(value) {
   return typeof value === "string" && /^[a-z0-9][a-z0-9._:-]{0,127}$/.test(value);
 }
 
-function add(issues, at, message) {
+function add(issues, at, message, code) {
   if (issues.length < MAX_QA_VALIDATION_ISSUES) {
-    issues.push(issue(at, message));
+    issues.push(issue(at, message, code));
     return;
   }
   if (issues[MAX_QA_VALIDATION_ISSUES - 1]?.message !== QA_VALIDATION_ISSUE_LIMIT_MESSAGE) {
@@ -2288,7 +2293,7 @@ function add(issues, at, message) {
 }
 
 function addIssues(issues, additions) {
-  for (const addition of additions) add(issues, addition.path, addition.message);
+  for (const addition of additions) add(issues, addition.path, addition.message, addition.code);
 }
 
 function diagnosticsCapped(issues) {
@@ -2304,11 +2309,16 @@ function boundedEntries(value, maxItems) {
   return boundedArray(value, maxItems).entries();
 }
 
-function issue(pathValue, message) {
-  return { path: pathValue, message };
+function issue(pathValue, message, code) {
+  return code ? { path: pathValue, message, code } : { path: pathValue, message };
 }
 
+// Stable code for a file an accepted run bound that has drifted or vanished.
+// dev-session restart-qa keys its eligibility on this code, not on wording.
+const RETAINED_FILE_DRIFT = "retained-file-drift";
+
 module.exports = {
+  RETAINED_FILE_DRIFT,
   CATEGORIES,
   CATEGORY_WEIGHTS,
   MAX_QA_REPORT_BYTES,
