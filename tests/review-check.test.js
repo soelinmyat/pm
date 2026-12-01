@@ -5502,7 +5502,8 @@ function adjudicationFixture(t) {
       reportPath: options.stage === "draft" ? `${dir}/draft-report.json` : `${dir}/report.json`,
       reportStage: options.stage,
       adjudicationPath: options.adjudicate === false ? undefined : adjudicationPath,
-      writeReport: true,
+      humanReportPath: options.html ? `${dir}/report.html` : undefined,
+      writeReport: options.write !== false,
       verifyBrowser: false,
     });
   const within = {
@@ -5513,7 +5514,7 @@ function adjudicationFixture(t) {
     remedy: "Rerun the reopen after the previous release drains.",
     rationale: "Criterion 2 already requires accounts paused during the drain to be reopened.",
   };
-  return { round, finding, within, writeAdjudication, check };
+  return { round, finding, within, writeAdjudication, check, dir };
 }
 
 test("a decision-required finding cannot finalize without independent adjudication", (t) => {
@@ -5614,4 +5615,85 @@ test("an adjudicated round lets the next round continue without a person", (t) =
     devSessionPath: path.join(round.root, ".pm/dev-sessions/example/session.json"),
   });
   assert.equal(nextTarget.recovery, undefined);
+});
+
+test("adjudication never weakens a behavioral signal to mechanical", (t) => {
+  const fixture = adjudicationFixture(t);
+  setFindingForLens(fixture.round, "edge", {
+    ...fixture.finding,
+    category: "edge",
+    fix_kind: "behavioral",
+    decision_required: false,
+  });
+  fixture.writeAdjudication([{ ...fixture.within, fix_kind: "mechanical" }]);
+  const result = fixture.check();
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  const merged = result.report.findings.find((item) => item.id === fixture.finding.id);
+  assert.equal(merged.fix_kind, "behavioral");
+});
+
+test("an in-scope adjudicated finding keeps blocking at medium severity", (t) => {
+  const fixture = adjudicationFixture(t);
+  const file = fixture.round.resultPaths.find((relative) =>
+    JSON.parse(fs.readFileSync(path.join(fixture.round.root, relative), "utf8")).lenses.includes(
+      "bug"
+    )
+  );
+  const result = JSON.parse(fs.readFileSync(path.join(fixture.round.root, file), "utf8"));
+  result.findings[0].severity = "medium";
+  write(fixture.round.root, file, result);
+  fixture.writeAdjudication([fixture.within]);
+  const checked = fixture.check();
+  assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  assert.equal(checked.report.outcome, "failed");
+  assert.ok(checked.report.blockers.includes(fixture.finding.id));
+});
+
+test("every adjudicated product question reaches the next action", (t) => {
+  const fixture = adjudicationFixture(t);
+  const second = {
+    ...validFinding("edge"),
+    rule: "release-sequencing",
+    fix_kind: "decision",
+    decision_required: true,
+    line_start: 1,
+    line_end: 1,
+  };
+  second.id = findingId(second);
+  setFindingForLens(fixture.round, "edge", second);
+  fixture.writeAdjudication([
+    {
+      finding_id: fixture.finding.id,
+      verdict: "decision-required",
+      question: "Drop the table now or next release?",
+      rationale: "No criterion decides it.",
+    },
+    {
+      finding_id: second.id,
+      verdict: "decision-required",
+      question: "Keep the legacy plan tab?",
+      rationale: "No criterion decides it.",
+    },
+  ]);
+  const result = fixture.check();
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.match(result.report.next_action, /these 2 questions/);
+  assert.match(result.report.next_action, /Drop the table now/);
+  assert.match(result.report.next_action, /Keep the legacy plan tab/);
+});
+
+test("a rendered report that binds an adjudication passes the HTML evidence check", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.writeAdjudication([fixture.within]);
+  const written = fixture.check({ html: true });
+  assert.equal(written.ok, true, JSON.stringify(written.issues));
+  renderReviewReport({
+    root: fixture.round.root,
+    reportPath: `${fixture.dir}/report.json`,
+    outputPath: `${fixture.dir}/report.html`,
+  });
+  const html = fs.readFileSync(path.join(fixture.round.root, `${fixture.dir}/report.html`), "utf8");
+  assert.match(html, /within approved scope/);
+  const checked = fixture.check({ html: true, write: false });
+  assert.equal(checked.ok, true, JSON.stringify(checked.issues));
 });

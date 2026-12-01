@@ -1739,12 +1739,15 @@ function validateDecisions(value, file, target, targetFile, findingIds, issues) 
 }
 
 function adjudicatedQuestion(findings) {
-  const pending = findings.find(
-    (finding) => finding.decision_required && finding.adjudication?.verdict === "decision-required"
-  );
-  return pending
-    ? `Ask the product owner: ${pending.adjudication.question} Record the answer with dev-session advance-decision, then start a fresh full Review.`
-    : null;
+  const questions = findings
+    .filter(
+      (finding) =>
+        finding.decision_required && finding.adjudication?.verdict === "decision-required"
+    )
+    .map((finding) => `(${finding.id}) ${finding.adjudication.question}`);
+  if (!questions.length) return null;
+  const lead = questions.length === 1 ? "this question" : `these ${questions.length} questions`;
+  return `Ask the product owner ${lead}: ${questions.join(" ")} Record the answers with dev-session advance-decision, then start a fresh full Review.`;
 }
 
 function acceptanceBound(target) {
@@ -1919,11 +1922,15 @@ function buildCanonicalReport(
   humanReportPath,
   conservativeEvidence = null
 ) {
+  // A finding an adjudicator moved off the decision path keeps blocking at any
+  // severity: it was a blocker as a decision, and the next complete round must
+  // show it fixed. Adjudication can reroute a blocker, never retire one.
   const blockers = merged.findings.filter(
     (finding) =>
       finding.owner === "review" &&
       finding.disposition === "open" &&
-      ["critical", "high"].includes(finding.severity)
+      (["critical", "high"].includes(finding.severity) ||
+        finding.adjudication?.verdict === "within-approved-scope")
   );
   const deferredBlockers = merged.findings.filter(
     (finding) =>
@@ -2097,7 +2104,12 @@ function validateHumanReport(root, human, report, reportFile, options, issues) {
       metadata.source?.sha256 !== `sha256:${reportFile.sha256}`)
   )
     add(issues, "report.human_report", "metadata must bind the exact Review report JSON");
-  const expectedEvidence = [report.target, ...(report.results || []), report.decisions]
+  const expectedEvidence = [
+    report.target,
+    ...(report.results || []),
+    report.decisions,
+    report.adjudication,
+  ]
     .filter(Boolean)
     .map((item) => ({ path: item.path, sha256: `sha256:${item.sha256}` }));
   if (metadata && JSON.stringify(metadata.evidence) !== JSON.stringify(expectedEvidence))

@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { isUiImpactPath } = require("./ui-impact");
+const { parseVersion, compare: compareVersions } = require("./semver-range");
 
 const LENSES = Object.freeze([
   "bug",
@@ -304,7 +305,13 @@ function applyAdjudication(merged, verdicts) {
     if (verdict.verdict === "within-approved-scope") {
       finding.decision_required = false;
       finding.disputed = false;
-      finding.fix_kind = verdict.fix_kind;
+      // An adjudicator may classify a former decision as mechanical only when
+      // no reviewer signal already called it behavioral; it never weakens one.
+      finding.fix_kind =
+        verdict.fix_kind === "mechanical" &&
+        !finding.signals.some((signal) => signal.fix_kind === "behavioral")
+          ? "mechanical"
+          : "behavioral";
       finding.agreed_fix = verdict.remedy;
       finding.adjudication = {
         verdict: verdict.verdict,
@@ -324,16 +331,9 @@ function applyAdjudication(merged, verdicts) {
 }
 
 function usesConservativeMerge(version) {
-  const parse = (value) =>
-    typeof value === "string" && /^\d+\.\d+\.\d+$/.test(value)
-      ? value.split(".").map(Number)
-      : null;
-  const candidate = parse(version),
-    floor = parse(CONSERVATIVE_MERGE_VERSION);
-  if (!candidate) return false;
-  for (let index = 0; index < 3; index += 1)
-    if (candidate[index] !== floor[index]) return candidate[index] > floor[index];
-  return true;
+  const candidate = parseVersion(version);
+  if (!candidate || candidate.prerelease.length > 0) return false;
+  return compareVersions(candidate, parseVersion(CONSERVATIVE_MERGE_VERSION)) >= 0;
 }
 
 function predecessorRequiresDecision(report) {
