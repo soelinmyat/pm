@@ -5731,3 +5731,25 @@ test("adjudication cannot cite a blank approved criterion", (t) => {
   assert.equal(result.ok, false);
   assert.match(JSON.stringify(result.issues), /non-blank/);
 });
+
+test("a decision-required finding without an acceptance contract still yields one concrete question", (t) => {
+  const fixture = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+  });
+  const finding = { ...validFinding("bug"), fix_kind: "decision", decision_required: true };
+  setFindingForLens(fixture, "bug", finding);
+  const result = checkReview({
+    root: fixture.root,
+    targetPath: fixture.targetPath,
+    resultPaths: fixture.resultPaths,
+    reportPath: fixture.roundReportPath,
+    writeReport: true,
+    verifyBrowser: false,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.equal(result.report.outcome, "blocked");
+  assert.match(result.report.next_action, /Ask the product owner this question/);
+  assert.ok(result.report.next_action.includes(finding.issue));
+});

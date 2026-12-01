@@ -1739,12 +1739,19 @@ function validateDecisions(value, file, target, targetFile, findingIds, issues) 
 }
 
 function adjudicatedQuestion(findings) {
+  // An adjudicated finding carries its checked question. Without an acceptance
+  // contract there is no adjudicator, so name the choice from the finding itself.
   const questions = findings
     .filter(
       (finding) =>
-        finding.decision_required && finding.adjudication?.verdict === "decision-required"
+        finding.decision_required &&
+        (!finding.adjudication || finding.adjudication.verdict === "decision-required")
     )
-    .map((finding) => `(${finding.id}) ${finding.adjudication.question}`);
+    .map((finding) =>
+      finding.adjudication
+        ? `(${finding.id}) ${finding.adjudication.question}`
+        : `(${finding.id}) Which behavior should ship for: ${finding.issue} (impact: ${finding.impact})?`
+    );
   if (!questions.length) return null;
   const lead = questions.length === 1 ? "this question" : `these ${questions.length} questions`;
   return `Ask the product owner ${lead}: ${questions.join(" ")} Record the answers with dev-session advance-decision, then start a fresh full Review.`;

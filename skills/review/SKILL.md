@@ -75,7 +75,7 @@ Resolve session paths with `deriveSessionSlug` from `scripts/lib/session-slug.js
 
 - Product or architecture decision: "Review found a decision outside source-quality authority: {issue}. Return to {pm:groom|pm:rfc} or decide explicitly before continuing."
 - A finding flagged as needing a product decision: first run the independent adjudicator against the approved acceptance criteria. Only if it rules `decision-required`, ask: "Review needs one product decision: {adjudicator question}". Disagreement about remedy wording, fix kind or severity is not an escalation; fix at the strictest reading and continue.
-- Three rounds without convergence: preserve the failed report, diagnose the observed cause, change the authorized scoped approach, and continue the same lineage with fresh checks. A counter alone cannot require human reapproval. Disputed remedies, product/commercial decisions, material security/privacy/operational risk, unavailable dependencies, and evidence resource limits retain their actual blockers.
+- Three rounds without convergence: preserve the failed report, diagnose the observed cause, change the authorized scoped approach, and continue the same lineage with fresh checks. A counter alone cannot require human reapproval. Product/commercial decisions the adjudicator could not settle, material security/privacy/operational risk, unavailable dependencies, and evidence resource limits retain their actual blockers; a remedy-wording dispute never does on conservative-merge targets.
 - Missing safe reviewer runtime: "The configured profile cannot provide structured read-only review safely. Switch/fix the profile or run the planned lenses inline-sequentially."
 
 ## Common rationalizations
