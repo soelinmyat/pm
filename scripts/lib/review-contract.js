@@ -217,12 +217,13 @@ function mergeSignals(signals, decisions, options = {}) {
   for (const [id, rows] of [...byId].sort(([left], [right]) => left.localeCompare(right))) {
     rows.sort((left, right) => String(left.reviewer_id).localeCompare(String(right.reviewer_id)));
     const decision = decisionByFinding.get(id) || null;
-    // Conservative merge takes canonical detail from the strictest signal so the
-    // fix, issue and verify text match the merged severity and fix kind.
+    // Conservative merge takes canonical remedy text from the signal with the
+    // strongest fix kind, so the fix and verify text match the merged fix kind;
+    // severity is the highest signal's independently, and every signal stays visible.
     const lead = [...rows].sort((left, right) =>
       conservative
-        ? severityRank(right.severity) - severityRank(left.severity) ||
-          FIX_KIND_STRENGTH.indexOf(right.fix_kind) - FIX_KIND_STRENGTH.indexOf(left.fix_kind) ||
+        ? FIX_KIND_STRENGTH.indexOf(right.fix_kind) - FIX_KIND_STRENGTH.indexOf(left.fix_kind) ||
+          severityRank(right.severity) - severityRank(left.severity) ||
           right.confidence - left.confidence ||
           String(left.reviewer_id).localeCompare(String(right.reviewer_id))
         : right.confidence - left.confidence ||

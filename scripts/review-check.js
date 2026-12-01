@@ -1760,11 +1760,13 @@ function adjudicatedQuestion(findings) {
 }
 
 // Bind the adjudicator's actual dispatch: the exact prompt it received and the
-// raw output it returned. Both are local evidence (like reviewer results), but
-// the prompt must carry every approved criterion and adjudicated finding, and
-// the recorded verdicts must be exactly the ones the adjudicator returned, so
-// an orchestrator cannot substitute its own ruling without leaving that trace.
-function validateAdjudicatorDispatch(root, reviewRoot, value, target, issues) {
+// raw output it returned. Trust model: like reviewer results, these are local
+// evidence, not identity attestations. Their safety comes from what an
+// adjudication can do (reroute a decision to a blocker that must still be fixed
+// and re-reviewed, never retire one) and from the audit trail: the prompt must
+// carry every approved criterion and the full body of every adjudicated finding,
+// and the recorded verdicts must be exactly the ones the adjudicator returned.
+function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues) {
   const adjudicator = object(value?.adjudicator) ? value.adjudicator : {};
   const roundRoot = reviewRoot ? `${reviewRoot}/round-${target.review_round}` : null;
   const files = {};
@@ -1775,22 +1777,35 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, issues) {
     if (!object(bound) || !projectPath(bound.path)) continue;
     const expected = roundRoot ? `${roundRoot}/adjudication/${name}.txt` : null;
     if (expected && bound.path !== expected) add(issues, `${label}.path`, `must equal ${expected}`);
-    const file = readBoundFile(root, bound.path, `${label}.path`, issues, MAX_JSON_BYTES);
-    if (file && file.sha256 !== bound.sha256)
-      add(issues, `${label}.sha256`, "does not match file bytes");
-    files[name] = file;
+    const file = validateExactBinding(root, bound, label, issues);
+    if (file && file.bytes.length > MAX_JSON_BYTES)
+      add(issues, label, `exceeds ${MAX_JSON_BYTES} bytes`);
+    else files[name] = file;
   }
   if (files.prompt) {
     const prompt = files.prompt.bytes.toString("utf8");
-    const missing = [
+    const adjudicated = new Set(
+      (Array.isArray(value.verdicts) ? value.verdicts : []).map((item) => item?.finding_id)
+    );
+    const needles = [
       ...(Array.isArray(value.acceptance_criteria) ? value.acceptance_criteria : []),
-      ...(Array.isArray(value.verdicts) ? value.verdicts : []).map((item) => item?.finding_id),
-    ].filter((needle) => typeof needle !== "string" || !prompt.includes(needle));
-    if (missing.length)
+      ...merged.findings
+        .filter((finding) => adjudicated.has(finding.id))
+        .flatMap((finding) => [
+          finding.id,
+          finding.issue,
+          finding.impact,
+          ...finding.signals.map((signal) => signal.fix),
+        ]),
+    ];
+    if (
+      adjudicated.size === 0 ||
+      needles.some((needle) => typeof needle !== "string" || !prompt.includes(needle))
+    )
       add(
         issues,
         "adjudication.adjudicator.prompt",
-        "must contain every approved criterion and adjudicated finding ID verbatim"
+        "must contain every approved criterion and each adjudicated finding's ID, issue, impact and every reviewer remedy verbatim"
       );
   }
   if (files.output) {
@@ -1885,7 +1900,7 @@ function validateAdjudication(
         "must be independent of this round's planned reviewers"
       );
   }
-  validateAdjudicatorDispatch(root, reviewRoot, value, target, issues);
+  validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues);
   const criteria = value.acceptance_criteria;
   const criteriaDigest = Array.isArray(criteria)
     ? canonicalAcceptanceDigest(
@@ -1942,7 +1957,7 @@ function validateAdjudication(
       add(issues, `${at}.verdict`, "is invalid");
       valid = false;
     }
-    if (!text(verdict.rationale) || verdict.rationale.length > 2_000) {
+    if (!text(verdict.rationale) || verdict.rationale.length > MAX_FINDING_PROSE_CHARS) {
       add(issues, `${at}.rationale`, "is required");
       valid = false;
     }
@@ -1972,7 +1987,7 @@ function validateAdjudication(
         add(issues, `${at}.fix_kind`, "must be mechanical or behavioral");
         valid = false;
       }
-      if (!text(verdict.remedy) || verdict.remedy.length > 2_000) {
+      if (!text(verdict.remedy) || verdict.remedy.length > MAX_FINDING_PROSE_CHARS) {
         add(issues, `${at}.remedy`, "is required");
         valid = false;
       }
@@ -1989,6 +2004,26 @@ function validateAdjudication(
   for (const id of decisionIds)
     if (!seen.has(id))
       add(issues, "adjudication.verdicts", `must cover decision-required finding ${id}`);
+  // Adjudication prose renders beside the findings, so it shares their round budget.
+  const findingChars = merged.findings
+    .flatMap((finding) => finding.signals)
+    .reduce((sum, signal) => sum + findingRenderChars(signal), 0);
+  const adjudicationChars = value.verdicts
+    .filter(object)
+    .reduce(
+      (sum, verdict) =>
+        sum +
+        [verdict.remedy, verdict.rationale, verdict.question]
+          .filter((item) => typeof item === "string")
+          .reduce((total, item) => total + item.length, 0),
+      0
+    );
+  if (findingChars + adjudicationChars > MAX_FINDING_RENDER_CHARS_PER_ROUND)
+    add(
+      issues,
+      "adjudication.verdicts",
+      `findings and adjudication text together must not exceed ${MAX_FINDING_RENDER_CHARS_PER_ROUND} rendered characters`
+    );
   return issues.some((issue) => issue.path.startsWith("adjudication")) ? [] : accepted;
 }
 
@@ -2056,7 +2091,12 @@ function buildCanonicalReport(
           ? "Diagnose the retained failure, change the authorized scoped approach, and create the next review round with fresh checks."
           : "Fix Review-owned blockers and create the next review round."
         : recoveryRequiresDecision(target.recovery)
-          ? "Resolve the genuine dependency, product/commercial decision or material scope/risk change before continuing."
+          ? [
+              "Resolve the genuine dependency, product/commercial decision or material scope/risk change before continuing.",
+              conservativeMergeTarget(target) ? adjudicatedQuestion(merged.findings) : null,
+            ]
+              .filter(Boolean)
+              .join(" ")
           : capReached && blockers.length > 0
             ? "Review reached its three-round cap. Preserve this report and ask the user for direction."
             : (conservativeMergeTarget(target) && adjudicatedQuestion(merged.findings)) ||

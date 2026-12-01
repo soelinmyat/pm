@@ -157,6 +157,6 @@ When uncertain, choose `decision-required`. A wrong `within-approved-scope` ship
 }
 ```
 
-Save the exact prompt you sent as `round-{N}/adjudication/prompt.txt` (it must contain every criterion and every adjudicated finding ID verbatim) and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
+Save the exact prompt you sent as `round-{N}/adjudication/prompt.txt` (it must contain every criterion and, for each adjudicated finding, its ID, issue, impact and every reviewer remedy verbatim) and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
 
 **Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.

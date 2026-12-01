@@ -5489,9 +5489,13 @@ function adjudicationFixture(t, criteria = ADJUDICATION_CRITERIA) {
     fs.writeFileSync(
       path.join(fixture.root, promptPath),
       dispatch.prompt ??
-        `Adjudicate against:\n${criteria.join("\n")}\nFindings: ${verdicts
-          .map((item) => item.finding_id)
-          .join(", ")}\n`
+        `Adjudicate against:\n${criteria.join("\n")}\nFindings:\n${resultPaths
+          .flatMap(
+            (relative) =>
+              JSON.parse(fs.readFileSync(path.join(fixture.root, relative), "utf8")).findings
+          )
+          .map((item) => `${item.id}\n${item.issue}\n${item.impact}\n${item.fix}`)
+          .join("\n")}\n`
     );
     fs.writeFileSync(
       path.join(fixture.root, outputPath),
@@ -5845,4 +5849,23 @@ test("a generated fallback question stays one bounded question", (t) => {
   assert.equal(result.ok, true, JSON.stringify(result.issues));
   const question = result.report.next_action.split(": ").slice(1).join(": ");
   assert.equal((question.match(/\?/g) || []).length, 1);
+});
+
+test("adjudication prompt must carry each finding body and shares the round text budget", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.writeAdjudication(
+    [fixture.within],
+    {},
+    {
+      prompt: `${ADJUDICATION_CRITERIA.join("\n")}\n${fixture.finding.id}\n`,
+    }
+  );
+  const bodiless = fixture.check();
+  assert.equal(bodiless.ok, false);
+  assert.match(JSON.stringify(bodiless.issues), /issue, impact and every reviewer remedy/);
+  fixture.writeAdjudication([
+    { ...fixture.within, rationale: "r".repeat(2_000), remedy: "m".repeat(2_000) },
+  ]);
+  const ok = fixture.check();
+  assert.equal(ok.ok, true, JSON.stringify(ok.issues));
 });
