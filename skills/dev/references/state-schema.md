@@ -17,6 +17,7 @@ dev-session route --session <path> --facts <json-path> [--json]
 dev-session record --session <path> --result <path>
 dev-session rebind-rfc --session <path> --rfc-sidecar <json-path> --expected-sidecar-sha256 <sha256:hex> --reason <text>
 dev-session require-qa --session <path> --expected-session-sha256 <sha256:hex> --commit <HEAD> --reason <text>
+dev-session restart-qa --session <path> --commit <HEAD> --reason <text>
 dev-session recertify --session <path> --phases <csv> --commit <sha> --evidence <json-path>
 dev-session anchor-qa-history --session <path> --commit <sha> --evidence <json-path>
 dev-session record-qa-nonpassing --session <path> --status <failed|blocked> --commit <sha> --evidence <json-path>

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { writeJsonAtomic } = require("./lib/atomic-file");
+const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
 const { loadDevSession } = require("./lib/dev-session-location");
 const { createReleaseTransaction, transactionIssues } = require("./lib/release-transaction-schema");
 
@@ -49,94 +50,100 @@ function prepareRelease(input, options = {}) {
     input.transaction || `.pm/dev-sessions/${session.slug}/ship/release-transaction.json`,
     "transaction"
   );
-  if (fs.existsSync(transactionPath)) {
-    const existing = readJson(transactionPath, "release transaction");
-    const issues = transactionIssues(existing);
-    if (issues.length > 0)
-      throw new Error(`invalid existing release transaction: ${issues.join("; ")}`);
-    if (existing.run_id !== session.run_id) throw new Error("existing transaction run_id mismatch");
-    const head = git(root, ["rev-parse", "HEAD"]);
-    const version = readJson(path.join(root, "plugin.config.json"), "plugin config").version;
-    if (existing.release.prepared_commit !== head || existing.release.next_version !== version) {
-      throw new Error("existing prepared release does not match current HEAD and version");
-    }
-    removeIntent(transactionPath);
-    return {
-      status: "already-prepared",
-      transaction_path: relative(root, transactionPath),
-      transaction: existing,
-    };
-  }
-
-  const intentPath = intentFile(transactionPath);
-  let intent = fs.existsSync(intentPath) ? readJson(intentPath, "prepare intent") : null;
-  const configPath = path.join(root, "plugin.config.json");
-  const config = readJson(configPath, "plugin config");
-  const headBefore = git(root, ["rev-parse", "HEAD"]);
-  if (intent) {
-    validateIntent(intent, session, branch);
-    if (config.version === intent.next_version && isClean(root)) {
-      const transaction = finalizeTransaction(root, session, intent, transactionPath);
+  // Hold the canonical release lock from the existence decision through the
+  // release commit and transaction publication, so a QA restart, initializer
+  // or second prepare cannot interleave with any part of it.
+  return withReleaseTransactionLock(transactionPath, () => {
+    if (fs.existsSync(transactionPath)) {
+      const existing = readJson(transactionPath, "release transaction");
+      const issues = transactionIssues(existing);
+      if (issues.length > 0)
+        throw new Error(`invalid existing release transaction: ${issues.join("; ")}`);
+      if (existing.run_id !== session.run_id)
+        throw new Error("existing transaction run_id mismatch");
+      const head = git(root, ["rev-parse", "HEAD"]);
+      const version = readJson(path.join(root, "plugin.config.json"), "plugin config").version;
+      if (existing.release.prepared_commit !== head || existing.release.next_version !== version) {
+        throw new Error("existing prepared release does not match current HEAD and version");
+      }
       removeIntent(transactionPath);
       return {
-        status: "reconciled",
+        status: "already-prepared",
         transaction_path: relative(root, transactionPath),
-        transaction,
+        transaction: existing,
       };
     }
-    if (
-      headBefore !== intent.base_commit ||
-      config.version !== intent.current_version ||
-      !isClean(root)
-    ) {
-      throw new Error("incomplete prepare-release cannot be reconciled safely");
-    }
-  } else {
-    if (!isClean(root)) throw new Error("prepare-release requires a clean tracked worktree");
-    const nextVersion = nextVersionFor(config.version, input.bump);
-    const tag = `v${nextVersion}`;
-    if (git(root, ["tag", "-l", tag])) throw new Error(`release tag already exists: ${tag}`);
-    intent = {
-      schema_version: 1,
-      run_id: session.run_id,
-      branch,
-      base_commit: headBefore,
-      current_version: config.version,
-      next_version: nextVersion,
-      tag,
-      created_at: (options.now || (() => new Date().toISOString()))(),
-    };
-    writeJsonAtomic(intentPath, intent, { directoryMode: 0o700, fileMode: 0o600 });
-  }
 
-  const snapshots = new Map(
-    VERSION_FILES.map((file) => [file, fs.readFileSync(path.join(root, file))])
-  );
-  let committed = false;
-  try {
-    writeJsonAtomic(configPath, { ...config, version: intent.next_version });
-    run(root, process.execPath, [
-      path.join(__dirname, "generate-platform-files.js"),
-      "--root",
-      root,
-    ]);
-    verifyVersions(root, intent.next_version);
-    run(root, "git", ["add", "--", ...VERSION_FILES]);
-    run(root, "git", ["commit", "-m", `Prepare release v${intent.next_version}`]);
-    committed = true;
-    if (git(root, ["tag", "--points-at", "HEAD"]).split(/\r?\n/).includes(intent.tag)) {
-      throw new Error("prepare-release must not create a feature-commit tag");
+    const intentPath = intentFile(transactionPath);
+    let intent = fs.existsSync(intentPath) ? readJson(intentPath, "prepare intent") : null;
+    const configPath = path.join(root, "plugin.config.json");
+    const config = readJson(configPath, "plugin config");
+    const headBefore = git(root, ["rev-parse", "HEAD"]);
+    if (intent) {
+      validateIntent(intent, session, branch);
+      if (config.version === intent.next_version && isClean(root)) {
+        const transaction = finalizeTransaction(root, session, intent, transactionPath);
+        removeIntent(transactionPath);
+        return {
+          status: "reconciled",
+          transaction_path: relative(root, transactionPath),
+          transaction,
+        };
+      }
+      if (
+        headBefore !== intent.base_commit ||
+        config.version !== intent.current_version ||
+        !isClean(root)
+      ) {
+        throw new Error("incomplete prepare-release cannot be reconciled safely");
+      }
+    } else {
+      if (!isClean(root)) throw new Error("prepare-release requires a clean tracked worktree");
+      const nextVersion = nextVersionFor(config.version, input.bump);
+      const tag = `v${nextVersion}`;
+      if (git(root, ["tag", "-l", tag])) throw new Error(`release tag already exists: ${tag}`);
+      intent = {
+        schema_version: 1,
+        run_id: session.run_id,
+        branch,
+        base_commit: headBefore,
+        current_version: config.version,
+        next_version: nextVersion,
+        tag,
+        created_at: (options.now || (() => new Date().toISOString()))(),
+      };
+      writeJsonAtomic(intentPath, intent, { directoryMode: 0o700, fileMode: 0o600 });
     }
-    const transaction = finalizeTransaction(root, session, intent, transactionPath);
-    removeIntent(transactionPath);
-    return { status: "prepared", transaction_path: relative(root, transactionPath), transaction };
-  } catch (error) {
-    if (!committed) {
-      for (const [file, bytes] of snapshots) fs.writeFileSync(path.join(root, file), bytes);
-      run(root, "git", ["reset", "--quiet"]);
+
+    const snapshots = new Map(
+      VERSION_FILES.map((file) => [file, fs.readFileSync(path.join(root, file))])
+    );
+    let committed = false;
+    try {
+      writeJsonAtomic(configPath, { ...config, version: intent.next_version });
+      run(root, process.execPath, [
+        path.join(__dirname, "generate-platform-files.js"),
+        "--root",
+        root,
+      ]);
+      verifyVersions(root, intent.next_version);
+      run(root, "git", ["add", "--", ...VERSION_FILES]);
+      run(root, "git", ["commit", "-m", `Prepare release v${intent.next_version}`]);
+      committed = true;
+      if (git(root, ["tag", "--points-at", "HEAD"]).split(/\r?\n/).includes(intent.tag)) {
+        throw new Error("prepare-release must not create a feature-commit tag");
+      }
+      const transaction = finalizeTransaction(root, session, intent, transactionPath);
+      removeIntent(transactionPath);
+      return { status: "prepared", transaction_path: relative(root, transactionPath), transaction };
+    } catch (error) {
+      if (!committed) {
+        for (const [file, bytes] of snapshots) fs.writeFileSync(path.join(root, file), bytes);
+        run(root, "git", ["reset", "--quiet"]);
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 }
 
 function finalizeTransaction(root, session, intent, transactionPath) {
@@ -175,6 +182,9 @@ function finalizeTransaction(root, session, intent, transactionPath) {
     manifestHashes: manifests,
     timestamp: new Date().toISOString(),
   });
+  // Caller holds the canonical release lock for the whole preparation.
+  if (fs.existsSync(transactionPath))
+    throw new Error("a release transaction appeared concurrently; re-run prepare-release");
   writeJsonAtomic(transactionPath, transaction, { directoryMode: 0o700, fileMode: 0o600 });
   return transaction;
 }

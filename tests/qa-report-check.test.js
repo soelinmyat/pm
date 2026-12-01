@@ -3915,3 +3915,652 @@ function checkFirstQaRecovery(t, published) {
 for (const published of [false, true])
   test(`first-QA recovery ${published ? "with historical publication " : ""}records real checked report history and continues Review attempts`, (t) =>
     checkFirstQaRecovery(t, published));
+
+function restartableSession(repo) {
+  let session = createSession({ slug: "qa-restart", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const { reportPath, outputPath } = writePassingReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+  const sessionPath = path.join(path.dirname(path.dirname(reportPath)), "session.json");
+  writeSession(sessionPath, session);
+  return { session, sessionPath, reportPath, outputPath };
+}
+
+test("restart-qa refuses intact QA history", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath } = restartableSession(repo);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "testing an intact history" }),
+    /QA history is intact/
+  );
+});
+
+test("restart-qa archives damaged history and requires a complete new QA run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath, outputPath } = restartableSession(repo);
+  assert.equal(session.evidence.qa.qa_run_anchors.length, 1);
+  // A later run overwrote this run's retained receipt.
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: "f".repeat(40), reason: "damaged" }),
+    /must equal current HEAD/
+  );
+  const result = restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "run-1 receipt was overwritten by a later run",
+  });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.equal(restarted.phase, "qa");
+  assert.equal(restarted.status, "active");
+  assert.equal(restarted.evidence.qa, undefined);
+  assert.equal(
+    restarted.attempts.some((attempt) => attempt.phase === "qa"),
+    false
+  );
+  assert.equal(restarted.routing.qa_restarts.length, 1);
+  assert.deepEqual(restarted.routing.qa_restarts[0].archive, result.archive);
+  const Ajv = require("ajv/dist/2020");
+  const ajv = new Ajv({ strict: false });
+  require("ajv-formats")(ajv);
+  const validatePublished = ajv.compile(
+    require("../skills/dev/references/dev-session.schema.json")
+  );
+  assert.equal(validatePublished(restarted), true, JSON.stringify(validatePublished.errors));
+  assert.ok(result.integrity_issues.length > 0);
+  // The damaged history is archived immutably with the original session.
+  const root = repo.root;
+  const manifestBytes = fs.readFileSync(path.join(root, result.archive.path));
+  assert.equal(digest(manifestBytes), result.archive.sha256.slice(7));
+  const manifest = JSON.parse(manifestBytes);
+  assert.equal(JSON.parse(manifest.session).evidence.qa.qa_run_count, 1);
+  assert.ok(manifest.files.some((file) => file.path === "qa/report.json"));
+  assert.ok(
+    fs.existsSync(
+      path.join(path.dirname(path.join(root, result.archive.path)), "qa", "report.json")
+    )
+  );
+  assert.equal(fs.existsSync(reportPath), false);
+  // Nothing is granted: a fresh, complete passing run is required and records as run 1.
+  const fresh = writePassingReport(restarted, repo.head());
+  // A report that does not name this restart (e.g. copied back from before it) is refused.
+  assert.throws(
+    () => recordResult(restarted, phaseResult(restarted, repo.head(), fresh.reportPath)),
+    /restart_archive_sha256/
+  );
+  const freshReport = JSON.parse(fs.readFileSync(fresh.reportPath, "utf8"));
+  freshReport.restart_archive_sha256 = result.archive.sha256;
+  fs.writeFileSync(fresh.reportPath, `${JSON.stringify(freshReport, null, 2)}\n`);
+  const recorded = recordResult(restarted, phaseResult(restarted, repo.head(), fresh.reportPath));
+  assert.equal(recorded.evidence.qa.qa_run_count, 1);
+  assert.equal(recorded.routing.qa_restarts.length, 1);
+});
+
+test("restart-qa cannot discard an unresolved failing run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  session.evidence.qa.qa_run_anchors.at(-1).verdict = "fail";
+  writeSession(sessionPath, session);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /unresolved failing run/
+  );
+});
+
+test("a receipt cannot be written under another run's evidence filename", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const session = createSession({ slug: "qa-run-names", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const reportPath = expectedQaReportPath(session);
+  const outputPath = path.join(path.dirname(reportPath), "evidence", "run-2-tests.json");
+  const output = qaOutput(repo.head(), "qa-run-1-tests", 12, 0);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, output);
+  const report = passingReport(repo.head(), outputPath);
+  report.coverage = coverageForSession(session);
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const checked = checkQaReport({ session, reportPath, expectedCommit: repo.head() });
+  assert.equal(checked.ok, false);
+  assert.ok(
+    checked.issues.some((entry) => /must belong to run 1/.test(entry.message)),
+    JSON.stringify(checked.issues)
+  );
+});
+
+test("the restart-qa CLI refuses intact history without changing the session", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath } = restartableSession(repo);
+  const before = fs.readFileSync(sessionPath);
+  const result = spawnSync(
+    process.execPath,
+    [
+      path.join(__dirname, "..", "scripts", "dev-session.js"),
+      "restart-qa",
+      "--session",
+      sessionPath,
+      "--commit",
+      repo.head(),
+      "--reason",
+      "testing",
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /QA history is intact/);
+  assert.deepEqual(fs.readFileSync(sessionPath), before);
+});
+
+test("restart-qa refuses a session with an open blocker instead of settling it", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  session.status = "blocked";
+  session.blockers.push({
+    code: "product-decision",
+    phase: session.phase,
+    reason: "Which plan tier keeps the legacy limit?",
+    recorded_at: session.updated_at,
+  });
+  writeSession(sessionPath, session);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /open blockers/
+  );
+});
+
+test("an interrupted restart resumes from its own archive and later tampering is detected", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const reason = "run-1 receipt was overwritten";
+  const restart = require("../scripts/lib/dev-qa-restart");
+  // Simulate a crash after the archive and manifest were written but before the session was saved.
+  const before = fs.readFileSync(sessionPath);
+  const first = restart.restartQa({ sessionPath, commit: repo.head(), reason });
+  fs.writeFileSync(sessionPath, before);
+  const qaArchive = path.join(repo.root, path.dirname(first.archive.path), "qa");
+  const resumed = restart.restartQa({ sessionPath, commit: repo.head(), reason });
+  assert.equal(resumed.resumed, true);
+  assert.deepEqual(resumed.archive, first.archive);
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.doesNotThrow(() => restart.assertQaRestartArchives(restarted));
+  fs.appendFileSync(path.join(qaArchive, "report.json"), " ");
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /archive file changed/);
+});
+
+test("restart-qa refuses a live report that is not the latest accepted run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  // An unrecorded candidate replaced the accepted report.
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+  report.verdict = "fail";
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /latest accepted run/
+  );
+});
+
+test("a restarted lineage cannot deliver before new QA and Review, and relocation checks archived files", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.throws(
+    () =>
+      restart.assertQaRestartDeliveryReady(
+        restarted,
+        { release: { prepared_commit: repo.head() } },
+        "push"
+      ),
+    /requires new QA and fresh Review at the prepared commit/
+  );
+  // Even with QA and Review present, evidence recorded before the restart or
+  // at another commit cannot authorize delivery.
+  const stale = structuredClone(restarted);
+  stale.phase = "ship";
+  stale.evidence.qa = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: "2020-01-01T00:00:00.000Z",
+    qa_run_count: 1,
+    qa_run_anchors: [
+      { run: 1, commit: repo.head(), verdict: "pass", report_sha256: "c".repeat(64) },
+    ],
+  };
+  stale.evidence.review = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: new Date().toISOString(),
+  };
+  assert.throws(
+    () =>
+      restart.assertQaRestartDeliveryReady(
+        stale,
+        { release: { prepared_commit: repo.head() } },
+        "push"
+      ),
+    /prepared commit/
+  );
+  const activeDir = path.dirname(sessionPath);
+  const archiveDir = path.join(path.dirname(activeDir), "completed", "qa-restart");
+  const archivedReport = path.join(
+    repo.root,
+    path.dirname(result.archive.path),
+    "qa",
+    "report.json"
+  );
+  fs.appendFileSync(archivedReport, " ");
+  assert.throws(
+    () => restart.relocateQaRestarts(structuredClone(restarted), activeDir, archiveDir),
+    /archive file changed/
+  );
+});
+
+test("restart-qa replays idempotently and refuses while a delivery effect is attempting", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(
+    transactionPath,
+    JSON.stringify({
+      effects: { push: { status: "attempting", attempts: [{ status: "attempting" }] } },
+    })
+  );
+  assert.throws(
+    () => restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /push is attempting/
+  );
+  fs.writeFileSync(transactionPath, JSON.stringify({ effects: {} }));
+  const first = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const replay = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(replay.idempotent, true);
+  assert.deepEqual(replay.archive, first.archive);
+});
+
+test("restart-qa refuses a validation failure with no drifted retained file", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath } = restartableSession(repo);
+  // Retained files are intact; only the anchored commit disagrees.
+  session.evidence.qa.qa_run_anchors.at(-1).commit = "b".repeat(40);
+  writeSession(sessionPath, session);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /without a drifted or missing retained file/
+  );
+});
+
+test("restart-qa accepts real-world damage: a drifted receipt beside a started re-verification snapshot", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  // The next run snapshotted the accepted report, then wrote its own receipt
+  // over this run's file (the CleanLog CLE-3591 failure).
+  fs.copyFileSync(reportPath, path.join(path.dirname(outputPath), "report-run-1.json"));
+  fs.writeFileSync(outputPath, JSON.stringify({ receipt_id: "qa-run-2-tests" }));
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "run-1 receipt overwritten",
+  });
+  assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
+  assert.equal(JSON.parse(fs.readFileSync(sessionPath, "utf8")).phase, "qa");
+});
+
+test("restart-qa withdraws delivery evidence bound before the restart", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  const {
+    bindReleaseEvidence,
+    createReleaseTransaction,
+  } = require("../scripts/lib/release-transaction-schema");
+  let transaction = createReleaseTransaction({
+    releaseMode: "delivery-only",
+    runId: session.run_id,
+    slug: session.slug,
+    repository: "acme/widget",
+    deliveryRemote: "origin",
+    headBranch: session.source.branch,
+    baseBranch: "main",
+    pushUrlSha256: `sha256:${"a".repeat(64)}`,
+    preparedCommit: repo.head(),
+    manifestHashes: [],
+  });
+  transaction = bindReleaseEvidence(transaction, {
+    kind: "qa",
+    commit: repo.head(),
+    artifact: `.pm/dev-sessions/${session.slug}/gates.json`,
+    sha256: `sha256:${"b".repeat(64)}`,
+  });
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(transactionPath, JSON.stringify(transaction));
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const after = JSON.parse(fs.readFileSync(transactionPath, "utf8"));
+  assert.equal(after.evidence.qa, null);
+  // An interrupted restart (session saved, evidence not yet withdrawn) finishes on replay.
+  fs.writeFileSync(transactionPath, JSON.stringify(transaction));
+  const replay = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(replay.idempotent, true);
+  assert.equal(JSON.parse(fs.readFileSync(transactionPath, "utf8")).evidence.qa, null);
+});
+
+test("a file added to a restart archive after its manifest is detected", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  fs.writeFileSync(
+    path.join(repo.root, path.dirname(result.archive.path), "qa", "late-file.json"),
+    "{}"
+  );
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /file set does not match/);
+});
+
+test("restart-qa needs the accepted report: missing entirely is refused, an interrupted move resumes", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const accepted = fs.readFileSync(reportPath);
+  fs.rmSync(reportPath);
+  assert.throws(
+    () => restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /accepted QA report; it is missing/
+  );
+  fs.writeFileSync(reportPath, accepted);
+  // Simulate a crash right after the live qa/ moved into the archive.
+  const sessionBytes = fs.readFileSync(sessionPath);
+  const archiveId = crypto.createHash("sha256").update(sessionBytes).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.match(result.integrity_issues[0].message, /already moved into the restart archive/);
+  assert.equal(JSON.parse(fs.readFileSync(sessionPath, "utf8")).phase, "qa");
+});
+
+test("restart-qa puts the live QA back when archiving fails before its manifest", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const big = path.join(path.dirname(outputPath), "oversized.bin");
+  fs.writeFileSync(big, Buffer.alloc(17 * 1024 * 1024));
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /oversized QA file/
+  );
+  assert.ok(fs.existsSync(reportPath), "live QA was restored");
+  assert.ok(fs.existsSync(big));
+});
+
+test("a deleted retained receipt is damage that restart-qa can archive", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.rmSync(outputPath);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "run-1 receipt deleted" });
+  assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
+});
+
+test("a restarted lineage delivers only with every transaction evidence kind re-bound after the restart", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const ready = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  const later = new Date(Date.now() + 1000).toISOString();
+  ready.phase = "ship";
+  ready.evidence.qa = {
+    commit: repo.head(),
+    records: [],
+    recorded_at: later,
+    qa_run_count: 1,
+    qa_run_anchors: [
+      { run: 1, commit: repo.head(), verdict: "pass", report_sha256: "c".repeat(64) },
+    ],
+  };
+  ready.evidence.review = { commit: repo.head(), records: [], recorded_at: later };
+  const bound = (checkedAt) => ({
+    commit: repo.head(),
+    artifact: "gates.json",
+    sha256: `sha256:${"d".repeat(64)}`,
+    checked_at: checkedAt,
+  });
+  const transaction = {
+    release: { prepared_commit: repo.head() },
+    evidence: { review: bound(later), qa: bound(later), verification: bound(later) },
+  };
+  // State is ready, so the shared canonical evidence check runs and re-hashes artifacts.
+  assert.throws(
+    () => restart.assertQaRestartDeliveryReady(ready, transaction, "push"),
+    /QA restart (?:verification|qa|review) release binding is stale|ENOENT|no such file/
+  );
+  // A binding from before the restart is refused before any artifact is read.
+  transaction.evidence.qa = bound("2020-01-01T00:00:00.000Z");
+  assert.throws(
+    () => restart.assertQaRestartDeliveryReady(ready, transaction, "push"),
+    /QA restart requires fresh qa release binding/
+  );
+});
+
+test("a restarted lineage cannot skip QA, and the manifest keeps the pre-restart transaction", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  const original = JSON.stringify({ effects: {} });
+  fs.writeFileSync(transactionPath, original);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.transaction, original);
+  assert.ok(manifest.integrity_issue_count >= manifest.integrity_issues.length);
+  const skipped = spawnSync(
+    process.execPath,
+    [
+      path.join(__dirname, "..", "scripts", "dev-session.js"),
+      "gate",
+      "--session",
+      sessionPath,
+      "--name",
+      "qa",
+      "--status",
+      "skipped",
+      "--reason",
+      "No UI impact",
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.notEqual(skipped.status, 0);
+  assert.match(skipped.stderr, /cannot skip QA/);
+});
+
+test("an interrupted restart resumes even after the session file changed", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  // Crash right after the move into an archive named for the old session bytes.
+  const archiveId = crypto.createHash("sha256").update(fs.readFileSync(sessionPath)).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  const original = fs.readFileSync(sessionPath, "utf8");
+  fs.writeFileSync(
+    path.join(archiveRoot, "intent.json"),
+    JSON.stringify({
+      schema_version: 1,
+      commit: repo.head(),
+      reason: "damaged",
+      recorded_at: new Date().toISOString(),
+      session: original,
+      transaction: null,
+      integrity_issues: [
+        { path: "report", message: "receipt drifted", code: "retained-file-drift" },
+      ],
+      integrity_issue_count: 1,
+    })
+  );
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  // The session file changed afterwards (for example its updated_at).
+  session.updated_at = new Date().toISOString();
+  writeSession(sessionPath, session);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  assert.equal(path.basename(path.dirname(result.archive.path)), archiveId);
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.session, original, "the manifest keeps the pre-move session bytes");
+});
+
+test("a dot-delimited run filename must also belong to its own run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const session = createSession({ slug: "qa-run-dots", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const reportPath = expectedQaReportPath(session);
+  const outputPath = path.join(path.dirname(reportPath), "evidence", "run-2.json");
+  const output = qaOutput(repo.head(), "qa-run-1-tests", 12, 0);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, output);
+  const report = passingReport(repo.head(), outputPath);
+  report.coverage = coverageForSession(session);
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const checked = checkQaReport({ session, reportPath, expectedCommit: repo.head() });
+  assert.ok(checked.issues.some((entry) => /must belong to run 1/.test(entry.message)));
+});
+
+test("a symlink inside damaged QA evidence is archived as observed damage, not followed", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.rmSync(outputPath);
+  fs.symlinkSync("/etc/hosts", outputPath);
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "receipt replaced",
+  });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  const link = manifest.files.find((file) => typeof file.symlink === "string");
+  assert.equal(link.symlink, "/etc/hosts");
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.doesNotThrow(() => restart.assertQaRestartArchives(restarted));
+});
+
+test("delivery waits while an interrupted QA restart is unfinished", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath } = restartableSession(repo);
+  const archiveRoot = path.join(
+    path.dirname(sessionPath),
+    "recovery",
+    "restart-qa",
+    "e".repeat(64)
+  );
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const { assertQaRestartDeliveryReady } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () =>
+      assertQaRestartDeliveryReady(session, { release: { prepared_commit: repo.head() } }, "push"),
+    /interrupted QA restart must be finished/
+  );
+});
+
+test("restart archives list every archived file for completion cleanup", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const restart = require("../scripts/lib/dev-qa-restart");
+  const result = restart.restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  const paths = restart.archivedPaths(repo.root, restarted.routing.qa_restarts[0]);
+  const dir = path.posix.dirname(result.archive.path);
+  assert.ok(paths.includes(result.archive.path));
+  assert.ok(paths.includes(`${dir}/intent.json`));
+  assert.ok(paths.includes(`${dir}/qa/report.json`));
+  fs.appendFileSync(path.join(repo.root, dir, "intent.json"), " ");
+  assert.throws(() => restart.assertQaRestartArchives(restarted), /intent.json/);
+});
+
+test("an interrupted restart still finishes after another command changed the transaction", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, reportPath, outputPath } = restartableSession(repo);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const transactionPath = path.join(path.dirname(sessionPath), "ship", "release-transaction.json");
+  fs.mkdirSync(path.dirname(transactionPath), { recursive: true });
+  fs.writeFileSync(transactionPath, JSON.stringify({ effects: {} }));
+  const archiveId = crypto.createHash("sha256").update(fs.readFileSync(sessionPath)).digest("hex");
+  const archiveRoot = path.join(path.dirname(sessionPath), "recovery", "restart-qa", archiveId);
+  fs.mkdirSync(archiveRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(archiveRoot, "intent.json"),
+    JSON.stringify({
+      schema_version: 1,
+      commit: repo.head(),
+      reason: "damaged",
+      recorded_at: new Date().toISOString(),
+      session: fs.readFileSync(sessionPath, "utf8"),
+      transaction: JSON.stringify({ effects: {} }),
+      integrity_issues: [
+        { path: "report", message: "receipt drifted", code: "retained-file-drift" },
+      ],
+      integrity_issue_count: 1,
+    })
+  );
+  fs.renameSync(path.dirname(reportPath), path.join(archiveRoot, "qa"));
+  const changed = JSON.stringify({ effects: {}, note: "changed meanwhile" });
+  fs.writeFileSync(transactionPath, changed);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
+  assert.equal(manifest.transaction, changed);
+});

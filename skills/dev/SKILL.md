@@ -85,6 +85,7 @@ Step files live in `${CLAUDE_PLUGIN_ROOT}/skills/dev/steps/`. Load the single in
 | "It is only a one-line behavior change." | Small changes still need an observed red test and current green verification. |
 | "Size alone tells me the review depth." | Security, auth, data, external-contract, operational, UI, reversibility, and cross-module risk can promote any size. |
 | "Parallel agents will be faster." | Only dependency-ready units with disjoint ownership are safe to run concurrently. |
+| "QA history is damaged, so the user must choose between recovering files and skipping QA." | Neither: run `dev-session restart-qa`, which archives the damage and demands a complete new QA run. Ask a person only for a genuine product decision. |
 | "The result file exists, so it is valid." | Validate schema, run/phase/attempt identity, evidence, authority, and commit reachability. |
 | "Broad permissions avoid tool friction." | Use sandboxed/default permission profiles; broad permission requires explicit opt-in. |
 

@@ -328,8 +328,21 @@ function validateReportLocation(repoRoot, expectedPath, issues) {
 function validateQaReport(report, options = {}) {
   const issues = [];
   if (!object(report)) return [issue("report", "must be an object")];
-  closed(report, TOP_LEVEL_FIELDS, "report", issues);
+  closed(report, [...TOP_LEVEL_FIELDS, "restart_archive_sha256"], "report", issues);
   required(report, TOP_LEVEL_FIELDS, "report", issues);
+  // After a QA restart, a new lineage report must name that restart's archive,
+  // which no report written before the restart can contain.
+  // Predecessor snapshots are validated without a live session; the marker is
+  // only enforced against the session that owns the current lineage.
+  const lastRestart = options.session?.routing?.qa_restarts?.at(-1);
+  if (lastRestart && report.restart_archive_sha256 !== lastRestart.archive.sha256)
+    add(
+      issues,
+      "report.restart_archive_sha256",
+      `must equal the latest QA restart archive ${lastRestart.archive.sha256}`
+    );
+  if (options.session && !lastRestart && report.restart_archive_sha256 !== undefined)
+    add(issues, "report.restart_archive_sha256", "is only valid after a QA restart");
   if (report.schema_version !== 2) add(issues, "report.schema_version", "must equal 2");
   if (!sha(report.commit)) add(issues, "report.commit", "must be a Git object ID");
   if (options.expectedCommit && report.commit !== options.expectedCommit) {
@@ -408,6 +421,13 @@ function validateScreenshots(screenshots, issues) {
     integerInRange(screenshot.width, 1, 20_000, `${at}.width`, issues);
     integerInRange(screenshot.height, 1, 20_000, `${at}.height`, issues);
     if (typeof screenshot.path === "string") {
+      const runPrefix = path.basename(screenshot.path).match(/^run-(\d+)[-.]/);
+      if (runPrefix && Number(runPrefix[1]) !== screenshot.run)
+        add(
+          issues,
+          `${at}.path`,
+          `run-numbered evidence file must belong to run ${screenshot.run}; write a new run-${screenshot.run}- file instead of reusing another run's`
+        );
       if (paths.has(screenshot.path)) add(issues, `${at}.path`, "must be unique");
       else paths.add(screenshot.path);
     }
@@ -461,6 +481,15 @@ function validateReceipts(receipts, report, screenshots, issues) {
         if (outputPaths.has(receipt.output.path))
           add(issues, `${at}.output.path`, "must be unique to this receipt");
         else outputPaths.add(receipt.output.path);
+        // Evidence files are write-once per run: a run-numbered file belongs to
+        // that run only, so a later run cannot overwrite an earlier run's receipt.
+        const runPrefix = path.basename(receipt.output.path).match(/^run-(\d+)[-.]/);
+        if (runPrefix && Number(runPrefix[1]) !== receipt.run)
+          add(
+            issues,
+            `${at}.output.path`,
+            `run-numbered evidence file must belong to run ${receipt.run}; write a new run-${receipt.run}- file instead of reusing another run's`
+          );
       }
     }
     validateStringArray(receipt.screenshot_ids, `${at}.screenshot_ids`, issues, {
@@ -1871,7 +1900,12 @@ function validateRetainedEvidence(report, evidenceRoot, issues) {
         );
         break;
       }
-      add(issues, `${row.at}.path`, `could not read retained evidence: ${error.message}`);
+      add(
+        issues,
+        `${row.at}.path`,
+        `could not read retained evidence: ${error.message}`,
+        RETAINED_FILE_DRIFT
+      );
       continue;
     }
     if (bytes === null) continue;
@@ -1885,9 +1919,9 @@ function validateRetainedEvidence(report, evidenceRoot, issues) {
       break;
     }
     if (binding.bytes !== bytes.length)
-      add(issues, `${row.at}.bytes`, "does not match retained file bytes");
+      add(issues, `${row.at}.bytes`, "does not match retained file bytes", RETAINED_FILE_DRIFT);
     if (binding.sha256 !== digest(bytes))
-      add(issues, `${row.at}.sha256`, "does not match retained file bytes");
+      add(issues, `${row.at}.sha256`, "does not match retained file bytes", RETAINED_FILE_DRIFT);
     if (row.kind === "screenshot") {
       if (screenshotDecodedBudgetExceeded) continue;
       try {
@@ -2178,12 +2212,13 @@ function validateNoSymlinkPath(evidenceRoot, candidate, at, issues) {
       add(
         issues,
         `${at}.path`,
-        `required evidence path component is unavailable: ${error.message}`
+        `required evidence path component is unavailable: ${error.message}`,
+        RETAINED_FILE_DRIFT
       );
       return false;
     }
     if (stat.isSymbolicLink()) {
-      add(issues, `${at}.path`, `symbolic links are not allowed: ${cursor}`);
+      add(issues, `${at}.path`, `symbolic links are not allowed: ${cursor}`, RETAINED_FILE_DRIFT);
       return false;
     }
   }
@@ -2268,9 +2303,9 @@ function localId(value) {
   return typeof value === "string" && /^[a-z0-9][a-z0-9._:-]{0,127}$/.test(value);
 }
 
-function add(issues, at, message) {
+function add(issues, at, message, code) {
   if (issues.length < MAX_QA_VALIDATION_ISSUES) {
-    issues.push(issue(at, message));
+    issues.push(issue(at, message, code));
     return;
   }
   if (issues[MAX_QA_VALIDATION_ISSUES - 1]?.message !== QA_VALIDATION_ISSUE_LIMIT_MESSAGE) {
@@ -2279,7 +2314,7 @@ function add(issues, at, message) {
 }
 
 function addIssues(issues, additions) {
-  for (const addition of additions) add(issues, addition.path, addition.message);
+  for (const addition of additions) add(issues, addition.path, addition.message, addition.code);
 }
 
 function diagnosticsCapped(issues) {
@@ -2295,11 +2330,18 @@ function boundedEntries(value, maxItems) {
   return boundedArray(value, maxItems).entries();
 }
 
-function issue(pathValue, message) {
-  return { path: pathValue, message };
+function issue(pathValue, message, code) {
+  return code ? { path: pathValue, message, code } : { path: pathValue, message };
 }
 
+// Stable code for a file an accepted run bound that has drifted or vanished.
+// dev-session restart-qa keys its eligibility on this code, not on wording.
+const RETAINED_FILE_DRIFT = "retained-file-drift";
+
 module.exports = {
+  RETAINED_FILE_DRIFT,
+  MAX_QA_EVIDENCE_BYTES,
+  MAX_QA_EVIDENCE_TOTAL_BYTES,
   CATEGORIES,
   CATEGORY_WEIGHTS,
   MAX_QA_REPORT_BYTES,

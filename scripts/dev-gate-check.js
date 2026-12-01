@@ -100,6 +100,11 @@ function checkGateManifest(manifest, opts = {}) {
     manifest.gates.some((gate) => gate?.name === "qa" && gate.status === "skipped")
   )
     issues.push(issue(manifestPath, "explicit first-QA recovery cannot skip QA"));
+  if (
+    canonicalSession?.routing?.qa_restarts &&
+    manifest.gates.some((gate) => gate?.name === "qa" && gate.status === "skipped")
+  )
+    issues.push(issue(manifestPath, "a restarted QA lineage cannot skip QA"));
   if (opts.requireSessionBinding && !canonicalSession)
     issues.push(
       issue(manifestPath, opts.sessionError || "canonical gates require sibling session.json")

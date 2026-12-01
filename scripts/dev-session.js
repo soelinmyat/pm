@@ -141,6 +141,8 @@ function main(argv) {
       return recordQaNonPassingCommand(options);
     case "require-qa":
       return requireQaCommand(options);
+    case "restart-qa":
+      return restartQaCommand(options);
     case "unblock":
       return unblockCommand(options);
     case "authorize":
@@ -624,6 +626,7 @@ function archiveTerminalRun(sessionPath, session, result, resultPath, retentionR
     session.source.repo_root
   );
   require("./lib/dev-qa-recovery").relocateQaRecovery(archivedSession, activeDir, archiveDir);
+  require("./lib/dev-qa-restart").relocateQaRestarts(archivedSession, activeDir, archiveDir);
   writeSession(sessionPath, archivedSession);
   rebaseKnownRunJsonArtifacts(
     activeDir,
@@ -660,6 +663,15 @@ function referencedRunPaths(activeDir, session, result, resultPath) {
   collectContractArtifactPaths(session, activeDir, repoRoot, found);
   collectContractArtifactPaths(result, activeDir, repoRoot, found);
   if (resultPath) found.add(path.resolve(resultPath));
+  // Restart archives are immutable audit evidence, never generated data: every
+  // manifest-listed file is referenced so cleanup never removes a folder holding one.
+  for (const entry of session.routing?.qa_restarts || [])
+    for (const relative of require("./lib/dev-qa-restart").archivedPaths(
+      repoRoot,
+      entry,
+      activeDir
+    ))
+      found.add(path.resolve(repoRoot, relative));
   for (const name of ["gates.json", "runtime.json"]) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(activeDir, name), "utf8"));
@@ -954,6 +966,13 @@ function gateCommand(options) {
   const releaseLock = acquireSessionLock(sessionPath);
   let plan;
   try {
+    // Fail fast with the real reason; the canonical gate check refuses it too.
+    if (
+      options.name === "qa" &&
+      options.status === "skipped" &&
+      readSession(sessionPath).routing?.qa_restarts
+    )
+      throw new Error("a restarted QA lineage requires a complete new QA run; it cannot skip QA");
     plan = planGateWrite({
       sessionPath,
       session: readSession(sessionPath),
@@ -1103,6 +1122,25 @@ function requireQaCommand(options) {
       result.idempotent
         ? "QA recovery already recorded\n"
         : "Required first QA; fresh downstream certification required\n"
+    );
+    return EXIT.OK;
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  } finally {
+    unlock();
+  }
+}
+
+function restartQaCommand(options) {
+  requireOptions(options, ["session", "commit", "reason"]);
+  const sessionPath = path.resolve(options.session);
+  const unlock = acquireSessionLock(sessionPath);
+  try {
+    const result = require("./lib/dev-qa-restart").restartQa({ ...options, sessionPath });
+    emit(
+      options,
+      { session_path: sessionPath, ...result },
+      "Restarted QA from damaged history; a complete new QA run and fresh downstream certification are required\n"
     );
     return EXIT.OK;
   } catch (error) {
@@ -2409,6 +2447,7 @@ function helpText() {
     "  anchor-qa-history --session <path> --commit <sha> --evidence <json-path> [--json]",
     "  record-qa-nonpassing --session <path> --status <failed|blocked> --commit <sha> --evidence <json-path> [--json]",
     "  require-qa --session <path> --expected-session-sha256 <sha256:hex> --commit <sha> --reason <text> [--json]",
+    "  restart-qa --session <path> --commit <sha> --reason <text> [--json]",
     "  unblock --session <path> --reason <resolution> [--json]",
     "  authorize --session <path> --grant <csv> --reason <consent> [--json]",
     "  advance-decision --session <path> --expected-version <n> --reason <direction> [--json]",

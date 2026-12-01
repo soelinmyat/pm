@@ -7,7 +7,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const { writeJsonAtomic } = require("./lib/atomic-file");
-const { acquireOwnedLock } = require("./lib/owned-lock");
+const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
 const { isGitObjectId } = require("./lib/git-object-id");
 const { readProjectInput } = require("./lib/safe-project-output");
 const { beginSegment, finishSegment, recoverInterruptedSegments } = require("./delivery-telemetry");
@@ -302,10 +302,17 @@ function runCommand(args, options = {}) {
       // beginEffect is pure. Reconciliation decisions grant no execution; every
       // new action is checked before mutateTransaction persists the attempt.
       if (begun.decision === "execute") {
-        const existingPr = require("./lib/dev-qa-recovery").assertRecoveryDeliveryReady(
+        // A restarted QA lineage is only valid while its archived history is intact.
+        require("./lib/dev-qa-restart").assertQaRestartDeliveryReady(
           session,
           transaction,
           args.effect
+        );
+        const existingPr = require("./lib/dev-qa-recovery").assertRecoveryDeliveryReady(
+          session,
+          transaction,
+          args.effect,
+          { canonicalEvidenceChecked: Boolean(session.routing?.qa_restarts) }
         );
         if (args.effect === "create-pr" && Number.isInteger(existingPr)) {
           // Recovery can observe its already published PR, never authorize
@@ -376,8 +383,16 @@ function resolveAdvanceCommit(cwd, requested) {
 }
 
 function initializeDeliveryTransaction(args, cwd, transactionPath) {
+  // Check and create under the canonical release lock so a concurrent QA
+  // restart or prepare-release cannot interleave with initialization.
+  return withReleaseTransactionLock(transactionPath, () =>
+    initializeDeliveryTransactionLocked(args, cwd, transactionPath)
+  );
+}
+
+function initializeDeliveryTransactionLocked(args, cwd, transactionPath) {
   if (fs.existsSync(transactionPath)) {
-    const existing = readCanonicalTransaction(transactionPath);
+    const existing = readCanonicalTransactionLocked(transactionPath);
     return {
       ok: true,
       decision: "already-initialized",
@@ -417,23 +432,8 @@ function initializeDeliveryTransaction(args, cwd, transactionPath) {
 }
 
 function mutateTransaction(transactionPath, mutation) {
-  const release = acquireOwnedLock(`${transactionPath}.lock`, {
-    attempts: 200,
-    waitMs: 25,
-    invalidGraceMs: 1000,
-    timeoutMessage: `timed out waiting for release transaction lock: ${transactionPath}`,
-  });
-  try {
-    const normalized = normalizeReleaseTransaction(
-      readJson(transactionPath, "release transaction")
-    );
-    if (normalized.migrated) {
-      writeJsonAtomic(transactionPath, normalized.transaction, {
-        directoryMode: 0o700,
-        fileMode: 0o600,
-      });
-    }
-    const result = mutation(normalized.transaction);
+  return withReleaseTransactionLock(transactionPath, () => {
+    const result = mutation(readCanonicalTransactionLocked(transactionPath));
     const issues = transactionIssues(result.transaction);
     if (issues.length > 0) throw new Error(`invalid release transaction: ${issues.join("; ")}`);
     writeJsonAtomic(transactionPath, result.transaction, {
@@ -446,32 +446,25 @@ function mutateTransaction(transactionPath, mutation) {
       effect: result.transaction.effects?.[result.effect]?.name || undefined,
       status: statusView(result.transaction, transactionPath),
     };
-  } finally {
-    release();
-  }
+  });
 }
 
 function readCanonicalTransaction(transactionPath) {
-  const release = acquireOwnedLock(`${transactionPath}.lock`, {
-    attempts: 200,
-    waitMs: 25,
-    invalidGraceMs: 1000,
-    timeoutMessage: `timed out waiting for release transaction lock: ${transactionPath}`,
-  });
-  try {
-    const normalized = normalizeReleaseTransaction(
-      readJson(transactionPath, "release transaction")
-    );
-    if (normalized.migrated) {
-      writeJsonAtomic(transactionPath, normalized.transaction, {
-        directoryMode: 0o700,
-        fileMode: 0o600,
-      });
-    }
-    return normalized.transaction;
-  } finally {
-    release();
+  return withReleaseTransactionLock(transactionPath, () =>
+    readCanonicalTransactionLocked(transactionPath)
+  );
+}
+
+// Caller holds the release lock. Persists a legacy migration when one applies.
+function readCanonicalTransactionLocked(transactionPath) {
+  const normalized = normalizeReleaseTransaction(readJson(transactionPath, "release transaction"));
+  if (normalized.migrated) {
+    writeJsonAtomic(transactionPath, normalized.transaction, {
+      directoryMode: 0o700,
+      fileMode: 0o600,
+    });
   }
+  return normalized.transaction;
 }
 
 function statusView(transaction, transactionPath) {

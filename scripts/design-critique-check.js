@@ -208,6 +208,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.0",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.15.2"), "1.15.2"])
 );
+// QA restart and write-once receipt naming do not change the native capture evidence format.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.1",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.0"), "1.16.0"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -392,6 +397,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.0",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.15.2"), "1.16.0"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.1",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.0"), "1.16.1"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2597,6 +2606,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.15.1",
         "1.15.2",
         "1.16.0",
+        "1.16.1",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");

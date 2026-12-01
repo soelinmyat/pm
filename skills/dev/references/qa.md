@@ -953,6 +953,25 @@ Append the diagnosis as optional `recovery` on the new run in the existing canon
 
 Use `scope_assessment: "decision-required"` and a `blocked` verdict for a genuinely unresolved external dependency, product decision or material scope/risk change. A scoped environment recovery may itself remain blocked until its prerequisite is restored. The diagnosis field describes the assessed boundary; it grants neither new scope nor platform, source-write, delivery or other authority. Resolve an actual missing decision through its owner; never request approval simply to continue an already authorized QA round.
 
+### Damaged retained history: restart QA
+
+If `qa-report-check.js` reports that a file an accepted run bound has drifted or vanished (for example a later run overwrote an earlier run's receipt), the exact chain can never validate again. Do not ask the user to recover bytes or to skip QA. Run:
+
+```bash
+node "$PM_PLUGIN_ROOT/scripts/dev-session.js" restart-qa \
+  --session "$PWD/.pm/dev-sessions/{slug}/session.json" \
+  --commit "$(git rev-parse HEAD)" \
+  --reason "<which file drifted and how>"
+```
+
+This needs no approval because it can only demand more evidence:
+- it archives the whole `qa/` directory and the original session under `recovery/restart-qa/<session-digest>/` with a hash manifest and the observed integrity issues;
+- it records the archive in `routing.qa_restarts`;
+- it clears live QA evidence, attempts and downstream Review/Ship certification, and returns the session to the QA phase;
+- it grants nothing: the next QA run is a complete `initial` run 1 at current HEAD, followed by fresh Review and verification. That new report must set top-level `restart_archive_sha256` to the latest `routing.qa_restarts[].archive.sha256`, so no report from before the restart can be reused; QA cannot be skipped on a restarted lineage, and delivery waits while an interrupted restart is unfinished.
+
+It refuses intact history, a history whose latest anchored run failed (a restart must never discard unresolved findings; fix and re-verify instead), and a session with open blockers (a restart never settles another blocker). An interrupted restart resumes from its own archive. It also refuses when the accepted report is missing altogether (no archive holds it), since there is then no accepted history to archive. Delivery and session completion re-verify every restart archive byte for byte. Scope (owner decision, 2026-12-01): like all QA evidence, restart archives are local, workflow-attested evidence. They protect against accidents, crashes, replays and races between PM's own commands, not against a local process that deliberately forges or keeps editing files. Passing tests and a completed review are the quality bar; do not add tamper-proofing.
+
 The runner records every failed/blocked run before recovery, preserves immutable run anchors and advances QA attempts continuously. `dev-session unblock --reason <actual resolution>` resumes the next QA attempt rather than resetting to one, including a legacy counter-blocked session. Do not start another session, change the Dev decision version or edit prior report rows to hide failures. Resource/size guards and Review's separate lineage policy remain intact; changing QA continuation does not disable them. A new worker after context saturation receives the same report, anchors and next attempt number.
 
 A passing result still needs all required current assertions, score/finding criteria and exact evidence bindings. A diagnosis, source commit, repaired screenshot, successful harness command or exhausted counter cannot substitute for that passage. Assess whether the changed approach actually tests the suspected cause; these workflow-attested fields are not cryptographic proof of meaningful judgment.
