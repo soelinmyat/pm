@@ -17,10 +17,11 @@ Generate a mutable draft review report from current evidence without losing revi
 3. Inspect canonical findings:
    - same deterministic ID becomes one finding with every reviewer signal retained;
    - maximum confidence and highest severity lead; confidence is never averaged;
-   - severity spread, fix kind, disposition, or `decision_required` becomes a visible dispute;
+   - on conservative-merge targets (1.16.0+), disagreement resolves to the strictest reading and remedy wording never disputes; only a disagreement about `decision_required` remains a dispute (legacy targets: severity spread, fix kind, remedy wording, disposition, or `decision_required` disputes);
    - every reviewer signal remains Review-owned; proposed Design Critique/QA handoffs are not authority.
-4. Use the generated `auto_fix_eligible` list as a ceiling, not a command. Do not auto-fix anything absent from it.
-5. If outcome is `passed`, continue to publishing. If `failed`, continue to the fix loop. If `blocked`, resolve only through the explicit decision/capability path.
+4. **Adjudicate decision flags before finalizing.** On conservative-merge targets (1.16.0+) bound to a non-empty Dev acceptance contract, any `decision_required` finding must be adjudicated before the round can finalize; the checker refuses a final report without it. Dispatch one independent adjudicator per `references/reviewer-briefs.md` § Decision adjudicator brief, write `round-{N}/adjudication.json`, and rerun the draft check with `--adjudication`. A `within-approved-scope` verdict turns the flag into an ordinary open blocker for the fix loop; a `decision-required` verdict keeps the round blocked and its `next_action` carries the one question to ask. Never ask the user before the adjudicator has ruled. Standalone reviews without acceptance criteria skip this step.
+5. Use the generated `auto_fix_eligible` list as a ceiling, not a command. Do not auto-fix anything absent from it.
+6. If outcome is `passed`, continue to publishing. If `failed`, continue to the fix loop. If `blocked`, check why: only a finding the adjudicator ruled `decision-required`, a deferred blocker or a recovery decision goes through the explicit decision/capability path — ask exactly the adjudicator's question. Nothing else in Review needs a person.
 
 ## Done-when
 

@@ -202,6 +202,16 @@ const COMPATIBLE_NATIVE_EVIDENCE_VERSIONS = new Map([
     "1.15.2",
     new Set([...Array.from({ length: 20 }, (_, i) => `1.14.${50 + i}`), "1.15.0", "1.15.1"]),
   ],
+  // Review dispute merging and adjudication do not change the native capture evidence format.
+  [
+    "1.16.0",
+    new Set([
+      ...Array.from({ length: 20 }, (_, i) => `1.14.${50 + i}`),
+      "1.15.0",
+      "1.15.1",
+      "1.15.2",
+    ]),
+  ],
 ]);
 function currentNativeEvidenceVersion(version) {
   return (
@@ -383,6 +393,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.15.2",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.15.1"), "1.15.2"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.0",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.15.2"), "1.16.0"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2587,6 +2601,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.15.0",
         "1.15.1",
         "1.15.2",
+        "1.16.0",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");

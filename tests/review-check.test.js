@@ -287,7 +287,10 @@ test("reviewer clarification is target-bound and visible without replacing findi
     }
     assert.equal(result.ok, true, JSON.stringify(result.issues));
     const report = JSON.parse(fs.readFileSync(path.join(fixture.root, fixture.reportPath), "utf8"));
-    assert.equal(report.outcome, variant === "agreed" ? "failed" : "blocked");
+    // Conservative merge: differing remedy wording is an open blocker, never a
+    // dispute, whether or not every reviewer confirmed a shared remedy.
+    assert.equal(report.outcome, "failed", variant);
+    assert.deepEqual(report.unresolved_disagreements, [], variant);
     assert.equal(report.findings.length, 2);
     if (variant === "agreed") {
       renderReviewReport({
@@ -2742,7 +2745,7 @@ test("reviewer signals cannot self-route Review-owned findings into non-blocking
   assert.match(JSON.stringify(passed.issues), /reviewer signals must remain Review-owned/);
 });
 
-test("material reviewer disagreement blocks until an explicit decision", () => {
+test("reviewer severity disagreement resolves to the strictest open blocker without a decision", () => {
   const fixture = makeFixture({ maxWorkers: 6 });
   const draftReport = ".pm/dev-sessions/example/review/runs/review-test/round-1/draft-report.json";
   const draftHtml = ".pm/dev-sessions/example/review/runs/review-test/round-1/draft-report.html";
@@ -2763,8 +2766,10 @@ test("material reviewer disagreement blocks until an explicit decision", () => {
     reportStage: "draft",
   });
   assert.equal(blocked.ok, true, JSON.stringify(blocked.issues));
-  assert.equal(blocked.report.outcome, "blocked");
-  assert.deepEqual(blocked.report.unresolved_disagreements, [bug.id]);
+  assert.equal(blocked.report.outcome, "failed");
+  assert.deepEqual(blocked.report.unresolved_disagreements, []);
+  assert.equal(blocked.report.findings[0].severity, bug.severity);
+  assert.equal(blocked.report.findings[0].disputed, false);
   renderReviewReport({
     root: fixture.root,
     reportPath: draftReport,
@@ -3140,6 +3145,122 @@ test("later rounds authenticate a passed predecessor without resetting lineage",
   target.prior_report = binding(fixture.root, fixture.roundReportPath);
   write(fixture.root, targetPath, target);
   assert.match(JSON.stringify(check().issues), /target\.prior_report.*canonical finalized/);
+});
+
+for (const legacy of [false, true])
+  test(`reviewer wording dispute in a ${legacy ? "frozen legacy" : "current"} round never needs a person to continue`, (t) => {
+    const fixture = makeFixture({ maxWorkers: 3 });
+    t.after(() => {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+      fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+    });
+    if (legacy) pinLegacyGenerator(fixture);
+    // Two reviewers flag the same defect on overlapping lines with different
+    // rule names and remedy wording, as in a real rollout-race finding.
+    const first = {
+      ...validFinding("bug"),
+      fix: "Rerun the cleanup after the old release drains.",
+    };
+    first.id = findingId(first);
+    const second = {
+      ...validFinding("bug"),
+      category: "edge",
+      rule: "rollout-race",
+      evidence: [{ kind: "source", ref: "src/example.js:1" }],
+      fix: "Schedule a second pass once previous containers stop serving.",
+    };
+    second.id = findingId(second);
+    assert.notEqual(first.id, second.id);
+    setFindingForLens(fixture, "bug", first);
+    setFindingForLens(fixture, "edge", second);
+    const round1 = checkReview({
+      root: fixture.root,
+      targetPath: fixture.targetPath,
+      resultPaths: fixture.resultPaths,
+      reportPath: fixture.roundReportPath,
+      writeReport: true,
+      verifyBrowser: false,
+    });
+    assert.equal(round1.ok, true, JSON.stringify(round1.issues));
+    assert.equal(round1.report.outcome, legacy ? "blocked" : "failed");
+
+    fs.writeFileSync(path.join(fixture.root, "src/example.js"), "module.exports = { value: 3 };\n");
+    git(fixture.root, ["add", "src/example.js"]);
+    git(fixture.root, ["commit", "-qm", "apply the shared remedy"]);
+    const targetPath = ".pm/dev-sessions/example/review/runs/review-test/round-2/target.json";
+    const target = buildReviewTarget({
+      root: fixture.root,
+      profile: "codex-workhorse",
+      maxWorkers: 3,
+      runId: "review-test",
+      round: 2,
+      priorReportPath: fixture.roundReportPath,
+    });
+    assert.equal(target.recovery, undefined);
+    write(fixture.root, targetPath, target);
+    const resultPaths = fixture.resultPaths.map((oldPath) => {
+      const result = JSON.parse(fs.readFileSync(path.join(fixture.root, oldPath), "utf8"));
+      const newPath = oldPath.replace("round-1", "round-2");
+      result.review_round = 2;
+      result.target = binding(fixture.root, targetPath);
+      result.source = target.source;
+      result.findings = [];
+      result.verdicts = result.verdicts.map((verdict) => ({
+        ...verdict,
+        outcome: "clean",
+        summary: "Current source reviewed.",
+      }));
+      write(fixture.root, newPath, result);
+      return newPath;
+    });
+    const round2 = checkReview({
+      root: fixture.root,
+      targetPath,
+      resultPaths,
+      writeReport: true,
+      reportPath: ".pm/dev-sessions/example/review/runs/review-test/round-2/report.json",
+      verifyBrowser: false,
+    });
+    assert.equal(round2.ok, true, JSON.stringify(round2.issues));
+    assert.equal(round2.report.outcome, "passed");
+  });
+
+test("a genuine decision-required predecessor still needs direction to continue", (t) => {
+  const fixture = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+  });
+  setFindingForLens(fixture, "bug", {
+    ...validFinding("bug"),
+    fix_kind: "decision",
+    decision_required: true,
+  });
+  const round1 = checkReview({
+    root: fixture.root,
+    targetPath: fixture.targetPath,
+    resultPaths: fixture.resultPaths,
+    reportPath: fixture.roundReportPath,
+    writeReport: true,
+    verifyBrowser: false,
+  });
+  assert.equal(round1.ok, true, JSON.stringify(round1.issues));
+  assert.equal(round1.report.outcome, "blocked");
+  fs.writeFileSync(path.join(fixture.root, "src/example.js"), "module.exports = { value: 3 };\n");
+  git(fixture.root, ["add", "src/example.js"]);
+  git(fixture.root, ["commit", "-qm", "attempt without direction"]);
+  assert.throws(
+    () =>
+      buildReviewTarget({
+        root: fixture.root,
+        profile: "codex-workhorse",
+        maxWorkers: 3,
+        runId: "review-test",
+        round: 2,
+        priorReportPath: fixture.roundReportPath,
+      }),
+    /decision authority/
+  );
 });
 
 test("later rounds reject a shallow hand-written prior report", () => {
@@ -4093,6 +4214,22 @@ function maximumRenderBudgetFindings(category, prefix) {
   return findings;
 }
 
+// Frozen targets generated before conservative merge keep legacy dispute
+// semantics. Rebind a fixture to such a generator to exercise that history.
+function pinLegacyGenerator(fixture, version = "1.15.2") {
+  const absolute = path.join(fixture.root, fixture.targetPath);
+  const target = JSON.parse(fs.readFileSync(absolute, "utf8"));
+  target.generator.version = version;
+  fs.writeFileSync(absolute, `${JSON.stringify(target, null, 2)}\n`);
+  fixture.target = target;
+  for (const relative of fixture.resultPaths) {
+    const resultFile = path.join(fixture.root, relative);
+    const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+    result.target = binding(fixture.root, fixture.targetPath);
+    fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);
+  }
+}
+
 function setFindingForLens(fixture, lens, finding) {
   const resultPath = fixture.resultPaths.find((relative) => {
     const result = JSON.parse(fs.readFileSync(path.join(fixture.root, relative), "utf8"));
@@ -4827,6 +4964,7 @@ function classificationFixture(t, variant = "valid") {
     fs.rmSync(fixture.root, { recursive: true, force: true });
     fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
   });
+  pinLegacyGenerator(fixture);
   const first = { ...validFinding("bug"), severity: "medium", fix_kind: "mechanical" };
   const second = { ...validFinding("edge"), severity: "medium", fix_kind: "behavioral" };
   if (variant === "decision") first.decision_required = true;
@@ -5130,7 +5268,12 @@ for (const variant of ["advanced", "unadvanced", "missing-log", "changed-predece
       severity: "medium",
       fix_kind: "mechanical",
     });
-    setFindingForLens(old, "edge", { ...validFinding("edge"), severity: "medium" });
+    setFindingForLens(old, "edge", {
+      ...validFinding("edge"),
+      severity: "medium",
+      fix_kind: "decision",
+      decision_required: true,
+    });
     const initial = checkReview({
       root: fixture.root,
       targetPath: old.targetPath,
@@ -5279,3 +5422,196 @@ for (const variant of ["advanced", "unadvanced", "missing-log", "changed-predece
     }
   });
 }
+
+const ADJUDICATION_CRITERIA = [
+  "Reopen every billing-paused account during the release.",
+  "Accounts paused by the previous release while it drains are reopened too.",
+];
+
+function adjudicationFixture(t) {
+  const fixture = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fs.rmSync(`${fixture.root}-origin.git`, { recursive: true, force: true });
+  });
+  const sessionPath = ".pm/dev-sessions/example/session.json";
+  const session = createSession({ sourceDir: fixture.root, slug: "example" });
+  session.phase = "review";
+  session.task.acceptance_criteria = [...ADJUDICATION_CRITERIA];
+  write(fixture.root, sessionPath, session);
+  const runId = "adjudicated";
+  const targetPath = `.pm/dev-sessions/example/review/runs/${runId}/round-1/target.json`;
+  const target = buildReviewTarget({
+    root: fixture.root,
+    maxWorkers: 3,
+    profile: "codex-workhorse",
+    runId,
+    mode: "full",
+    outPath: targetPath,
+    devSessionPath: path.join(fixture.root, sessionPath),
+  });
+  write(fixture.root, targetPath, target);
+  const resultPaths = target.allocation.map((worker) => {
+    const file = `${path.dirname(targetPath)}/results/${worker.worker_id}.json`;
+    write(fixture.root, file, {
+      schema_version: 1,
+      run_id: runId,
+      review_round: 1,
+      target: binding(fixture.root, targetPath),
+      source: target.source,
+      worker_id: worker.worker_id,
+      profile: worker.profile,
+      runtime: worker.runtime,
+      lenses: worker.lenses,
+      verdicts: worker.lenses.map((lens) => ({
+        lens,
+        outcome: "clean",
+        summary: "Current source reviewed.",
+      })),
+      findings: [],
+      checked_at: new Date().toISOString(),
+    });
+    return file;
+  });
+  const round = { ...fixture, target, targetPath, resultPaths };
+  const finding = {
+    ...validFinding("bug"),
+    fix_kind: "decision",
+    decision_required: true,
+  };
+  setFindingForLens(round, "bug", finding);
+  const dir = path.dirname(targetPath);
+  const adjudicationPath = `${dir}/adjudication.json`;
+  const writeAdjudication = (verdicts, overrides = {}) =>
+    write(fixture.root, adjudicationPath, {
+      schema_version: 1,
+      run_id: runId,
+      review_round: 1,
+      target: binding(fixture.root, targetPath),
+      adjudicator: { worker_id: "adjudicator", runtime: "claude-subagent" },
+      acceptance_criteria: [...ADJUDICATION_CRITERIA],
+      verdicts,
+      checked_at: new Date().toISOString(),
+      ...overrides,
+    });
+  const check = (options = {}) =>
+    checkReview({
+      root: fixture.root,
+      targetPath,
+      resultPaths,
+      reportPath: options.stage === "draft" ? `${dir}/draft-report.json` : `${dir}/report.json`,
+      reportStage: options.stage,
+      adjudicationPath: options.adjudicate === false ? undefined : adjudicationPath,
+      writeReport: true,
+      verifyBrowser: false,
+    });
+  const within = {
+    finding_id: finding.id,
+    verdict: "within-approved-scope",
+    governing_criteria: [2],
+    fix_kind: "behavioral",
+    remedy: "Rerun the reopen after the previous release drains.",
+    rationale: "Criterion 2 already requires accounts paused during the drain to be reopened.",
+  };
+  return { round, finding, within, writeAdjudication, check };
+}
+
+test("a decision-required finding cannot finalize without independent adjudication", (t) => {
+  const { check } = adjudicationFixture(t);
+  const draft = check({ stage: "draft", adjudicate: false });
+  assert.equal(draft.ok, true, JSON.stringify(draft.issues));
+  assert.equal(draft.report.outcome, "blocked");
+  const final = check({ adjudicate: false });
+  assert.equal(final.ok, false);
+  assert.match(JSON.stringify(final.issues), /independent adjudication/);
+});
+
+test("adjudication within approved scope turns a decision flag into an ordinary blocker", (t) => {
+  const { finding, within, writeAdjudication, check } = adjudicationFixture(t);
+  writeAdjudication([within]);
+  const result = check();
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.equal(result.report.outcome, "failed");
+  assert.deepEqual(result.report.unresolved_disagreements, []);
+  const merged = result.report.findings.find((item) => item.id === finding.id);
+  assert.equal(merged.decision_required, false);
+  assert.equal(merged.fix_kind, "behavioral");
+  assert.equal(merged.owner, "review");
+  assert.equal(merged.disposition, "open");
+  assert.equal(merged.agreed_fix, within.remedy);
+  assert.deepEqual(merged.adjudication.governing_criteria, [2]);
+  assert.ok(result.report.blockers.includes(finding.id));
+  assert.match(result.report.adjudication.path, /round-1\/adjudication\.json$/);
+});
+
+test("adjudication that finds a genuine product decision keeps it blocked with one question", (t) => {
+  const { finding, writeAdjudication, check } = adjudicationFixture(t);
+  writeAdjudication([
+    {
+      finding_id: finding.id,
+      verdict: "decision-required",
+      question: "Should billing_subscriptions be dropped in this release or the next?",
+      rationale: "No approved criterion decides the release that drops the table.",
+    },
+  ]);
+  const result = check();
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.equal(result.report.outcome, "blocked");
+  assert.match(result.report.next_action, /billing_subscriptions/);
+  assert.equal(result.report.findings[0].decision_required, true);
+});
+
+test("adjudication evidence must be independent, exact and complete", (t) => {
+  const { round, within, writeAdjudication, check } = adjudicationFixture(t);
+  for (const [name, verdicts, overrides, expected] of [
+    [
+      "reviewer as adjudicator",
+      [within],
+      { adjudicator: { worker_id: round.target.allocation[0].worker_id, runtime: "x" } },
+      /independent/,
+    ],
+    [
+      "rewritten criteria",
+      [within],
+      { acceptance_criteria: ["Reopen whatever the agent thinks is right."] },
+      /exact approved acceptance criteria/,
+    ],
+    ["uncited", [{ ...within, governing_criteria: [] }], {}, /governing_criteria/],
+    ["out of range", [{ ...within, governing_criteria: [3] }], {}, /governing_criteria/],
+    ["dismissal fix kind", [{ ...within, fix_kind: "decision" }], {}, /fix_kind/],
+    ["no coverage", [{ ...within, finding_id: "rv-" + "0".repeat(20) }], {}, /decision-required/],
+    [
+      "question missing",
+      [{ finding_id: within.finding_id, verdict: "decision-required", rationale: "Unclear." }],
+      {},
+      /question/,
+    ],
+  ]) {
+    writeAdjudication(verdicts, overrides);
+    const result = check();
+    assert.equal(result.ok, false, name);
+    assert.match(JSON.stringify(result.issues), expected, name);
+  }
+});
+
+test("an adjudicated round lets the next round continue without a person", (t) => {
+  const { round, within, writeAdjudication, check } = adjudicationFixture(t);
+  writeAdjudication([within]);
+  const first = check();
+  assert.equal(first.ok, true, JSON.stringify(first.issues));
+  fs.writeFileSync(path.join(round.root, "src/example.js"), "module.exports = { value: 3 };\n");
+  git(round.root, ["add", "src/example.js"]);
+  git(round.root, ["commit", "-qm", "apply the adjudicated remedy"]);
+  const nextTarget = buildReviewTarget({
+    root: round.root,
+    maxWorkers: 3,
+    profile: "codex-workhorse",
+    runId: "adjudicated",
+    round: 2,
+    mode: "full",
+    outPath: round.targetPath.replace("round-1", "round-2"),
+    priorReportPath: `${path.dirname(round.targetPath)}/report.json`,
+    devSessionPath: path.join(round.root, ".pm/dev-sessions/example/session.json"),
+  });
+  assert.equal(nextTarget.recovery, undefined);
+});

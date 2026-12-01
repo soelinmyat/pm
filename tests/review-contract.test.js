@@ -14,6 +14,10 @@ const {
   deriveLensApplicability,
   findingId,
   mergeSignals,
+  predecessorRequiresDecision,
+  usesConservativeMerge,
+  applyAdjudication,
+  CONSERVATIVE_MERGE_VERSION,
 } = require("../scripts/lib/review-contract");
 
 const ALL = ["bug", "design", "edge", "reuse", "quality", "efficiency", "security"];
@@ -492,3 +496,154 @@ for (const variant of [
     assert.ok(mergeSignals(signals, []).unresolved_disagreements.length > 0);
   });
 }
+
+const CONSERVATIVE = { conservative: true };
+
+test("conservative merge keeps a differently worded remedy as an open blocker, not a dispute", () => {
+  const first = { ...sampleFinding(), id: findingId(sampleFinding()), reviewer_id: "worker-a" };
+  const second = { ...first, reviewer_id: "worker-b", fix: "Delete the cache entirely." };
+  const merged = mergeSignals([first, second], [], CONSERVATIVE);
+  assert.deepEqual(merged.unresolved_disagreements, []);
+  assert.equal(merged.findings[0].disputed, false);
+  assert.equal(merged.findings[0].owner, "review");
+  assert.equal(merged.findings[0].disposition, "open");
+  assert.deepEqual(
+    merged.findings[0].signals.map((signal) => signal.fix).sort(),
+    [first.fix, second.fix].sort()
+  );
+});
+
+test("conservative merge never lets overlapping differently worded findings dispute each other", () => {
+  const first = { ...sampleFinding(), reviewer_id: "worker-a" };
+  first.id = findingId(first);
+  const second = {
+    ...sampleFinding(),
+    reviewer_id: "worker-b",
+    rule: "cache-coherency-contract",
+    evidence: [{ kind: "source", ref: "src/example.js:11" }],
+    fix: "Delete caching from the read path.",
+  };
+  second.id = findingId(second);
+  const merged = mergeSignals([first, second], [], CONSERVATIVE);
+  assert.deepEqual(merged.unresolved_disagreements, []);
+  assert.equal(merged.findings.length, 2);
+  assert.ok(merged.findings.every((finding) => finding.disputed === false));
+});
+
+test("conservative merge resolves severity and fix kind to the strictest signal", () => {
+  const first = {
+    ...sampleFinding(),
+    id: findingId(sampleFinding()),
+    reviewer_id: "worker-a",
+    severity: "low",
+    fix_kind: "mechanical",
+  };
+  const second = {
+    ...first,
+    reviewer_id: "worker-b",
+    severity: "critical",
+    fix_kind: "behavioral",
+  };
+  const merged = mergeSignals([first, second], [], CONSERVATIVE);
+  assert.deepEqual(merged.unresolved_disagreements, []);
+  assert.equal(merged.findings[0].severity, "critical");
+  assert.equal(merged.findings[0].fix_kind, "behavioral");
+  assert.equal(merged.findings[0].disputed, false);
+});
+
+test("conservative merge still blocks a disagreement about whether a product decision is required", () => {
+  const first = { ...sampleFinding(), id: findingId(sampleFinding()), reviewer_id: "worker-a" };
+  const second = {
+    ...first,
+    reviewer_id: "worker-b",
+    decision_required: true,
+    fix_kind: "decision",
+  };
+  const merged = mergeSignals([first, second], [], CONSERVATIVE);
+  assert.equal(merged.findings[0].disputed, true);
+  assert.equal(merged.findings[0].decision_required, true);
+  assert.equal(merged.findings[0].fix_kind, "decision");
+  assert.deepEqual(merged.unresolved_disagreements, [first.id]);
+});
+
+test("conservative merge still refuses repository-local dismissal decisions", () => {
+  const first = { ...sampleFinding(), id: findingId(sampleFinding()), reviewer_id: "worker-a" };
+  const merged = mergeSignals(
+    [first],
+    [
+      {
+        finding_id: first.id,
+        approver: "Reviewer",
+        action: "dismiss",
+        rationale: "Looks fine.",
+        decided_at: "2026-12-01T00:00:00Z",
+      },
+    ],
+    CONSERVATIVE
+  );
+  assert.deepEqual(merged.unresolved_disagreements, [first.id]);
+});
+
+test("only a genuine decision-required predecessor finding carries authority forward", () => {
+  assert.equal(
+    predecessorRequiresDecision({
+      unresolved_disagreements: ["rv-a", "rv-b"],
+      findings: [
+        { id: "rv-a", disputed: true, decision_required: false },
+        { id: "rv-b", disputed: true, decision_required: false },
+      ],
+    }),
+    false
+  );
+  assert.equal(
+    predecessorRequiresDecision({ findings: [{ id: "rv-a", decision_required: true }] }),
+    true
+  );
+  assert.equal(predecessorRequiresDecision(null), false);
+});
+
+test("conservative merge applies from its release version onward", () => {
+  assert.equal(usesConservativeMerge(CONSERVATIVE_MERGE_VERSION), true);
+  assert.equal(usesConservativeMerge("1.15.2"), false);
+  assert.equal(usesConservativeMerge("2.0.0"), true);
+  assert.equal(usesConservativeMerge("not-a-version"), false);
+});
+
+test("adjudication reroutes only cited in-scope decisions and never dismisses", () => {
+  const first = {
+    ...sampleFinding(),
+    reviewer_id: "worker-a",
+    fix_kind: "decision",
+    decision_required: true,
+  };
+  first.id = findingId(first);
+  const merged = mergeSignals([first], [], CONSERVATIVE);
+  assert.deepEqual(merged.unresolved_disagreements, [first.id]);
+  const within = applyAdjudication(merged, [
+    {
+      finding_id: first.id,
+      verdict: "within-approved-scope",
+      governing_criteria: [1],
+      fix_kind: "behavioral",
+      remedy: "Invalidate the cache after the write.",
+      rationale: "Criterion 1 requires fresh reads.",
+    },
+  ]);
+  assert.deepEqual(within.unresolved_disagreements, []);
+  assert.equal(within.findings[0].decision_required, false);
+  assert.equal(within.findings[0].owner, "review");
+  assert.equal(within.findings[0].disposition, "open");
+  assert.equal(within.findings[0].severity, first.severity);
+
+  const kept = applyAdjudication(mergeSignals([first], [], CONSERVATIVE), [
+    {
+      finding_id: first.id,
+      verdict: "decision-required",
+      question: "Which callers keep the old value?",
+      rationale: "No criterion decides it.",
+    },
+  ]);
+  assert.deepEqual(kept.unresolved_disagreements, [first.id]);
+  assert.equal(kept.findings[0].decision_required, true);
+  assert.equal(kept.findings[0].adjudication.question, "Which callers keep the old value?");
+});
