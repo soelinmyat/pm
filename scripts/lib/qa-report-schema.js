@@ -2192,7 +2192,8 @@ function validateNoSymlinkPath(evidenceRoot, candidate, at, issues) {
       add(
         issues,
         `${at}.path`,
-        `required evidence path component is unavailable: ${error.message}`
+        `required evidence path component is unavailable: ${error.message}`,
+        RETAINED_FILE_DRIFT
       );
       return false;
     }

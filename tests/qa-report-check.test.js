@@ -4317,3 +4317,13 @@ test("restart-qa puts the live QA back when archiving fails before its manifest"
   assert.ok(fs.existsSync(reportPath), "live QA was restored");
   assert.ok(fs.existsSync(big));
 });
+
+test("a deleted retained receipt is damage that restart-qa can archive", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath, outputPath } = restartableSession(repo);
+  fs.rmSync(outputPath);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  const result = restartQa({ sessionPath, commit: repo.head(), reason: "run-1 receipt deleted" });
+  assert.ok(result.integrity_issues.some((entry) => entry.code === "retained-file-drift"));
+});

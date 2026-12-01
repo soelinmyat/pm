@@ -17,7 +17,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readProjectInput, writeProjectJsonAtomic } = require("./project-file");
-const { acquireOwnedLock } = require("./owned-lock");
+const { withReleaseTransactionLock } = require("./release-transaction-lock");
 const { writeJsonAtomic } = require("./atomic-file");
 const { transactionIssues } = require("./release-transaction-schema");
 const { runGit } = require("../loop-git");
@@ -37,6 +37,7 @@ const MAX_ARCHIVED_FILE_BYTES = Math.max(MAX_QA_EVIDENCE_BYTES, MAX_QA_REPORT_BY
 const MAX_ARCHIVED_TOTAL_BYTES = MAX_QA_EVIDENCE_TOTAL_BYTES + MAX_QA_REPORT_BYTES;
 const MAX_ARCHIVED_FILES = 2000;
 const MAX_REPORTED_ISSUES = 20;
+const MAX_RESTARTS = 20;
 const PASSING = new Set(["pass", "pass-with-concerns"]);
 
 const digest = (bytes) => `sha256:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
@@ -172,13 +173,11 @@ function restartQa(options) {
   if (typeof options.reason !== "string" || !options.reason.trim() || options.reason.length > 2000)
     throw new Error("QA restart requires a bounded non-empty reason");
 
-  // Always hold the canonical release lock (creating its directory if needed)
-  // so transaction initialization and begin serialize with the restart.
+  // Always hold the canonical release lock so transaction creation, mutation
+  // and delivery begin serialize with the restart.
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   const transactionPath = path.join(root, transactionRelative);
-  fs.mkdirSync(path.dirname(transactionPath), { recursive: true, mode: 0o700 });
-  const release = acquireOwnedLock(`${transactionPath}.lock`, { attempts: 200, waitMs: 25 });
-  try {
+  return withReleaseTransactionLock(transactionPath, () => {
     if (fs.existsSync(transactionPath)) {
       const transaction = JSON.parse(
         readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString("utf8")
@@ -201,9 +200,7 @@ function restartQa(options) {
       sessionPath,
       withdrawEvidence: () => withdrawDeliveryEvidence(root, transactionRelative),
     });
-  } finally {
-    release();
-  }
+  });
 }
 
 // Withdraw delivery evidence bound before the restart so delivery must bind the
@@ -296,6 +293,8 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
     if (fs.existsSync(qaDirectory))
       throw new Error("QA restart found both live and archived QA directories; re-observe first");
   } else {
+    if ((session.routing.qa_restarts?.length || 0) >= MAX_RESTARTS)
+      throw new Error(`QA restart limit of ${MAX_RESTARTS} reached for this session`);
     // Integrity is judged on the live history. After an interrupted move the
     // live report is gone, which is itself damage.
     const issues = integrityIssues(
@@ -353,14 +352,15 @@ function restartLocked({ options, root, relative, directory, sessionPath, withdr
       manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
       if (manifestBytes.length > MAX_BYTES)
         throw new Error("QA restart manifest exceeds its byte budget");
+      writeProjectJsonAtomic(root, manifestRelative, manifest, {
+        replace: false,
+        fileMode: 0o600,
+        directoryMode: 0o700,
+      });
     } catch (error) {
-      rollback(error);
+      if (!fs.existsSync(path.join(root, manifestRelative))) rollback(error);
+      throw error;
     }
-    writeProjectJsonAtomic(root, manifestRelative, manifest, {
-      replace: false,
-      fileMode: 0o600,
-      directoryMode: 0o700,
-    });
   }
   const binding = { path: manifestRelative, sha256: digest(manifestBytes) };
   verifyArchivedFiles(root, binding, manifest);
