@@ -84,6 +84,8 @@ Resolve session paths with `deriveSessionSlug` from `scripts/lib/session-slug.js
 |---|---|
 | "I already inspected the diff while implementing." | Implementation context is not independent, structured review evidence. |
 | "This is only a small task." | Route may reduce physical reviewers, never evidence freshness or required logical coverage. |
+| "Capping each reviewer at two findings keeps the report in budget." | It throttles discovery to a few issues per round and multiplies rounds. Run an uncapped sweep first, then a formal round that states the budget without a count cap. |
+| "I fixed the line the reviewer cited." | Siblings that share the root cause surface next round. Fix the whole class in one set. |
 | "Reusing old results saves time." | Result bindings intentionally fail after any commit or diff change; the hash-bound freshness paths in `references/delta-supplement.md` are the only sanctioned exception. |
 | "A handoff to QA means Review failed." | Handoffs are non-overlapping ownership, not Review blockers. |
 | "One aggregate verdict is enough." | Each assigned lens needs its own clean/findings verdict and summary. |
@@ -93,6 +95,7 @@ Resolve session paths with `deriveSessionSlug` from `scripts/lib/session-slug.js
 
 - [ ] `runs/{run-id}/round-{N}/target.json`, every planned result, and the round report are preserved; a pass also publishes canonical `review/report.json`, plus `review/report.html` when presentation is required.
 - [ ] The user confirmed the implementation scope, or the Dev/RFC session supplies it.
+- [ ] When due (M+ or state/concurrency/external-effect risk, or after a failed round), an uncapped sweep ran and its triaged fixes are in the reviewed commit.
 - [ ] `review-check.js` passes against current HEAD and the authoritative remote base.
 - [ ] All applicable logical lenses have exact verdict coverage; disputes and decisions are explicit.
 - [ ] Review-owned blockers are resolved in a new complete round or the gate is reported failed/blocked.

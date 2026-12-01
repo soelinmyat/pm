@@ -105,6 +105,10 @@ Evidence locator forms:
 
 Required support by category is checked. Evidence files and line bounds must exist; deleted changed source is resolved from the frozen diff.
 
+## Exhaustive sweeps
+
+Sweep outputs under `.pm/dev-sessions/{slug}/review/sweeps/{commit}/` are advisory working notes. They are never bound into a target, result, report or gate, never satisfy a lens, and never reduce the formal round's coverage or freshness requirements. Formal reviewer prompts must not cap finding counts below the checker's limits; the round text budget limits the report, not discovery.
+
 ## Decisions
 
 `decisions.json` binds the same target/run/round. Each unique current finding decision contains `finding_id`, human `approver`, action, concrete rationale, and RFC 3339 timestamp. Actions are:
