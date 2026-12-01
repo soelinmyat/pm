@@ -743,7 +743,9 @@ test("re-merges ignore the system attributes file", () => {
   const repo = makeRepo();
   try {
     // A shell alias prints the environment Git hands its children.
-    const env = gitMergeExec(repo.dir, ["-c", "alias.showenv=!env", "showenv"]);
+    commitFile(repo, "README.md", "x\n", "init");
+    const head = repo.run("rev-parse", "HEAD");
+    const env = gitMergeExec(repo.dir, head, ["-c", "alias.showenv=!env", "showenv"]);
     assert.match(env, /^GIT_ATTR_NOSYSTEM=1$/m);
   } finally {
     fs.rmSync(repo.dir, { recursive: true, force: true });
@@ -809,5 +811,26 @@ test("a conflict resolution touching more than 500 paths is ineligible", () => {
     );
   } finally {
     fs.rmSync(repo.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("a re-merge reads attributes from the merge's first parent, not the checkout", () => {
+  const { isCleanBaseMerge } = require("../scripts/lib/review-freshness");
+  const { repo } = certifiedRepo();
+  try {
+    // Main adds a union attribute together with a conflicting edit. The
+    // branch's own attributes have no union, so the merge conflicted and was
+    // resolved by hand, even though the result happens to equal the union.
+    // Replayed with the checkout's attributes (now union) it would look clean.
+    const merge = mergeFromMain(
+      repo,
+      { ".gitattributes": "*.js merge=union\n", "src/app.js": "line1\nline2\nline3\nmain\n" },
+      { "src/app.js": "line1\nline2\nline3\nfeature\nmain\n" }
+    );
+    const main = repo.run("rev-parse", "main");
+    assert.equal(isCleanBaseMerge(repo.dir, merge, [main]), false);
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, false);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
   }
 });

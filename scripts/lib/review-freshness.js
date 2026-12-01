@@ -498,7 +498,12 @@ function baseMergeParents(root, commit, baseCommits) {
 
 // Exported for review-delta's `show`, which hands the reviewer these bytes.
 function remergeBytes(root, merge) {
-  return gitMergeExec(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
+  return gitMergeExec(
+    root,
+    commitParents(root, merge)[0],
+    trustedRemergeArgs("--binary", "--full-index", merge),
+    null
+  );
 }
 
 // Two clone-local inputs can change how Git re-merges and cannot be pinned by
@@ -530,7 +535,7 @@ function isCleanBaseMerge(root, commit, baseCommits) {
   const parents = baseMergeParents(root, commit, baseCommits);
   if (!parents || cloneMergeOverrides(root)) return false;
   try {
-    gitMergeExec(root, [
+    gitMergeExec(root, parents.first, [
       ...GIT_MERGE_TRUST_CONFIG,
       "merge-tree",
       "--write-tree",
@@ -568,7 +573,12 @@ function advanceThroughCleanBaseMerges(root, from, to, baseCommits, rejected = [
 // so only they count against the budget. Every touched path is still scoped.
 function computeRemergeDelta(root, merge) {
   const bytes = remergeBytes(root, merge);
-  const rawNumstat = gitMergeExec(root, trustedRemergeArgs("--numstat", "-z", merge), null);
+  const rawNumstat = gitMergeExec(
+    root,
+    commitParents(root, merge)[0],
+    trustedRemergeArgs("--numstat", "-z", merge),
+    null
+  );
   const rows = parseNumstat(rawNumstat);
   const priced = priceRows(rows, (row) => row.added);
   const codeLines = priced.codeLines;

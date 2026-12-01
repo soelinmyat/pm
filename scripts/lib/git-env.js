@@ -168,13 +168,25 @@ function gitExec(root, args, encoding = "utf8", input = undefined, extraEnv = {}
   });
 }
 
-// Re-merges read only the repository's tracked attributes: the system file is
-// switched off here, the user-wide one by GIT_MERGE_TRUST_CONFIG, and a merge
-// attribute in .git/info/attributes turns merge freshness off at the caller.
+// Re-merges read only the repository's tracked attributes, and read them from
+// history: `--attr-source` binds them to the replayed merge's first parent, so
+// the checkout's current .gitattributes cannot change a past merge's verdict.
+// The system file is switched off here, the user-wide one by
+// GIT_MERGE_TRUST_CONFIG, and a merge attribute in .git/info/attributes turns
+// merge freshness off at the caller. Git older than 2.40 rejects the option,
+// so the re-merge fails and the caller fails closed.
 const GIT_MERGE_TRUST_ENV = Object.freeze({ GIT_ATTR_NOSYSTEM: "1" });
 
-function gitMergeExec(root, args, encoding = "utf8") {
-  return gitExec(root, args, encoding, undefined, GIT_MERGE_TRUST_ENV);
+function gitMergeExec(root, attrSource, args, encoding = "utf8") {
+  if (typeof attrSource !== "string" || !/^[0-9a-f]{40,64}$/.test(attrSource))
+    throw new Error("a re-merge needs the commit its attributes come from");
+  return gitExec(
+    root,
+    [`--attr-source=${attrSource}`, ...args],
+    encoding,
+    undefined,
+    GIT_MERGE_TRUST_ENV
+  );
 }
 
 module.exports = {
