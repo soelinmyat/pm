@@ -217,7 +217,7 @@ function findingCard(finding) {
           .join(", ")}) — ${escapeHtml(finding.adjudication.rationale)}</p>`
       : `<p><strong>Adjudication:</strong> product decision required — ${escapeHtml(
           finding.adjudication.question
-        )}</p>`
+        )} Options: ${finding.adjudication.options.map((option) => escapeHtml(option)).join(" / ")}.</p>`
     : "";
   return `<article class="finding" data-review-finding-id="${escapeHtml(
     finding.id

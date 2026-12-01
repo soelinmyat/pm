@@ -332,6 +332,7 @@ function applyAdjudication(merged, verdicts) {
       finding.adjudication = {
         verdict: verdict.verdict,
         question: verdict.question,
+        options: [...verdict.options],
         rationale: verdict.rationale,
       };
     }

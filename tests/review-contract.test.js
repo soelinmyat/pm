@@ -640,6 +640,7 @@ test("adjudication reroutes only cited in-scope decisions and never dismisses", 
       finding_id: first.id,
       verdict: "decision-required",
       question: "Which callers keep the old value?",
+      options: ["Ship it in this release", "Defer it to the next release"],
       rationale: "No criterion decides it.",
     },
   ]);

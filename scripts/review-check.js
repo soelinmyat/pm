@@ -1751,7 +1751,7 @@ function adjudicatedQuestion(findings) {
     )
     .map((finding) =>
       finding.adjudication
-        ? `(${finding.id}) ${finding.adjudication.question}`
+        ? `(${finding.id}) ${finding.adjudication.question} Options: ${finding.adjudication.options.join(" / ")}.`
         : `(${finding.id}) Which behavior should ship for: ${questionText(finding.issue, 240)} (impact: ${questionText(finding.impact, 140)})?`
     );
   if (!questions.length) return null;
@@ -1764,8 +1764,9 @@ function adjudicatedQuestion(findings) {
 // evidence, not identity attestations. Their safety comes from what an
 // adjudication can do (reroute a decision to a blocker that must still be fixed
 // and re-reviewed, never retire one) and from the audit trail: the prompt must
-// carry every approved criterion and the full body of every adjudicated finding,
-// and the recorded verdicts must be exactly the ones the adjudicator returned.
+// carry exactly one canonical ADJUDICATION-INPUT line (see
+// adjudicationInputEnvelope for its fields), and the recorded verdicts must be
+// exactly the ones the adjudicator returned.
 function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues) {
   const adjudicator = object(value?.adjudicator) ? value.adjudicator : {};
   const roundRoot = reviewRoot ? `${reviewRoot}/round-${target.review_round}` : null;
@@ -1785,11 +1786,14 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
   if (files.prompt) {
     const prompt = files.prompt.bytes.toString("utf8");
     const envelope = adjudicationInputEnvelope(value, merged);
-    if (!envelope || !prompt.includes(envelope))
+    const blocks = prompt
+      .split(/\r?\n/)
+      .filter((line) => line.trimStart().startsWith("ADJUDICATION-INPUT"));
+    if (!envelope || blocks.length !== 1 || blocks[0].trim() !== envelope)
       add(
         issues,
         "adjudication.adjudicator.prompt",
-        "must contain the exact canonical adjudication input block (approved criteria plus each adjudicated finding's ID, issue, impact and every reviewer remedy)"
+        "must contain exactly one ADJUDICATION-INPUT line, equal to the canonical adjudication input block (approved criteria plus each adjudicated finding's ID, issue, impact and every reviewer remedy)"
       );
   }
   if (files.output) {
@@ -1808,8 +1812,10 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
   }
 }
 
-// The one structured block an adjudicator prompt must embed verbatim. Each
-// field has its own slot, so no required text can hide inside another field.
+// The one structured line an adjudicator prompt must embed verbatim, exactly
+// once: approved criteria plus, per adjudicated finding, its id, issue, impact
+// and every reviewer remedy. Each field has its own slot, so no required text
+// can hide inside another field.
 function adjudicationInputEnvelope(value, merged) {
   if (!Array.isArray(value?.acceptance_criteria) || !Array.isArray(value?.verdicts)) return null;
   const adjudicated = new Set(value.verdicts.map((item) => item?.finding_id));
@@ -1927,6 +1933,15 @@ function validateAdjudication(
     add(issues, "adjudication.verdicts", "must be a non-empty array");
     return [];
   }
+  const decisionCount = merged.findings.filter((finding) => finding.decision_required).length;
+  if (value.verdicts.length > Math.min(decisionCount, MAX_FINDINGS_PER_ROUND)) {
+    add(
+      issues,
+      "adjudication.verdicts",
+      "must not contain more verdicts than decision-required findings"
+    );
+    return [];
+  }
   const decisionIds = new Set(
     merged.findings.filter((finding) => finding.decision_required).map((finding) => finding.id)
   );
@@ -1943,7 +1958,7 @@ function validateAdjudication(
       verdict,
       within
         ? ["finding_id", "verdict", "governing_criteria", "fix_kind", "remedy", "rationale"]
-        : ["finding_id", "verdict", "question", "rationale"],
+        : ["finding_id", "verdict", "question", "options", "rationale"],
       at,
       issues
     );
@@ -1995,13 +2010,30 @@ function validateAdjudication(
         add(issues, `${at}.remedy`, "is required");
         valid = false;
       }
-    } else if (verdict.verdict === "decision-required" && !singleQuestion(verdict.question)) {
-      add(
-        issues,
-        `${at}.question`,
-        "must state exactly one product question, ending in a question mark, within 400 characters"
-      );
-      valid = false;
+    } else if (verdict.verdict === "decision-required") {
+      if (!singleQuestion(verdict.question)) {
+        add(
+          issues,
+          `${at}.question`,
+          "must state exactly one product question, ending in a question mark, within 400 characters"
+        );
+        valid = false;
+      }
+      const options = verdict.options;
+      if (
+        !Array.isArray(options) ||
+        options.length < 2 ||
+        options.length > 4 ||
+        options.some((option) => !text(option) || option.length > 200 || option.includes("?")) ||
+        new Set(options.map((option) => option.trim().toLowerCase())).size !== options.length
+      ) {
+        add(
+          issues,
+          `${at}.options`,
+          "must name 2-4 distinct concrete options, each at most 200 characters"
+        );
+        valid = false;
+      }
     }
     if (valid) accepted.push(verdict);
   }
