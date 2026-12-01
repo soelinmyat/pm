@@ -350,6 +350,16 @@ function predecessorRequiresDecision(report) {
   return (report?.findings || []).some((finding) => finding.decision_required === true);
 }
 
+// Whether a frozen predecessor report still carries decision authority into the
+// next round. Conservative targets: only a genuine decision-required finding.
+// Legacy targets keep their original dispute semantics.
+function predecessorDecisionPending(report, conservative) {
+  return conservative
+    ? predecessorRequiresDecision(report)
+    : (report?.unresolved_disagreements || []).length > 0 ||
+        (report?.findings || []).some((finding) => finding.decision_required || finding.disputed);
+}
+
 function agreedRemedies(signals, conservative = false) {
   const remedies = new Map();
   for (const signal of signals) {
@@ -536,6 +546,7 @@ module.exports = {
   severityRank,
   CONSERVATIVE_MERGE_VERSION,
   predecessorRequiresDecision,
+  predecessorDecisionPending,
   usesConservativeMerge,
   applyAdjudication,
   ADJUDICATION_VERDICTS,

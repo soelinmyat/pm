@@ -39,7 +39,7 @@ const {
   SEVERITIES,
   findingId,
   mergeSignals,
-  predecessorRequiresDecision,
+  predecessorDecisionPending,
   usesConservativeMerge,
   applyAdjudication,
   ADJUDICATION_VERDICTS,
@@ -104,6 +104,21 @@ const TARGET_SCHEMA_VERSION = 2;
 const REVIEW_HISTORY_LEDGER = Symbol("review-history-ledger");
 const MAX_REVIEW_HISTORY_BYTES = 64 * 1024 * 1024;
 
+// The adjudication's bound prompt/output files belong to the retained package too.
+function adjudicationDispatchPaths(root, adjudicationPath) {
+  if (!adjudicationPath) return [];
+  try {
+    const value = JSON.parse(
+      readProjectInput(root, adjudicationPath, MAX_JSON_BYTES).bytes.toString("utf8")
+    );
+    return ["prompt", "output"]
+      .map((name) => value?.adjudicator?.[name]?.path)
+      .filter((relative) => projectPath(relative));
+  } catch {
+    return [];
+  }
+}
+
 function checkReview(options) {
   options = {
     ...options,
@@ -120,6 +135,7 @@ function checkReview(options) {
     options.humanReportPath,
     options.decisionsPath,
     options.adjudicationPath,
+    ...adjudicationDispatchPaths(root, options.adjudicationPath),
     ...(options.resultPaths || []),
   ].filter(Boolean)) {
     const ledger = options[REVIEW_HISTORY_LEDGER];
@@ -669,13 +685,7 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
       }
       const previousDecisionRequired =
         recoveryRequiresAuthority(previousRecovery) ||
-        (!priorResolved &&
-          (conservativeMergeTarget(target)
-            ? predecessorRequiresDecision(value)
-            : (value.unresolved_disagreements || []).length > 0 ||
-              (value.findings || []).some(
-                (finding) => finding.decision_required || finding.disputed
-              )));
+        (!priorResolved && predecessorDecisionPending(value, conservativeMergeTarget(target)));
       if (
         target.recovery === undefined &&
         (recoveryRequiresAuthority(previousRecovery) ||
@@ -1769,14 +1779,15 @@ function adjudicatedQuestion(findings) {
 // exactly the ones the adjudicator returned.
 function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, issues) {
   const adjudicator = object(value?.adjudicator) ? value.adjudicator : {};
-  const roundRoot = reviewRoot ? `${reviewRoot}/round-${target.review_round}` : null;
   const files = {};
   for (const name of ["prompt", "output"]) {
     const bound = adjudicator[name];
     const label = `adjudication.adjudicator.${name}`;
     validateBindingShape(bound, label, issues);
     if (!object(bound) || !projectPath(bound.path)) continue;
-    const expected = roundRoot ? `${roundRoot}/adjudication/${name}.txt` : null;
+    const expected = reviewRoot
+      ? expectedReviewPath(reviewRoot, target.review_round, `adjudication-${name}`)
+      : null;
     if (expected && bound.path !== expected) add(issues, `${label}.path`, `must equal ${expected}`);
     const file = validateExactBinding(root, bound, label, issues);
     if (file && file.bytes.length > MAX_JSON_BYTES)
@@ -1786,10 +1797,9 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
   if (files.prompt) {
     const prompt = files.prompt.bytes.toString("utf8");
     const envelope = adjudicationInputEnvelope(value, merged);
-    const blocks = prompt
-      .split(/\r?\n/)
-      .filter((line) => line.trimStart().startsWith("ADJUDICATION-INPUT"));
-    if (!envelope || blocks.length !== 1 || blocks[0].trim() !== envelope)
+    const markers = prompt.split("ADJUDICATION-INPUT").length - 1;
+    const line = prompt.split(/\r?\n/).find((item) => item.includes("ADJUDICATION-INPUT"));
+    if (!envelope || markers !== 1 || line?.trim() !== envelope)
       add(
         issues,
         "adjudication.adjudicator.prompt",
@@ -2049,7 +2059,12 @@ function validateAdjudication(
     .reduce(
       (sum, verdict) =>
         sum +
-        [verdict.remedy, verdict.rationale, verdict.question]
+        [
+          verdict.remedy,
+          verdict.rationale,
+          verdict.question,
+          ...(Array.isArray(verdict.options) ? verdict.options : []),
+        ]
           .filter((item) => typeof item === "string")
           .reduce((total, item) => total + item.length, 0),
       0

@@ -12,7 +12,7 @@ const {
   allocateLenses,
   deriveLensApplicability,
   devReviewContext,
-  predecessorRequiresDecision,
+  predecessorDecisionPending,
   usesConservativeMerge,
 } = require("./lib/review-contract");
 const { MAX_CHANGED_FILE_BYTES, MAX_JSON_BYTES } = require("./lib/review-limits");
@@ -111,12 +111,7 @@ function buildReviewTarget(options) {
   const previousDecisionRequired =
     recoveryRequiresAuthority(priorTarget?.value?.recovery) ||
     (!priorResolution &&
-      (usesConservativeMerge(PLUGIN_VERSION)
-        ? predecessorRequiresDecision(priorLoaded?.value)
-        : (priorLoaded?.value?.unresolved_disagreements || []).length > 0 ||
-          (priorLoaded?.value?.findings || []).some(
-            (finding) => finding.decision_required || finding.disputed
-          )));
+      predecessorDecisionPending(priorLoaded?.value, usesConservativeMerge(PLUGIN_VERSION)));
   if (previousDecisionRequired && recovery === undefined)
     throw new Error(
       "unresolved predecessor decision authority requires a retained recovery diagnosis; use the trusted product-decision boundary rather than omitting the decision"

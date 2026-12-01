@@ -202,17 +202,12 @@ const COMPATIBLE_NATIVE_EVIDENCE_VERSIONS = new Map([
     "1.15.2",
     new Set([...Array.from({ length: 20 }, (_, i) => `1.14.${50 + i}`), "1.15.0", "1.15.1"]),
   ],
-  // Review dispute merging and adjudication do not change the native capture evidence format.
-  [
-    "1.16.0",
-    new Set([
-      ...Array.from({ length: 20 }, (_, i) => `1.14.${50 + i}`),
-      "1.15.0",
-      "1.15.1",
-      "1.15.2",
-    ]),
-  ],
 ]);
+// Review dispute merging and adjudication do not change the native capture evidence format.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.0",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.15.2"), "1.15.2"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
