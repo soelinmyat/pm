@@ -12,6 +12,8 @@ Create immutable `target.json` for the current committed diff and a reviewer pla
 
 ## How
 
+Before freezing a formal target, check whether an exhaustive sweep is due (see `02-dispatch.md` § Exhaustive sweep). If it is, run it per lens (it needs no target or allocation), commit its `fix` groups first (only under existing implementation authority; an advisory Review carries them instead), and then freeze the formal target at the resulting HEAD.
+
 When repository policy requires MCP coverage, read `${CLAUDE_PLUGIN_ROOT}/references/mcp-feature-coverage.md`. Include the current coverage report and test outputs in reviewer context. Check parity and non-applicability against the full diff and acceptance criteria in this same review round.
 
 1. Read `${CLAUDE_PLUGIN_ROOT}/references/browser-evidence-preflight.md` at target creation when HTML presentation may be needed. Inspect current browser methods/policy and the renderer evidence contract before relying on later captures. Plan the permitted collection route or supported fallback early; preserve structured/compact eligibility as checker-derived decisions rather than workarounds for missing browser capability. Retain bounded method context for unchanged retries; PM cannot override platform or cross-thread authorization. Resolve the session slug with the shared `deriveSessionSlug` helper from `scripts/lib/session-slug.js`. For example, `codex/pm-dev-workflow-proposal` resolves to `pm-dev-workflow-proposal`. Choose a stable kebab-case run ID only when no unfinished lineage exists for the bound Dev run and decision version. Store evidence under `.pm/dev-sessions/{slug}/review/runs/{RUN_ID}/round-{N}/`; never reuse a prior run or round directory, and never change `RUN_ID` to reset the remediation cap.
