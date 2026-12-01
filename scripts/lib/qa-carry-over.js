@@ -7,7 +7,6 @@
 // from the base. Any other commit between the QA commit and HEAD is new branch
 // work and needs a new QA run.
 
-const fs = require("node:fs");
 const { baseCommitCandidates, baseMergeParents, firstParentPath } = require("./review-freshness");
 
 const SHA_RE = /^[0-9a-f]{40,64}$/;
@@ -19,9 +18,12 @@ function sessionBaseRef(session) {
 }
 
 // The commit a QA report was produced at, or null when it cannot be read.
+// Goes through the canonical bounded reader, so an oversized or special file
+// is refused here exactly as the full report check would refuse it.
 function qaReportCommit(reportPath) {
   try {
-    const commit = JSON.parse(fs.readFileSync(reportPath, "utf8"))?.commit;
+    const { readCanonicalQaReport } = require("./qa-report-schema");
+    const commit = JSON.parse(readCanonicalQaReport(reportPath).toString("utf8"))?.commit;
     return typeof commit === "string" && SHA_RE.test(commit) ? commit : null;
   } catch {
     return null;

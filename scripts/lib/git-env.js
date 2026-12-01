@@ -109,9 +109,23 @@ function trustedDiffArgs(...args) {
 // hand-edited into the merge. Conflict-marker labels carry the parents' object
 // names, so abbreviation is pinned off; an abbreviation that grows with the
 // object database would otherwise drift a recorded hash with no content change.
+// Merge settings that change how Git re-merges two parents, pinned to Git's
+// defaults so a clone's own merge config cannot change a merge's verdict.
+const GIT_MERGE_TRUST_CONFIG = Object.freeze([
+  "-c",
+  "merge.conflictStyle=merge",
+  "-c",
+  "merge.renormalize=false",
+  "-c",
+  "merge.renames=true",
+  "-c",
+  "merge.directoryRenames=conflict",
+]);
+
 function trustedRemergeArgs(...args) {
   return [
     ...GIT_DIFF_TRUST_CONFIG,
+    ...GIT_MERGE_TRUST_CONFIG,
     "-c",
     "core.abbrev=no",
     "show",
@@ -147,6 +161,7 @@ module.exports = {
   GIT_ENV_KEYS_TO_CLEAR,
   GIT_DIFF_TRUST_CONFIG,
   GIT_DIFF_TRUST_FLAGS,
+  GIT_MERGE_TRUST_CONFIG,
   cleanGitEnv,
   gitExec,
   trustedDiffArgs,

@@ -197,7 +197,8 @@ function checkGateManifest(manifest, opts = {}) {
       currentCommit,
       manifestPath,
       issues,
-      manifest.gates
+      manifest.gates,
+      opts.authoritativeBaseCommit || null
     );
   }
 
@@ -302,7 +303,8 @@ function validateCanonicalDeliveryEvidence(
   currentCommit,
   manifestPath,
   issues,
-  gateRows
+  gateRows,
+  authoritativeBaseCommit = null
 ) {
   for (const gate of session.routing.required_gates) {
     if (!requestedGates.includes(gate)) {
@@ -336,7 +338,8 @@ function validateCanonicalDeliveryEvidence(
         currentRecords,
         currentCommit,
         manifestPath,
-        issues
+        issues,
+        authoritativeBaseCommit
       );
     }
   }
@@ -347,7 +350,8 @@ function validateCanonicalQaDeliveryEvidence(
   records,
   currentCommit,
   manifestPath,
-  issues
+  issues,
+  authoritativeBaseCommit = null
 ) {
   const passingTests = records.filter(
     (record) => record?.kind === "test" && record.exit_code === 0
@@ -380,7 +384,12 @@ function validateCanonicalQaDeliveryEvidence(
   const carried =
     reportCommit &&
     reportCommit !== currentCommit &&
-    qaCarriesOver({ session, fromCommit: reportCommit, toCommit: currentCommit }).ok;
+    qaCarriesOver({
+      session,
+      fromCommit: reportCommit,
+      toCommit: currentCommit,
+      authoritativeBaseCommit,
+    }).ok;
   const checked = checkQaReport({
     session,
     reportPath,

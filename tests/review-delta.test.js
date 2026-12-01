@@ -8,7 +8,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { buildCommand, checkCommand, parseArgs, recordCommand } = require("../scripts/review-delta");
+const {
+  buildCommand,
+  checkCommand,
+  parseArgs,
+  recordCommand,
+  showCommand,
+} = require("../scripts/review-delta");
 const { changedFileInventory } = require("../scripts/review-target");
 
 const REVIEW_DIR = ".pm/dev-sessions/example/review";
@@ -581,7 +587,7 @@ test("a conflicted merge from the base is reviewed over its resolution alone", (
     const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
     assert.equal(built.commit, head);
     assert.equal(built.merge_resolution, true);
-    assert.equal(built.review_command, `git show --remerge-diff ${head}`);
+    assert.match(built.review_command, / show --root /);
     assert.deepEqual(built.files, ["src/app.js"]);
     assert.ok(built.code_lines <= 2, `priced ${built.code_lines} lines`);
     const recorded = recordCommand({
@@ -647,5 +653,71 @@ test("an edit slipped into an otherwise clean base merge is priced and scoped", 
     assert.throws(() => buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR }), /src\/extra\.js/);
   } finally {
     fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("show prints the exact delta bytes the pending target hashes", () => {
+  const { repo } = certifiedRepo();
+  try {
+    const head = mergeFromMain(
+      repo,
+      { "src/app.js": "line1\nline2\nline3\nmain\n" },
+      { "src/app.js": "line1\nline2\nline3\nfeature\nmain\n" }
+    );
+    // A textconv driver in the clone must not change what the reviewer reads.
+    fs.writeFileSync(path.join(repo.dir, ".git/info/attributes"), "*.js diff=upper\n");
+    repo.run("config", "diff.upper.textconv", "tr a-z A-Z");
+    const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.match(built.review_command, / show --root /);
+    const pending = JSON.parse(fs.readFileSync(path.join(repo.dir, built.pending), "utf8"));
+    const shown = showCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).raw;
+    assert.equal(digest(shown), pending.source.delta_diff_sha256);
+    // The resolution kept both sides, so the delta removes only the markers.
+    assert.match(shown.toString("utf8"), /^-<<<<<<< /m);
+    assert.equal(head, pending.source.commit);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a conflict committed exactly as Git left it is not a clean merge", () => {
+  const { computeRemergeDelta, isCleanBaseMerge } = require("../scripts/lib/review-freshness");
+  const repo = makeRepo();
+  try {
+    commitFile(repo, "README.md", "base\n", "base");
+    repo.run("switch", "-q", "-c", "feature");
+    commitFile(repo, "tests/data.bin", Buffer.from([0, 1, 2, 3]), "feature binary");
+    repo.run("switch", "-q", "main");
+    commitFile(repo, "tests/data.bin", Buffer.from([0, 9, 9, 9]), "main binary");
+    repo.run("switch", "-q", "feature");
+    // Git keeps the provisional "ours" side of a binary conflict, so committing
+    // its merge result untouched leaves an empty remerge-diff.
+    const conflicted = spawnSync("git", ["merge-tree", "--write-tree", "feature", "main"], {
+      cwd: repo.dir,
+      encoding: "utf8",
+    });
+    assert.equal(conflicted.status, 1);
+    const tree = conflicted.stdout.split("\n")[0];
+    const merge = repo.run("commit-tree", tree, "-p", "feature", "-p", "main", "-m", "merge main");
+    const main = repo.run("rev-parse", "main");
+    assert.equal(isCleanBaseMerge(repo.dir, merge, [main]), false);
+    assert.match(computeRemergeDelta(repo.dir, merge).ineligible, /remerge-diff is empty/);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("an authoritative base replaces the local tracking ref", () => {
+  const { repo } = certifiedRepo();
+  const { remoteDir, tip } = withOrigin(repo);
+  try {
+    // The local tracking ref says main moved; the authoritative remote did not.
+    mergeFromMain(repo, { "src/other.js": "local only\n" });
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, true);
+    const verdict = checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR, base: tip });
+    assert.equal(verdict.ok, false);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+    fs.rmSync(remoteDir, { recursive: true, force: true });
   }
 });

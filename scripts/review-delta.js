@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 "use strict";
-const { matchesReviewDiff } = require("./lib/review-diff-identity");
+const { matchesReviewDiff, reviewDiffBytes } = require("./lib/review-diff-identity");
 
 // Bounded post-pass review supplements. After a canonical passed review, a
 // small follow-up fix (<= 50 changed code lines, files inside the certified
@@ -20,6 +20,8 @@ const { matchesReviewDiff } = require("./lib/review-diff-identity");
 //   record — bind one reviewer's structured result; a passing result becomes
 //            supplements/supplement-{N}.json, a failing one is preserved for
 //            audit and exits non-zero.
+//   show   — print the pending delta exactly as it is hashed and priced, so
+//            the reviewer reads the bytes that record certifies.
 //   check  — evaluate whether current HEAD is covered by the canonical pass
 //            through any sanctioned freshness path (exact binding, diff
 //            identity, or a valid delta chain). Exit 0 is the recertification
@@ -44,6 +46,7 @@ const {
   firstParentPath,
   isAncestor,
   isCleanBaseMerge,
+  remergeBytes,
   projectRelativeDir,
   readSupplements,
   rejectedDeltaStates,
@@ -171,10 +174,28 @@ function deltaFor(root, segment) {
     : computeDelta(root, segment.prior, segment.commit);
 }
 
-function reviewCommand(segment) {
-  return segment.remerge
-    ? `git show --remerge-diff ${segment.commit}`
-    : `git diff ${segment.prior}...${segment.commit}`;
+// The reviewer reads the delta through `show`, which renders it with the same
+// trusted arguments the hash and budget use; a plain `git diff` would honour
+// the clone's textconv and diff drivers and could show something else.
+function reviewCommand(root, reviewDir) {
+  return `node ${JSON.stringify(__filename)} show --root ${JSON.stringify(root)} --review-dir ${JSON.stringify(reviewDir)}`;
+}
+
+function showCommand(options) {
+  const root = path.resolve(options.root || process.cwd());
+  const { reviewDir } = loadCanonicalReview(root, options.reviewDir);
+  const pendingPath = `${reviewDir}/supplements/pending.json`;
+  if (!fs.existsSync(path.join(root, pendingPath)))
+    throw new Error("no pending delta target; run review-delta build first");
+  const pending = readContainedJson(root, pendingPath, "pending delta target").value;
+  const commit = pending?.source?.commit;
+  if (typeof commit !== "string" || typeof pending?.prior_commit !== "string")
+    throw new Error("pending delta target is malformed");
+  const raw =
+    pending.source.delta_mode === DELTA_MODE_REMERGE
+      ? remergeBytes(root, commit)
+      : reviewDiffBytes(root, `${pending.prior_commit}...${commit}`);
+  return { ok: true, raw };
 }
 
 function buildCommand(options) {
@@ -251,7 +272,7 @@ function buildCommand(options) {
       diff_format: delta.diff_format,
       ...(segment.remerge ? { delta_mode: DELTA_MODE_REMERGE } : {}),
     },
-    review_command: reviewCommand(segment),
+    review_command: reviewCommand(root, reviewDir),
     budget: {
       code_lines: delta.code_lines,
       max_code_lines: MAX_DELTA_CODE_LINES,
@@ -475,8 +496,10 @@ function parseArgs(argv) {
     if (value === undefined) throw new Error(`${arg} requires a value`);
     out[key] = value;
   }
-  if (!new Set(["build", "record", "check"]).has(out.command))
-    throw new Error("usage: review-delta.js <build|record|check> --review-dir <path> [options]");
+  if (!new Set(["build", "record", "show", "check"]).has(out.command))
+    throw new Error(
+      "usage: review-delta.js <build|record|show|check> --review-dir <path> [options]"
+    );
   if (!out.reviewDir) throw new Error("--review-dir is required");
   if (out.command === "record" && !out.result) throw new Error("record requires --result");
   return out;
@@ -491,8 +514,17 @@ function main() {
     return 2;
   }
   try {
-    const handlers = { build: buildCommand, record: recordCommand, check: checkCommand };
+    const handlers = {
+      build: buildCommand,
+      record: recordCommand,
+      show: showCommand,
+      check: checkCommand,
+    };
     const outcome = handlers[options.command](options);
+    if (outcome.raw) {
+      process.stdout.write(outcome.raw);
+      return 0;
+    }
     process.stdout.write(
       options.json ? `${JSON.stringify(outcome, null, 2)}\n` : `${formatText(outcome)}\n`
     );
@@ -512,6 +544,13 @@ function formatText(outcome) {
     .join("\n");
 }
 
-module.exports = { buildCommand, checkCommand, parseArgs, recordCommand, validateResult };
+module.exports = {
+  buildCommand,
+  checkCommand,
+  parseArgs,
+  recordCommand,
+  showCommand,
+  validateResult,
+};
 
 if (require.main === module) process.exitCode = main();

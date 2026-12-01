@@ -127,15 +127,16 @@ function checkReview(options) {
   const warnings = [];
   // Later rounds recursively validate their frozen predecessors. Bound the
   // entire retained JSON/HTML package, not 50 independent per-round budgets.
-  // Inputs read here are kept for this check so the adjudication and its
-  // dispatch files are read once and reused for parsing and hashing.
+  // The adjudication and its dispatch files are kept for this check so they
+  // are read once and reused for parsing and hashing. Other inputs are only
+  // charged here; holding their bytes too would double the package in memory.
   const loadedInputs = new Map();
-  const charge = (relative) => {
+  const charge = (relative, keep = false) => {
     const ledger = options[REVIEW_HISTORY_LEDGER];
     if (ledger.paths.has(relative)) return true;
     try {
       const input = readProjectInput(root, relative, MAX_JSON_BYTES);
-      loadedInputs.set(relative, input);
+      if (keep) loadedInputs.set(relative, input);
       ledger.paths.add(relative);
       ledger.bytes += input.bytes.length;
       if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) {
@@ -162,9 +163,10 @@ function checkReview(options) {
     options.adjudicationPath,
     ...(options.resultPaths || []),
   ].filter(Boolean))
-    if (!charge(relative)) return { ok: false, issues, report: null };
+    if (!charge(relative, relative === options.adjudicationPath))
+      return { ok: false, issues, report: null };
   for (const relative of adjudicationDispatchPaths(loadedInputs.get(options.adjudicationPath)))
-    if (!charge(relative)) return { ok: false, issues, report: null };
+    if (!charge(relative, true)) return { ok: false, issues, report: null };
   const targetFile = readJson(root, options.targetPath, "target", issues);
   if (!targetFile) return { ok: false, issues, report: null };
   const target = targetFile.value;
@@ -1824,9 +1826,8 @@ function validateAdjudicatorDispatch(
     // remove that one line and then reject the marker anywhere else.
     const lines = prompt.split(/\r?\n/);
     const canonical = envelope ? lines.filter((item) => item.trim() === envelope).length : 0;
-    const remainder = envelope
-      ? lines.filter((item, index) => index !== lines.findIndex((row) => row.trim() === envelope))
-      : lines;
+    const canonicalIndex = envelope ? lines.findIndex((row) => row.trim() === envelope) : -1;
+    const remainder = lines.filter((item, index) => index !== canonicalIndex);
     if (
       !envelope ||
       canonical !== 1 ||
@@ -2674,8 +2675,10 @@ function singleQuestion(value) {
   if (!text(value) || value.length > 400 || /[\r\n]/.test(value)) return false;
   const trimmed = value.trim();
   if (!trimmed.endsWith("?") || (trimmed.match(/\?/g) || []).length !== 1) return false;
-  // One sentence: no sentence-ending punctuation followed by more text first.
-  return !/[.!;:]\s+\S/.test(trimmed.slice(0, -1));
+  // One sentence: no exclamation, and no full stop followed by a new
+  // capitalised sentence. Colons, semicolons and abbreviations ("e.g. the")
+  // stay inside one question.
+  return !/!|\.\s+[A-Z]/.test(trimmed.slice(0, -1));
 }
 
 function boundTargetGeneratorVersion(value, minimum = "1.13.22") {

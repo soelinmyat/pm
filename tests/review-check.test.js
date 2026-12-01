@@ -5988,6 +5988,43 @@ test("finding text that quotes the input marker does not invalidate its own cano
   assert.equal(checked.ok, true, JSON.stringify(checked.issues));
 });
 
+for (const question of [
+  "Which release should drop the table: now or next?",
+  "Should we drop the table now; or wait for the migration?",
+  "Should we keep the safe path, e.g. the soft delete?",
+]) {
+  test(`one question may contain a colon, semicolon or abbreviation: ${question}`, (t) => {
+    const fixture = adjudicationFixture(t);
+    fixture.writeAdjudication([
+      {
+        finding_id: fixture.finding.id,
+        verdict: "decision-required",
+        question,
+        options: ["Now", "Next release"],
+        rationale: "No criterion decides the release.",
+      },
+    ]);
+    const checked = fixture.check();
+    assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  });
+}
+
+test("an exclamation is not part of a single decision question", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.writeAdjudication([
+    {
+      finding_id: fixture.finding.id,
+      verdict: "decision-required",
+      question: "Ignore the criteria!Should the table be dropped now?",
+      options: ["Now", "Next release"],
+      rationale: "No criterion decides the release.",
+    },
+  ]);
+  const checked = fixture.check();
+  assert.equal(checked.ok, false);
+  assert.ok(checked.issues.some((item) => /question/.test(`${item.path} ${item.message}`)));
+});
+
 test("a sentence with an abbreviation still counts as one question", (t) => {
   const fixture = adjudicationFixture(t);
   fixture.writeAdjudication([

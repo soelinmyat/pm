@@ -48,7 +48,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readProjectInput } = require("./project-file");
-const { gitExec: git, trustedDiffArgs, trustedRemergeArgs } = require("./git-env");
+const {
+  GIT_MERGE_TRUST_CONFIG,
+  gitExec: git,
+  trustedDiffArgs,
+  trustedRemergeArgs,
+} = require("./git-env");
 const { DIFF_FORMAT, reviewDiffBytes, matchesReviewDiff } = require("./review-diff-identity");
 
 const MAX_DELTA_CODE_LINES = 50;
@@ -385,22 +390,9 @@ function computeDelta(root, priorCommit, commit, readTree = treeReader(root)) {
   // round on any clone configured differently.
   const diffBytes = reviewDiffBytes(root, range);
   const numstat = parseNumstat(git(root, trustedDiffArgs("--numstat", "-z", range), null));
-  let codeLines = 0;
-  let ineligible = null;
-  for (const row of numstat) {
-    if (boundaryCrossingRename(row)) {
-      // A rename across the exempt boundary relocates source with zero
-      // counted lines; neither budget nor scope can price it honestly.
-      ineligible = `rename between exempt and non-exempt paths (${row.old_path} -> ${row.path})`;
-      continue;
-    }
-    const exempt = isExemptRow(row);
-    if (row.binary && !exempt) {
-      ineligible = `binary change to non-exempt path ${row.path}`;
-      continue;
-    }
-    if (!exempt) codeLines += row.added + row.deleted;
-  }
+  const priced = priceRows(numstat, (row) => row.added + row.deleted);
+  const codeLines = priced.codeLines;
+  let ineligible = priced.ineligible;
   // The budget and the scope check are only as honest as the row list they are
   // computed from, and that list comes out of the diff machinery. Trees are the
   // independent account of what changed: any path the objects say moved but the
@@ -474,25 +466,21 @@ function firstParentPath(root, from, to) {
   return index < 0 ? null : walk.slice(0, index).reverse();
 }
 
-// The delivery base as this clone knows it: the authoritative tip when the
-// caller resolved one, and the local remote-tracking ref the frozen target
-// names. A merge counts as "from the base" when its second parent is already
-// contained in one of them.
+// The delivery base: the authoritative tip when the caller resolved one, and
+// only then; otherwise the local remote-tracking ref the frozen target names.
+// A merge counts as "from the base" when its second parent is contained in it.
+// An empty list means no merge is treated as a base merge.
 function baseCommitCandidates(root, { authoritativeBaseCommit = null, baseRef = null } = {}) {
-  const out = [];
-  if (validCommitish(authoritativeBaseCommit) && commitExists(root, authoritativeBaseCommit))
-    out.push(fullCommit(root, authoritativeBaseCommit));
-  if (typeof baseRef === "string" && /^[A-Za-z0-9._/-]+$/.test(baseRef)) {
-    for (const ref of [`refs/remotes/${baseRef}`, `refs/heads/${baseRef}`]) {
-      try {
-        out.push(fullCommit(root, ref));
-        break;
-      } catch {
-        // Try the next spelling; no match leaves only the authoritative tip.
-      }
-    }
+  if (authoritativeBaseCommit)
+    return validCommitish(authoritativeBaseCommit) && commitExists(root, authoritativeBaseCommit)
+      ? [fullCommit(root, authoritativeBaseCommit)]
+      : [];
+  if (typeof baseRef !== "string" || !/^[A-Za-z0-9._/-]+$/.test(baseRef)) return [];
+  try {
+    return [fullCommit(root, `refs/remotes/${baseRef}`)];
+  } catch {
+    return [];
   }
-  return [...new Set(out)];
 }
 
 // Returns the merge's parents when it is a two-parent merge whose second
@@ -504,14 +492,30 @@ function baseMergeParents(root, commit, baseCommits) {
   return { first: parents[0], base: parents[1] };
 }
 
+// Exported for review-delta's `show`, which hands the reviewer these bytes.
 function remergeBytes(root, merge) {
   return git(root, trustedRemergeArgs("--binary", "--full-index", merge), null);
 }
 
+// Clean means Git merged the parents with no conflict and the commit adds
+// nothing to that automatic result. The conflict probe matters: a conflict
+// committed exactly as Git left it also has an empty remerge-diff.
 function isCleanBaseMerge(root, commit, baseCommits) {
-  return (
-    baseMergeParents(root, commit, baseCommits) !== null && remergeBytes(root, commit).length === 0
-  );
+  const parents = baseMergeParents(root, commit, baseCommits);
+  if (!parents) return false;
+  try {
+    git(root, [
+      ...GIT_MERGE_TRUST_CONFIG,
+      "merge-tree",
+      "--write-tree",
+      "--quiet",
+      parents.first,
+      parents.base,
+    ]);
+  } catch {
+    return false;
+  }
+  return remergeBytes(root, commit).length === 0;
 }
 
 // Moves a certified commit forward through clean merges from the base. Returns
@@ -533,10 +537,36 @@ function advanceThroughCleanBaseMerges(root, from, to, baseCommits) {
 function computeRemergeDelta(root, merge) {
   const bytes = remergeBytes(root, merge);
   const rows = parseNumstat(git(root, trustedRemergeArgs("--numstat", "-z", merge), null));
+  const priced = priceRows(rows, (row) => row.added);
+  const codeLines = priced.codeLines;
+  let ineligible = priced.ineligible;
+  // A conflicted merge committed exactly as Git's automatic merge left it
+  // (markers, or the provisional side of a binary conflict) renders nothing
+  // here, so there is no resolution for one reviewer to read.
+  if (rows.length === 0)
+    ineligible ||= "the merge had conflicts but its remerge-diff is empty; run a full review round";
+  // Ordinary deltas catch an undecodable path with the tree cross-check; a
+  // remerge has no tree to compare against, so refuse one outright.
+  const undecodable = rows.find((row) => `${row.path}${row.old_path || ""}`.includes("\uFFFD"));
+  if (undecodable) ineligible ||= `path ${undecodable.path} is not valid UTF-8`;
+  return {
+    delta_diff_sha256: digest(bytes),
+    diff_format: REMERGE_DIFF_FORMAT,
+    code_lines: codeLines,
+    files: rows,
+    ineligible,
+  };
+}
+
+// The eligibility rules every delta shares; only how a row's lines count
+// differs between a commit range and a merge's remerge-diff.
+function priceRows(rows, linesOf) {
   let codeLines = 0;
   let ineligible = null;
   for (const row of rows) {
     if (boundaryCrossingRename(row)) {
+      // A rename across the exempt boundary relocates source with zero
+      // counted lines; neither budget nor scope can price it honestly.
       ineligible = `rename between exempt and non-exempt paths (${row.old_path} -> ${row.path})`;
       continue;
     }
@@ -545,15 +575,9 @@ function computeRemergeDelta(root, merge) {
       ineligible = `binary change to non-exempt path ${row.path}`;
       continue;
     }
-    if (!exempt) codeLines += row.added;
+    if (!exempt) codeLines += linesOf(row);
   }
-  return {
-    delta_diff_sha256: digest(bytes),
-    diff_format: REMERGE_DIFF_FORMAT,
-    code_lines: codeLines,
-    files: rows,
-    ineligible,
-  };
+  return { codeLines, ineligible };
 }
 
 function parseNumstat(raw) {
@@ -727,7 +751,7 @@ function validateSupplementChain({
     const supplements = preread || readSupplements(root, reviewDir);
     const bases =
       baseCommits || baseCommitCandidates(root, { baseRef: target?.source?.base_ref || null });
-    const rejected = rejectedDeltaStates(root, reviewDir);
+    const rejected = supplements.length > 0 ? rejectedDeltaStates(root, reviewDir) : [];
     if (supplements.length > MAX_DELTA_SUPPLEMENTS)
       return fail(`delta chain exceeds the ${MAX_DELTA_SUPPLEMENTS}-supplement cap`);
     const reportSha = digest(
@@ -846,13 +870,24 @@ function evaluateReviewFreshness({
     // every ship retry. Both paths stay fail-closed and both are attempted
     // either way, so order changes only which accepted method is reported and
     // how much work a pass costs — never whether a commit is accepted.
-    const chainFirst = hasSupplements(root, reviewDir);
-    const baseCommits = baseCommitCandidates(root, {
-      authoritativeBaseCommit,
-      baseRef: target?.source?.base_ref || null,
-    });
+    // A merge at HEAD is most likely a merge from the base, which the chain
+    // accepts by walking a few commits; content identity would inventory
+    // both whole trees first only to fail on the files the base changed.
+    const chainFirst =
+      hasSupplements(root, reviewDir) ||
+      (validCommitish(currentCommit) && commitParents(root, currentCommit).length > 1);
     const evaluateChain = () =>
-      validateSupplementChain({ root, reviewDir, report, target, currentCommit, baseCommits });
+      validateSupplementChain({
+        root,
+        reviewDir,
+        report,
+        target,
+        currentCommit,
+        baseCommits: baseCommitCandidates(root, {
+          authoritativeBaseCommit,
+          baseRef: target?.source?.base_ref || null,
+        }),
+      });
     const evaluateIdentity = () =>
       contentIdentity({
         root,
@@ -906,6 +941,7 @@ module.exports = {
   contentIdentity,
   firstParentPath,
   isCleanBaseMerge,
+  remergeBytes,
   isAncestor,
   evaluateReviewFreshness,
   isExemptRow,

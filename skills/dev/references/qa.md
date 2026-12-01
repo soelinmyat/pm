@@ -932,7 +932,7 @@ base), and verification reruns the tests at HEAD. Recertify QA with one passing
 report's own commit (`--commit <report commit>`), through `dev-session
 recertify`. No new run is counted and the history anchors are unchanged. Any
 other commit in between, such as a fix or a merge of a non-base branch, still
-needs a new QA candidate.
+needs a new QA candidate. The walk looks back at most 200 first-parent commits.
 
 For a schema-v3 session that predates immutable anchors, do not edit
 `session.json`. Audit the existing accepted report with
