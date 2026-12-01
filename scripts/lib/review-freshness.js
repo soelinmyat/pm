@@ -536,7 +536,8 @@ function advanceThroughCleanBaseMerges(root, from, to, baseCommits) {
 // so only they count against the budget. Every touched path is still scoped.
 function computeRemergeDelta(root, merge) {
   const bytes = remergeBytes(root, merge);
-  const rows = parseNumstat(git(root, trustedRemergeArgs("--numstat", "-z", merge), null));
+  const rawNumstat = git(root, trustedRemergeArgs("--numstat", "-z", merge), null);
+  const rows = parseNumstat(rawNumstat);
   const priced = priceRows(rows, (row) => row.added);
   const codeLines = priced.codeLines;
   let ineligible = priced.ineligible;
@@ -547,8 +548,8 @@ function computeRemergeDelta(root, merge) {
     ineligible ||= "the merge had conflicts but its remerge-diff is empty; run a full review round";
   // Ordinary deltas catch an undecodable path with the tree cross-check; a
   // remerge has no tree to compare against, so refuse one outright.
-  const undecodable = rows.find((row) => `${row.path}${row.old_path || ""}`.includes("\uFFFD"));
-  if (undecodable) ineligible ||= `path ${undecodable.path} is not valid UTF-8`;
+  if (!Buffer.from(rawNumstat.toString("utf8"), "utf8").equals(rawNumstat))
+    ineligible ||= "the merge touches a path that is not valid UTF-8";
   return {
     delta_diff_sha256: digest(bytes),
     diff_format: REMERGE_DIFF_FORMAT,
@@ -754,18 +755,21 @@ function validateSupplementChain({
     const rejected = supplements.length > 0 ? rejectedDeltaStates(root, reviewDir) : [];
     if (supplements.length > MAX_DELTA_SUPPLEMENTS)
       return fail(`delta chain exceeds the ${MAX_DELTA_SUPPLEMENTS}-supplement cap`);
-    const reportSha = digest(
-      readProjectInput(
-        root,
-        `${projectRelativeDir(root, reviewDir)}/report.json`,
-        MAX_SUPPLEMENT_JSON_BYTES
-      ).bytes
-    );
     const frozenCommit = target?.source?.commit || report?.source?.commit;
     if (!validCommitish(frozenCommit)) return fail("frozen report commit is missing");
     if (!validCommitish(currentCommit)) return fail("current commit is not a valid object name");
     const certified = certifiedPathSet(target);
     if (certified.size === 0) return fail("frozen target has no certified changed files");
+    const reportSha =
+      supplements.length === 0
+        ? null
+        : digest(
+            readProjectInput(
+              root,
+              `${projectRelativeDir(root, reviewDir)}/report.json`,
+              MAX_SUPPLEMENT_JSON_BYTES
+            ).bytes
+          );
     let prior = frozenCommit;
     let cleanMerges = 0;
     const advance = (to) => {

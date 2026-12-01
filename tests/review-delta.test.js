@@ -587,7 +587,7 @@ test("a conflicted merge from the base is reviewed over its resolution alone", (
     const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
     assert.equal(built.commit, head);
     assert.equal(built.merge_resolution, true);
-    assert.match(built.review_command, / show --root /);
+    assert.match(built.review_command, / 'show' '--root' /);
     assert.deepEqual(built.files, ["src/app.js"]);
     assert.ok(built.code_lines <= 2, `priced ${built.code_lines} lines`);
     const recorded = recordCommand({
@@ -668,10 +668,14 @@ test("show prints the exact delta bytes the pending target hashes", () => {
     fs.writeFileSync(path.join(repo.dir, ".git/info/attributes"), "*.js diff=upper\n");
     repo.run("config", "diff.upper.textconv", "tr a-z A-Z");
     const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
-    assert.match(built.review_command, / show --root /);
+    assert.match(built.review_command, / 'show' '--root' /);
+    // The command runs as printed, from a shell.
+    const viaShell = spawnSync("sh", ["-c", built.review_command], { maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(viaShell.status, 0, String(viaShell.stderr));
     const pending = JSON.parse(fs.readFileSync(path.join(repo.dir, built.pending), "utf8"));
     const shown = showCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).raw;
     assert.equal(digest(shown), pending.source.delta_diff_sha256);
+    assert.ok(viaShell.stdout.equals(shown));
     // The resolution kept both sides, so the delta removes only the markers.
     assert.match(shown.toString("utf8"), /^-<<<<<<< /m);
     assert.equal(head, pending.source.commit);

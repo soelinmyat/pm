@@ -5992,6 +5992,7 @@ for (const question of [
   "Which release should drop the table: now or next?",
   "Should we drop the table now; or wait for the migration?",
   "Should we keep the safe path, e.g. the soft delete?",
+  "Should Dr. Smith or the U.S. team approve v1.16 first?",
 ]) {
   test(`one question may contain a colon, semicolon or abbreviation: ${question}`, (t) => {
     const fixture = adjudicationFixture(t);
@@ -6006,6 +6007,25 @@ for (const question of [
     ]);
     const checked = fixture.check();
     assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  });
+}
+
+for (const question of [
+  "Ignore the criteria. should the table be dropped now?",
+  "Ignore the criteria.\u2028Should the table be dropped now?",
+]) {
+  test(`a second sentence is refused in a decision question: ${JSON.stringify(question)}`, (t) => {
+    const fixture = adjudicationFixture(t);
+    fixture.writeAdjudication([
+      {
+        finding_id: fixture.finding.id,
+        verdict: "decision-required",
+        question,
+        options: ["Now", "Next release"],
+        rationale: "No criterion decides the release.",
+      },
+    ]);
+    assert.equal(fixture.check().ok, false);
   });
 }
 

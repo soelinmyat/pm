@@ -177,8 +177,14 @@ function deltaFor(root, segment) {
 // The reviewer reads the delta through `show`, which renders it with the same
 // trusted arguments the hash and budget use; a plain `git diff` would honour
 // the clone's textconv and diff drivers and could show something else.
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
 function reviewCommand(root, reviewDir) {
-  return `node ${JSON.stringify(__filename)} show --root ${JSON.stringify(root)} --review-dir ${JSON.stringify(reviewDir)}`;
+  return [process.execPath, __filename, "show", "--root", root, "--review-dir", reviewDir]
+    .map(shellQuote)
+    .join(" ");
 }
 
 function showCommand(options) {
@@ -195,6 +201,9 @@ function showCommand(options) {
     pending.source.delta_mode === DELTA_MODE_REMERGE
       ? remergeBytes(root, commit)
       : reviewDiffBytes(root, `${pending.prior_commit}...${commit}`);
+  // Refuse to hand the reviewer bytes that record would then reject.
+  if (digest(raw) !== pending.source.delta_diff_sha256)
+    throw new Error("delta diff bytes drifted after build; rebuild the pending delta target");
   return { ok: true, raw };
 }
 
@@ -345,7 +354,18 @@ function recordCommand(options) {
   const pendingPath = `${reviewDir}/supplements/pending.json`;
   if (!fs.existsSync(path.join(root, pendingPath)))
     throw new Error("no pending delta target; run review-delta build first");
-  const pending = readContainedJson(root, pendingPath, "pending delta target").value;
+  const pendingRead = readContainedJson(root, pendingPath, "pending delta target");
+  const pending = pendingRead.value;
+  // Remove only the pending target this record consumed; a build that has
+  // since written the next one keeps it.
+  const consumePending = () => {
+    const absolute = path.join(root, pendingPath);
+    try {
+      if (fs.readFileSync(absolute).equals(pendingRead.bytes)) fs.rmSync(absolute);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  };
   if (pending?.kind !== PENDING_KIND || pending?.schema_version !== 1)
     throw new Error("pending delta target is malformed");
   const head = git(root, ["rev-parse", "HEAD"]);
@@ -399,7 +419,7 @@ function recordCommand(options) {
     if (fs.existsSync(path.join(root, file)))
       throw new Error(`supplement-${pending.chain_index}.json already exists; never overwrite`);
     writeProjectJsonAtomic(root, file, supplement, { replace: false, maxBytes: MAX_JSON_BYTES });
-    fs.rmSync(path.join(root, pendingPath));
+    consumePending();
     return {
       ok: true,
       outcome,
@@ -410,7 +430,7 @@ function recordCommand(options) {
   }
   const rejected = `${reviewDir}/supplements/rejected-${commit.slice(0, 12)}-${Date.now()}.json`;
   writeProjectJsonAtomic(root, rejected, supplement, { replace: false, maxBytes: MAX_JSON_BYTES });
-  fs.rmSync(path.join(root, pendingPath));
+  consumePending();
   return {
     ok: false,
     outcome,

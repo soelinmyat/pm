@@ -924,7 +924,8 @@ delivery gates require exact count, identity, and report-byte equality.
 
 A passing QA report still stands when every first-parent commit between its
 commit and HEAD is a merge whose second parent is already on the delivery base
-(`origin/{default_branch}`, or the authoritative tip). The base brought in code
+(the authoritative tip when one is known, else the delivery remote's
+tracking ref for the default branch). The base brought in code
 that passed its own delivery, Review certifies any conflict resolution on its
 own (`skills/review/references/delta-supplement.md` § Merges from the delivery
 base), and verification reruns the tests at HEAD. Recertify QA with one passing

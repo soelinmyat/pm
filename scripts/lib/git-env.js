@@ -120,6 +120,14 @@ const GIT_MERGE_TRUST_CONFIG = Object.freeze([
   "merge.renames=true",
   "-c",
   "merge.directoryRenames=conflict",
+  // A clone-wide union or ours driver would turn real conflicts into clean
+  // merges, and the rename limits decide which renames are detected at all.
+  "-c",
+  "merge.default=text",
+  "-c",
+  "merge.renameLimit=7000",
+  "-c",
+  "diff.renameLimit=1000",
 ]);
 
 function trustedRemergeArgs(...args) {

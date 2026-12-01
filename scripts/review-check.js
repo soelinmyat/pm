@@ -2671,14 +2671,21 @@ function questionText(value, limit) {
 }
 
 // The question reaches a person verbatim, so it must be one bounded question.
+// A full stop ends a sentence unless the word before it is an abbreviation,
+// an initialism or a version: "e.g.", "Dr.", "U.S.", "v1.16".
+const ABBREVIATION_RE = /^(?:[A-Z][a-z]{0,2}|(?:[A-Za-z]\.)+[A-Za-z]?|v?\d+(?:\.\d+)*|etc|vs)$/;
+
 function singleQuestion(value) {
-  if (!text(value) || value.length > 400 || /[\r\n]/.test(value)) return false;
+  // \p{Cc} covers tabs and line breaks; U+2028/2029 are Unicode line breaks.
+  if (!text(value) || value.length > 400 || /[\p{Cc}\u2028\u2029]/u.test(value)) return false;
   const trimmed = value.trim();
   if (!trimmed.endsWith("?") || (trimmed.match(/\?/g) || []).length !== 1) return false;
-  // One sentence: no exclamation, and no full stop followed by a new
-  // capitalised sentence. Colons, semicolons and abbreviations ("e.g. the")
-  // stay inside one question.
-  return !/!|\.\s+[A-Z]/.test(trimmed.slice(0, -1));
+  const body = trimmed.slice(0, -1);
+  if (body.includes("!")) return false;
+  // Every full stop followed by more text must close an abbreviation.
+  for (const match of body.matchAll(/(\S+)\.(?=\s|$)/g))
+    if (!ABBREVIATION_RE.test(match[1])) return false;
+  return true;
 }
 
 function boundTargetGeneratorVersion(value, minimum = "1.13.22") {
