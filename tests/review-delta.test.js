@@ -344,7 +344,11 @@ test("review-delta record validates the reviewer result shape and binding drift"
       /reviewer result is invalid/
     );
 
-    commitFile(repo, "src/app.js", "line1\nline2\nline3\nfeature\nfix\nmore\n", "moved HEAD");
+    // Rewriting the built commit away leaves the pending target describing
+    // content HEAD no longer carries. A HEAD that merely moved forward past it
+    // is fine: the pending commit is still part of its history.
+    repo.run("reset", "-q", "--hard", "HEAD~1");
+    commitFile(repo, "src/app.js", "line1\nline2\nline3\nfeature\nother fix\n", "rewritten");
     fs.writeFileSync(
       resultFile,
       JSON.stringify({
@@ -361,7 +365,7 @@ test("review-delta record validates the reviewer result shape and binding drift"
           reviewDir: REVIEW_DIR,
           result: ".pm/reviewer-result.json",
         }),
-      /HEAD moved after build/
+      /HEAD no longer contains the pending delta commit/
     );
   } finally {
     fs.rmSync(repo.dir, { recursive: true, force: true });
@@ -516,5 +520,132 @@ test("review-delta check refuses a --base when the remote no longer matches the 
   } finally {
     fs.rmSync(repo.dir, { recursive: true, force: true });
     fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+});
+
+// Advances main with `change`, records it as the local origin/main tracking
+// ref, and merges it into the feature branch. A conflicted merge is resolved
+// with `resolution` (path -> content) before committing.
+function mergeFromMain(repo, change, resolution = null) {
+  repo.run("switch", "-q", "main");
+  for (const [file, content] of Object.entries(change))
+    commitFile(repo, file, content, `main ${file}`);
+  repo.run("update-ref", "refs/remotes/origin/main", "main");
+  repo.run("switch", "-q", "feature");
+  const merged = spawnSync("git", ["merge", "-q", "--no-edit", "main"], {
+    cwd: repo.dir,
+    encoding: "utf8",
+  });
+  if (merged.status !== 0) {
+    assert.ok(resolution, `merge conflicted without a resolution: ${merged.stdout}`);
+    for (const [file, content] of Object.entries(resolution))
+      fs.writeFileSync(path.join(repo.dir, file), content);
+    repo.run("add", "-A");
+    repo.run("commit", "-q", "--no-edit");
+  }
+  return repo.run("rev-parse", "HEAD");
+}
+
+test("a clean merge from the base keeps the review fresh without a supplement", () => {
+  const { repo } = certifiedRepo();
+  try {
+    // Main edits the reviewed file too, so content identity cannot accept it.
+    const head = mergeFromMain(repo, {
+      "src/app.js": "LINE1\nline2\nline3\n",
+      "src/other.js": "upstream\n",
+    });
+    const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(built.pending, null);
+    assert.match(built.reason, /clean merges from the base/);
+    const verdict = checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(verdict.ok, true, verdict.reason);
+    assert.equal(verdict.commit, head);
+    assert.match(verdict.reason, /1 clean merge\(s\) from the base/);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a conflicted merge from the base is reviewed over its resolution alone", () => {
+  const { repo } = certifiedRepo();
+  try {
+    // A large unrelated upstream change would blow the 50-line budget if the
+    // merge were priced as a commit range.
+    const upstream = Array.from({ length: 80 }, (_, index) => `upstream ${index}`).join("\n");
+    const head = mergeFromMain(
+      repo,
+      { "src/app.js": "line1\nline2\nline3\nmain\n", "src/big.js": `${upstream}\n` },
+      { "src/app.js": "line1\nline2\nline3\nfeature\nmain\n" }
+    );
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, false);
+    const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(built.commit, head);
+    assert.equal(built.merge_resolution, true);
+    assert.equal(built.review_command, `git show --remerge-diff ${head}`);
+    assert.deepEqual(built.files, ["src/app.js"]);
+    assert.ok(built.code_lines <= 2, `priced ${built.code_lines} lines`);
+    const recorded = recordCommand({
+      root: repo.dir,
+      reviewDir: REVIEW_DIR,
+      result: passingResult(repo, built.files),
+    });
+    assert.equal(recorded.ok, true);
+    const verdict = checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(verdict.ok, true, verdict.reason);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a fix before a clean base merge is reviewed as its own segment", () => {
+  const { repo } = certifiedRepo();
+  try {
+    const fix = commitFile(repo, "src/app.js", "line1\nline2\nline3\nfeature\nfix\n", "fix");
+    const head = mergeFromMain(repo, { "src/other.js": "upstream\n" });
+    const built = buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(built.commit, fix);
+    assert.equal(built.merge_resolution, false);
+    assert.equal(built.remaining_commits, 1);
+    recordCommand({
+      root: repo.dir,
+      reviewDir: REVIEW_DIR,
+      result: passingResult(repo, built.files),
+    });
+    const verdict = checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(verdict.ok, true, verdict.reason);
+    assert.equal(verdict.commit, head);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("a merge whose second parent is not on the base is not a base merge", () => {
+  const { repo, reviewed } = certifiedRepo();
+  try {
+    repo.run("update-ref", "refs/remotes/origin/main", "main");
+    repo.run("switch", "-q", "-c", "side", "main");
+    commitFile(repo, "src/side.js", "unreviewed\n", "side work");
+    repo.run("switch", "-q", "feature");
+    repo.run("merge", "-q", "--no-edit", "side");
+    assert.notEqual(repo.run("rev-parse", "HEAD"), reviewed);
+    const verdict = checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR });
+    assert.equal(verdict.ok, false);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("an edit slipped into an otherwise clean base merge is priced and scoped", () => {
+  const { repo } = certifiedRepo();
+  try {
+    mergeFromMain(repo, { "src/other.js": "upstream\n" });
+    // Amend the merge with an extra file the review never certified.
+    fs.writeFileSync(path.join(repo.dir, "src/extra.js"), "sneaky\n");
+    repo.run("add", "-A");
+    repo.run("commit", "-q", "--amend", "--no-edit");
+    assert.equal(checkCommand({ root: repo.dir, reviewDir: REVIEW_DIR }).ok, false);
+    assert.throws(() => buildCommand({ root: repo.dir, reviewDir: REVIEW_DIR }), /src\/extra\.js/);
+  } finally {
+    fs.rmSync(repo.dir, { recursive: true, force: true });
   }
 });

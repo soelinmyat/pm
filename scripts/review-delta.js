@@ -9,6 +9,13 @@ const { matchesReviewDiff } = require("./lib/review-diff-identity");
 // At most two supplements may chain onto one canonical report; anything larger
 // or a third fix requires a complete new review round.
 //
+// Merges from the delivery base are handled commit by commit along the first
+// parent. A clean merge (empty remerge-diff) needs no supplement at all. A
+// conflicted merge gets its own supplement over `git show --remerge-diff`, so
+// the reviewer reads the conflict resolution, not everything the base brought
+// in. `build` picks the next unreviewed segment itself and says how many
+// commits remain after it.
+//
 //   build  — validate eligibility at HEAD and freeze a pending delta target.
 //   record — bind one reviewer's structured result; a passing result becomes
 //            supplements/supplement-{N}.json, a failing one is preserved for
@@ -23,14 +30,20 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const {
+  DELTA_MODE_REMERGE,
   MAX_DELTA_CODE_LINES,
   MAX_DELTA_SUPPLEMENTS,
   SUPPLEMENT_KIND,
+  baseCommitCandidates,
+  baseMergeParents,
   certifiedPathSet,
   commitTree,
   computeDelta,
+  computeRemergeDelta,
   evaluateReviewFreshness,
+  firstParentPath,
   isAncestor,
+  isCleanBaseMerge,
   projectRelativeDir,
   readSupplements,
   rejectedDeltaStates,
@@ -127,6 +140,43 @@ function chainState(root, reviewDir, report, target) {
   return { prior: tip, count: supplements.length };
 }
 
+// The next unreviewed stretch after the certified commit: leading clean merges
+// from the base are skipped, then either one conflicted base merge or the run
+// of ordinary commits up to the next base merge (or HEAD). A branch whose
+// first-parent history does not pass through the certified commit keeps the
+// single prior...HEAD delta, which the ancestry and budget checks then judge.
+function nextDeltaSegment(root, certified, head, bases) {
+  const between = bases.length > 0 ? firstParentPath(root, certified, head) : null;
+  if (!between) return { prior: certified, commit: head, remerge: false, remaining: 0 };
+  let index = 0;
+  let prior = certified;
+  while (index < between.length && isCleanBaseMerge(root, between[index], bases))
+    prior = between[index++];
+  if (index === between.length) return null;
+  if (baseMergeParents(root, between[index], bases))
+    return {
+      prior,
+      commit: between[index],
+      remerge: true,
+      remaining: between.length - index - 1,
+    };
+  let end = index;
+  while (end + 1 < between.length && !baseMergeParents(root, between[end + 1], bases)) end++;
+  return { prior, commit: between[end], remerge: false, remaining: between.length - end - 1 };
+}
+
+function deltaFor(root, segment) {
+  return segment.remerge
+    ? computeRemergeDelta(root, segment.commit)
+    : computeDelta(root, segment.prior, segment.commit);
+}
+
+function reviewCommand(segment) {
+  return segment.remerge
+    ? `git show --remerge-diff ${segment.commit}`
+    : `git diff ${segment.prior}...${segment.commit}`;
+}
+
 function buildCommand(options) {
   const root = path.resolve(options.root || process.cwd());
   assertCleanWorktree(root);
@@ -142,10 +192,6 @@ function buildCommand(options) {
       `HEAD ${head.slice(0, 12)} carries content a delta review rejected; commit the fix before rebuilding, or run a full review round`
     );
   const { prior, count } = chainState(root, reviewDir, report, target);
-  if (count >= MAX_DELTA_SUPPLEMENTS)
-    throw new Error(
-      `delta budget exhausted (${MAX_DELTA_SUPPLEMENTS} supplements); run a full review round`
-    );
   if (head === prior) throw new Error("HEAD is already certified; no delta to review");
   // Same probe the chain validator applies, taken from the same place so the
   // two cannot drift apart on what "descends from" means.
@@ -153,7 +199,29 @@ function buildCommand(options) {
     throw new Error(
       "certified commit is not an ancestor of HEAD; a rebase needs content identity or a full round"
     );
-  const delta = computeDelta(root, prior, head);
+  const bases = baseCommitCandidates(root, { baseRef: target.source.base_ref || null });
+  const segment = nextDeltaSegment(root, prior, head, bases);
+  if (!segment)
+    return {
+      ok: true,
+      pending: null,
+      commit: head,
+      reason:
+        "HEAD follows the certified commit only through clean merges from the base; nothing to review, run review-delta check",
+    };
+  // Clean base merges cost no slot, so the cap applies only to real work.
+  if (count >= MAX_DELTA_SUPPLEMENTS)
+    throw new Error(
+      `delta budget exhausted (${MAX_DELTA_SUPPLEMENTS} supplements); run a full review round`
+    );
+  if (
+    segment.commit !== head &&
+    rejectsCommit(root, rejectedDeltaStates(root, reviewDir), segment.commit)
+  )
+    throw new Error(
+      `${segment.commit.slice(0, 12)} carries content a delta review rejected; run a full review round`
+    );
+  const delta = deltaFor(root, segment);
   if (delta.ineligible) throw new Error(`delta is ineligible: ${delta.ineligible}`);
   if (delta.code_lines > MAX_DELTA_CODE_LINES)
     throw new Error(
@@ -171,23 +239,29 @@ function buildCommand(options) {
       sha256: reportSha256,
       commit: target.source.commit,
     },
-    prior_commit: prior,
+    prior_commit: segment.prior,
     chain_index: count + 1,
     // The tree travels with the record so a rejection outlives the commit it
     // was filed against: `--amend --date=` mints a new SHA over this same tree,
     // and rejectsCommit compares trees precisely so that cannot look like a fix.
     source: {
-      commit: head,
-      tree: commitTree(root, head),
+      commit: segment.commit,
+      tree: commitTree(root, segment.commit),
       delta_diff_sha256: delta.delta_diff_sha256,
       diff_format: delta.diff_format,
+      ...(segment.remerge ? { delta_mode: DELTA_MODE_REMERGE } : {}),
     },
+    review_command: reviewCommand(segment),
     budget: {
       code_lines: delta.code_lines,
       max_code_lines: MAX_DELTA_CODE_LINES,
       max_chain: MAX_DELTA_SUPPLEMENTS,
     },
-    changed_files: changedFileInventory(root, prior, head),
+    // A merge's three-dot range is everything the base brought in; the
+    // reviewer's scope for it is the resolution, so list only those paths.
+    changed_files: segment.remerge
+      ? delta.files.map((row) => ({ path: row.path, old_path: row.old_path }))
+      : changedFileInventory(root, segment.prior, segment.commit),
     delta_files: delta.files,
   };
   const pendingPath = `${reviewDir}/supplements/pending.json`;
@@ -196,8 +270,11 @@ function buildCommand(options) {
     ok: true,
     pending: pendingPath,
     chain_index: pending.chain_index,
-    prior_commit: prior,
-    commit: head,
+    prior_commit: segment.prior,
+    commit: segment.commit,
+    review_command: pending.review_command,
+    merge_resolution: segment.remerge,
+    remaining_commits: segment.remaining,
     code_lines: delta.code_lines,
     files: delta.files.map((row) => row.path),
   };
@@ -251,19 +328,27 @@ function recordCommand(options) {
   if (pending?.kind !== PENDING_KIND || pending?.schema_version !== 1)
     throw new Error("pending delta target is malformed");
   const head = git(root, ["rev-parse", "HEAD"]);
-  if (pending.source?.commit !== head)
-    throw new Error("HEAD moved after build; rebuild the pending delta target");
+  // The pending segment may end before HEAD when later commits follow it; it
+  // only has to still be part of HEAD's history.
+  const commit = pending.source?.commit;
+  if (typeof commit !== "string" || !isAncestor(root, commit, head))
+    throw new Error(
+      "HEAD no longer contains the pending delta commit; rebuild the pending delta target"
+    );
   if (pending.canonical_report?.sha256 !== reportSha256)
     throw new Error("canonical report changed after build; rebuild the pending delta target");
-  const delta = computeDelta(root, pending.prior_commit, head);
-  if (
-    !matchesReviewDiff(
-      root,
-      `${pending.prior_commit}...${head}`,
-      pending.source?.delta_diff_sha256,
-      pending.source?.diff_format
-    )
-  )
+  const remerge = pending.source?.delta_mode === DELTA_MODE_REMERGE;
+  const delta = deltaFor(root, { prior: pending.prior_commit, commit, remerge });
+  const unchanged = remerge
+    ? delta.delta_diff_sha256 === pending.source?.delta_diff_sha256 &&
+      delta.diff_format === pending.source?.diff_format
+    : matchesReviewDiff(
+        root,
+        `${pending.prior_commit}...${commit}`,
+        pending.source?.delta_diff_sha256,
+        pending.source?.diff_format
+      );
+  if (!unchanged)
     throw new Error("delta diff bytes drifted after build; rebuild the pending delta target");
 
   const result = readContainedJson(root, options.result, "reviewer result").value;
@@ -299,10 +384,10 @@ function recordCommand(options) {
       outcome,
       supplement: file,
       chain_index: pending.chain_index,
-      commit: head,
+      commit,
     };
   }
-  const rejected = `${reviewDir}/supplements/rejected-${head.slice(0, 12)}-${Date.now()}.json`;
+  const rejected = `${reviewDir}/supplements/rejected-${commit.slice(0, 12)}-${Date.now()}.json`;
   writeProjectJsonAtomic(root, rejected, supplement, { replace: false, maxBytes: MAX_JSON_BYTES });
   fs.rmSync(path.join(root, pendingPath));
   return {

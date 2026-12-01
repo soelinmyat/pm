@@ -104,6 +104,24 @@ function trustedDiffArgs(...args) {
   return [...GIT_DIFF_TRUST_CONFIG, "diff", ...GIT_DIFF_TRUST_FLAGS, ...args];
 }
 
+// `git show --remerge-diff` isolates what a merge commit adds beyond Git's own
+// automatic re-merge of its parents: conflict resolutions and anything else
+// hand-edited into the merge. Conflict-marker labels carry the parents' object
+// names, so abbreviation is pinned off; an abbreviation that grows with the
+// object database would otherwise drift a recorded hash with no content change.
+function trustedRemergeArgs(...args) {
+  return [
+    ...GIT_DIFF_TRUST_CONFIG,
+    "-c",
+    "core.abbrev=no",
+    "show",
+    "--remerge-diff",
+    "--format=",
+    ...GIT_DIFF_TRUST_FLAGS,
+    ...args,
+  ];
+}
+
 function cleanGitEnv(extraEnv = {}) {
   const env = { ...process.env, ...extraEnv };
   for (const key of GIT_ENV_KEYS_TO_CLEAR) delete env[key];
@@ -132,4 +150,5 @@ module.exports = {
   cleanGitEnv,
   gitExec,
   trustedDiffArgs,
+  trustedRemergeArgs,
 };

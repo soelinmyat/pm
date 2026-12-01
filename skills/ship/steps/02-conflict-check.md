@@ -42,6 +42,8 @@ Run: `git fetch origin {DEFAULT_BRANCH} && git log HEAD..origin/{DEFAULT_BRANCH}
    - Run relevant verification commands for the resolved files (see AGENTS.md)
    - If tests fail after resolution, fix and amend the merge commit
 
+Merging `{DEFAULT_BRANCH}` keeps existing Review and QA evidence usable, so do not rebase or squash the merge away. After a clean merge, `review-delta.js check` accepts the new HEAD with no reviewer. After a conflicted merge, `review-delta.js build` prepares one supplement over the conflict resolution alone; review and record it as usual. QA carries across the merge (`skills/dev/references/qa.md` § Merges from the delivery base); only verification is rerun at the new HEAD.
+
 Once the branch is current with `{DEFAULT_BRANCH}` — or conflicts are resolved, committed, and verified with tests — proceed to the review gate.
 
 ## Done-when

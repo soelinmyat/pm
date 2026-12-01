@@ -373,10 +373,18 @@ function validateCanonicalQaDeliveryEvidence(
     );
     return;
   }
+  // A report from an earlier commit stands when only merges from the delivery
+  // base lie between it and HEAD (see lib/qa-carry-over.js).
+  const { qaCarriesOver, qaReportCommit } = require("./lib/qa-carry-over");
+  const reportCommit = qaReportCommit(reportPath);
+  const carried =
+    reportCommit &&
+    reportCommit !== currentCommit &&
+    qaCarriesOver({ session, fromCommit: reportCommit, toCommit: currentCommit }).ok;
   const checked = checkQaReport({
     session,
     reportPath,
-    expectedCommit: currentCommit,
+    expectedCommit: carried ? reportCommit : currentCommit,
     requirePassing: true,
   });
   for (const reportIssue of checked.issues) {

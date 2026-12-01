@@ -17,6 +17,7 @@ const {
   validateQaReport,
 } = require("../scripts/lib/qa-report-schema");
 const { MAX_SESSION_BYTES } = require("../scripts/qa-report-check");
+const { validateCanonicalQaDeliveryEvidence } = require("../scripts/dev-gate-check");
 const {
   anchorQaHistory,
   createSession,
@@ -4563,4 +4564,62 @@ test("an interrupted restart still finishes after another command changed the tr
   const result = restartQa({ sessionPath, commit: repo.head(), reason: "damaged" });
   const manifest = JSON.parse(fs.readFileSync(path.join(repo.root, result.archive.path), "utf8"));
   assert.equal(manifest.transaction, changed);
+});
+
+test("a QA pass carries across merges from the delivery base and nothing else", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repo.root, encoding: "utf8" }).toString().trim();
+  let session = createSession({ slug: "qa-carry", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const qaCommit = repo.head();
+  const { reportPath } = writePassingReport(session, qaCommit);
+  session = recordResult(session, phaseResult(session, qaCommit, reportPath));
+  const record = recertificationRecord(reportPath);
+  const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  const remoteBase = `refs/remotes/origin/${session.source.default_branch}`;
+
+  // Upstream work lands on the base, then the branch merges it in.
+  git("switch", "-q", "-c", "upstream");
+  fs.writeFileSync(path.join(repo.root, "upstream.txt"), "from main\n");
+  git("add", "upstream.txt");
+  git("commit", "-q", "-m", "upstream work");
+  git("update-ref", remoteBase, "upstream");
+  git("switch", "-q", branch);
+  git("merge", "-q", "--no-ff", "--no-edit", "upstream");
+  const merged = repo.head();
+
+  const carried = recertifyEvidence(session, ["qa"], merged, { qa: [record] });
+  assert.equal(carried.evidence.qa.verified_commit, merged);
+  assert.equal(carried.evidence.qa.qa_run_count, session.evidence.qa.qa_run_count);
+  const issues = [];
+  validateCanonicalQaDeliveryEvidence(carried, [record], merged, "gates.json", issues);
+  assert.deepEqual(issues, []);
+
+  // A merge from a branch the base does not contain is new work.
+  git("switch", "-q", "-c", "side", qaCommit);
+  fs.writeFileSync(path.join(repo.root, "side.txt"), "unreviewed\n");
+  git("add", "side.txt");
+  git("commit", "-q", "-m", "side work");
+  git("switch", "-q", branch);
+  git("merge", "-q", "--no-ff", "--no-edit", "side");
+  assert.throws(
+    () => recertifyEvidence(session, ["qa"], repo.head(), { qa: [record] }),
+    /must equal current result commit/
+  );
+  git("reset", "-q", "--hard", merged);
+
+  // An ordinary commit after the merge needs a new QA run.
+  fs.appendFileSync(path.join(repo.root, "README.md"), "branch fix\n");
+  git("commit", "-q", "-am", "branch fix");
+  assert.throws(
+    () => recertifyEvidence(carried, ["qa"], repo.head(), { qa: [record] }),
+    /must equal current result commit/
+  );
+  const gateIssues = [];
+  validateCanonicalQaDeliveryEvidence(carried, [record], repo.head(), "gates.json", gateIssues);
+  assert.ok(gateIssues.some((entry) => /must equal current result commit/.test(entry.message)));
 });

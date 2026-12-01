@@ -920,6 +920,20 @@ anchors, so a later fixed candidate is again exactly one run ahead and the faile
 candidate cannot grant or refresh the QA gate. Ordinary report checks and
 delivery gates require exact count, identity, and report-byte equality.
 
+#### Merges from the delivery base
+
+A passing QA report still stands when every first-parent commit between its
+commit and HEAD is a merge whose second parent is already on the delivery base
+(`origin/{default_branch}`, or the authoritative tip). The base brought in code
+that passed its own delivery, Review certifies any conflict resolution on its
+own (`skills/review/references/delta-supplement.md` § Merges from the delivery
+base), and verification reruns the tests at HEAD. Recertify QA with one passing
+`qa-report-check.js` record over the same report artifact, checked at the
+report's own commit (`--commit <report commit>`), through `dev-session
+recertify`. No new run is counted and the history anchors are unchanged. Any
+other commit in between, such as a fix or a merge of a non-base branch, still
+needs a new QA candidate.
+
 For a schema-v3 session that predates immutable anchors, do not edit
 `session.json`. Audit the existing accepted report with
 `qa-report-check.js --qa-history-anchor`, record that successful check in a
