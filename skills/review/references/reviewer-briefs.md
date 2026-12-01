@@ -106,3 +106,64 @@ Copy the complete `target.source` object, including `remote_push_url_sha256`; om
 Compute finding IDs with `findingId` from `scripts/lib/review-contract.js`; never guess them.
 
 For targets with `relevance_policy: changed-hunk-anchor-v1`, every finding needs 1–8 causal `change_anchors`. Every anchor includes a single-line `relation` (maximum 500 characters) and an `affected_ref` that exactly names either the finding's primary locator or one Git-backed evidence locator. Use `head` for added/current changed lines and `base` for removed lines; each must overlap a source/test/contract/design-token evidence locator on the same causal path. Use `path` only for a changed non-textual path with no line hunk; its relation and affected locator make the cross-file effect explicit. A finding's primary line may describe unchanged code, but the anchor must identify the frozen cause and bind its affected location. Anchors are retained for audit and deliberately excluded from finding identity.
+
+## Decision adjudicator brief
+
+**Goal:** decide, for each `decision_required` finding in the current draft, whether the approved acceptance criteria already determine the remedy. The answer replaces a person rubber-stamping a technical fix; it never replaces a real product decision.
+
+**Who:** one fresh read-only agent that is not the implementer and not one of this round's planned reviewers. Use a `worker_id` that is not in `target.allocation` (for example `adjudicator`). Dispatch it on Opus where the runtime allows a model choice.
+
+**Give it:** the draft report's decision-required findings with every retained signal, the exact `task.acceptance_criteria` array from the Dev session (copy it byte-for-byte; the checker hashes it against the target), and read access to the repository at the target commit. Do not give it the implementer's preferred answer.
+
+**How it decides:** for each finding, ask: "Does a cited acceptance criterion already require one specific behavior here, so that any competent engineer would implement the same fix?"
+
+- **Yes → `within-approved-scope`.** Cite the governing criteria by 1-based index, give the one remedy, and set `fix_kind` to `mechanical` or `behavioral`. The finding stays an open Review blocker that must be fixed and re-reviewed; adjudication never dismisses, defers, lowers severity or hands off.
+- **No, or unsure → `decision-required`.** Write the single concrete question the product owner must answer (one sentence ending in `?`, options named, at most 400 characters; the checker rejects anything else), and why no criterion settles it. Typical cases: changing what a user sees or is charged, dropping or adding a criterion, data retention or deletion, release sequencing, or any trade-off between two acceptable behaviors.
+
+When uncertain, choose `decision-required`. A wrong `within-approved-scope` ships a product choice nobody approved; a wrong `decision-required` only costs one question.
+
+**Output** — write `round-{N}/adjudication.json`:
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "<target.run_id>",
+  "review_round": 1,
+  "target": { "path": "<target.json path>", "sha256": "<target sha256>" },
+  "adjudicator": {
+    "worker_id": "adjudicator",
+    "runtime": "<host and model>",
+    "prompt": { "path": "<round-N>/adjudication/prompt.txt", "sha256": "<sha256>" },
+    "output": { "path": "<round-N>/adjudication/output.txt", "sha256": "<sha256>" }
+  },
+  "acceptance_criteria": ["<exact criteria array from the Dev session>"],
+  "verdicts": [
+    {
+      "finding_id": "rv-…",
+      "verdict": "within-approved-scope",
+      "governing_criteria": [2],
+      "fix_kind": "behavioral",
+      "remedy": "The one remedy the criteria require.",
+      "rationale": "Why criterion 2 already decides this."
+    },
+    {
+      "finding_id": "rv-…",
+      "verdict": "decision-required",
+      "question": "The one question for the product owner?",
+      "options": ["First concrete option", "Second concrete option"],
+      "rationale": "Why no approved criterion decides it."
+    }
+  ],
+  "checked_at": "<RFC 3339>"
+}
+```
+
+Build the prompt around the canonical input block and save it, exactly as sent, as `round-{N}/adjudication/prompt.txt`. The block is one line the checker recomputes and requires verbatim:
+
+```bash
+node -e 'const {adjudicationInputEnvelope}=require("'"$PM_PLUGIN_ROOT"'/scripts/review-check.js"); const r=require(process.argv[1]), s=require(process.argv[2]); const verdicts=r.findings.filter((f)=>f.decision_required).map((f)=>({finding_id:f.id})); console.log(adjudicationInputEnvelope({acceptance_criteria:s.task.acceptance_criteria, verdicts}, r))' "$PWD/<round-N>/draft-report.json" "$PWD/.pm/dev-sessions/<slug>/session.json"
+```
+
+ and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, fewer than 2 or more than 4 named options, more than one ADJUDICATION-INPUT line, and missing coverage.
+
+**Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.

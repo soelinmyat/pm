@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { isUiImpactPath } = require("./ui-impact");
+const { parseVersion, compare: compareVersions } = require("./semver-range");
 
 const LENSES = Object.freeze([
   "bug",
@@ -195,8 +196,15 @@ function findingId(finding) {
   return `rv-${crypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 20)}`;
 }
 
-function mergeSignals(signals, decisions) {
-  const agreements = agreedRemedies(signals || []);
+// Review generators at or above this version merge reviewer disagreement
+// conservatively instead of blocking on it. Older frozen targets keep their
+// original semantics so retained history re-validates byte-for-byte.
+const CONSERVATIVE_MERGE_VERSION = "1.16.0";
+const FIX_KIND_STRENGTH = ["mechanical", "behavioral", "decision"];
+
+function mergeSignals(signals, decisions, options = {}) {
+  const conservative = options.conservative === true;
+  const agreements = agreedRemedies(signals || [], conservative);
   const byId = new Map();
   for (const signal of signals || []) {
     const rows = byId.get(signal.id) || [];
@@ -209,11 +217,18 @@ function mergeSignals(signals, decisions) {
   for (const [id, rows] of [...byId].sort(([left], [right]) => left.localeCompare(right))) {
     rows.sort((left, right) => String(left.reviewer_id).localeCompare(String(right.reviewer_id)));
     const decision = decisionByFinding.get(id) || null;
-    const lead = [...rows].sort(
-      (left, right) =>
-        right.confidence - left.confidence ||
-        severityRank(right.severity) - severityRank(left.severity) ||
-        String(left.reviewer_id).localeCompare(String(right.reviewer_id))
+    // Conservative merge takes canonical remedy text from the signal with the
+    // strongest fix kind, so the fix and verify text match the merged fix kind;
+    // severity is the highest signal's independently, and every signal stays visible.
+    const lead = [...rows].sort((left, right) =>
+      conservative
+        ? FIX_KIND_STRENGTH.indexOf(right.fix_kind) - FIX_KIND_STRENGTH.indexOf(left.fix_kind) ||
+          severityRank(right.severity) - severityRank(left.severity) ||
+          right.confidence - left.confidence ||
+          String(left.reviewer_id).localeCompare(String(right.reviewer_id))
+        : right.confidence - left.confidence ||
+          severityRank(right.severity) - severityRank(left.severity) ||
+          String(left.reviewer_id).localeCompare(String(right.reviewer_id))
     )[0];
     const severity = rows
       .map((row) => row.severity)
@@ -221,9 +236,18 @@ function mergeSignals(signals, decisions) {
     const agreement = agreements.get(id);
     const agreedFix = agreement?.remedy;
     const behavioralAgreed = agreement?.fix_kind === "behavioral";
-    const disputed =
-      materialDisagreement(rows, Boolean(agreedFix), behavioralAgreed) ||
-      (rows.some((row) => row.remediation_agreement !== undefined) && !agreedFix);
+    // Conservative merge: severity takes the highest signal, fix kind the
+    // strongest, and differing remedy wording stays visible in the retained
+    // signals. None of these can weaken a blocker, so none needs an approver;
+    // the next complete round verifies whatever fix is applied. Only a
+    // disagreement about whether a product decision is required remains.
+    const disputed = conservative
+      ? new Set(rows.map((row) => row.decision_required)).size > 1
+      : materialDisagreement(rows, Boolean(agreedFix), behavioralAgreed) ||
+        (rows.some((row) => row.remediation_agreement !== undefined) && !agreedFix);
+    const strongestFixKind = rows
+      .map((row) => row.fix_kind)
+      .sort((left, right) => FIX_KIND_STRENGTH.indexOf(right) - FIX_KIND_STRENGTH.indexOf(left))[0];
     const canonical = {
       id,
       category: lead.category,
@@ -236,7 +260,13 @@ function mergeSignals(signals, decisions) {
       issue: lead.issue,
       impact: lead.impact,
       fix: lead.fix,
-      fix_kind: behavioralAgreed ? "behavioral" : lead.fix_kind,
+      fix_kind: conservative
+        ? behavioralAgreed && strongestFixKind === "mechanical"
+          ? "behavioral"
+          : strongestFixKind
+        : behavioralAgreed
+          ? "behavioral"
+          : lead.fix_kind,
       verify: lead.verify,
       evidence: lead.evidence,
       change_anchors: lead.change_anchors,
@@ -257,11 +287,80 @@ function mergeSignals(signals, decisions) {
       unresolved.push(id);
     findings.push(canonical);
   }
-  markCrossFindingConflicts(findings, unresolved);
+  if (!conservative) markCrossFindingConflicts(findings, unresolved);
   return { findings, unresolved_disagreements: [...new Set(unresolved)].sort() };
 }
 
-function agreedRemedies(signals) {
+// Under conservative merge a frozen predecessor carries decision authority
+// forward only for a finding that genuinely requires a product decision.
+// Remedy wording, fix-kind or severity disagreement in an older report never
+// needed an approver: the new complete round re-reviews whatever was fixed.
+// Independent adjudication of decision-required findings (conservative-merge
+// targets only). An adjudicator that is not one of the round's reviewers reads
+// the exact approved acceptance criteria. When cited criteria already determine
+// the remedy, the finding stays an open Review blocker that must be fixed; it is
+// never dismissed. Otherwise the finding remains decision-required and carries
+// one concrete question for the person who owns the product decision.
+const ADJUDICATION_VERDICTS = ["within-approved-scope", "decision-required"];
+
+function applyAdjudication(merged, verdicts) {
+  const byFinding = new Map((verdicts || []).map((item) => [item.finding_id, item]));
+  const unresolved = new Set(merged.unresolved_disagreements);
+  for (const finding of merged.findings) {
+    const verdict = byFinding.get(finding.id);
+    if (!verdict) continue;
+    if (verdict.verdict === "within-approved-scope") {
+      finding.decision_required = false;
+      finding.disputed = false;
+      // An adjudicator may classify a former decision as mechanical only when
+      // no reviewer signal already called it behavioral; it never weakens one.
+      finding.fix_kind =
+        verdict.fix_kind === "mechanical" &&
+        !finding.signals.some((signal) => signal.fix_kind === "behavioral")
+          ? "mechanical"
+          : "behavioral";
+      finding.agreed_fix = verdict.remedy;
+      finding.adjudication = {
+        verdict: verdict.verdict,
+        governing_criteria: [...verdict.governing_criteria],
+        rationale: verdict.rationale,
+      };
+      // keep-review is safety-monotonic; any other local decision row stays unresolved.
+      if (!finding.decision || finding.decision.action === "keep-review")
+        unresolved.delete(finding.id);
+    } else {
+      finding.adjudication = {
+        verdict: verdict.verdict,
+        question: verdict.question,
+        options: [...verdict.options],
+        rationale: verdict.rationale,
+      };
+    }
+  }
+  return { ...merged, unresolved_disagreements: [...unresolved].sort() };
+}
+
+function usesConservativeMerge(version) {
+  const candidate = parseVersion(version);
+  if (!candidate || candidate.prerelease.length > 0) return false;
+  return compareVersions(candidate, parseVersion(CONSERVATIVE_MERGE_VERSION)) >= 0;
+}
+
+function predecessorRequiresDecision(report) {
+  return (report?.findings || []).some((finding) => finding.decision_required === true);
+}
+
+// Whether a frozen predecessor report still carries decision authority into the
+// next round. Conservative targets: only a genuine decision-required finding.
+// Legacy targets keep their original dispute semantics.
+function predecessorDecisionPending(report, conservative) {
+  return conservative
+    ? predecessorRequiresDecision(report)
+    : (report?.unresolved_disagreements || []).length > 0 ||
+        (report?.findings || []).some((finding) => finding.decision_required || finding.disputed);
+}
+
+function agreedRemedies(signals, conservative = false) {
   const remedies = new Map();
   for (const signal of signals) {
     const agreement = signal.remediation_agreement;
@@ -320,7 +419,9 @@ function agreedRemedies(signals) {
           other.fix_kind !== agreement.fix_kind
         );
       }) ||
-      materialDisagreement(group, true, behavioralAgreed)
+      (conservative
+        ? new Set(group.map((row) => row.decision_required)).size > 1
+        : materialDisagreement(group, true, behavioralAgreed))
     )
       continue;
     for (const id of ids)
@@ -443,4 +544,10 @@ module.exports = {
   findingId,
   mergeSignals,
   severityRank,
+  CONSERVATIVE_MERGE_VERSION,
+  predecessorRequiresDecision,
+  predecessorDecisionPending,
+  usesConservativeMerge,
+  applyAdjudication,
+  ADJUDICATION_VERDICTS,
 };

@@ -146,7 +146,7 @@ Review passes only with complete current logical-lens coverage, no unresolved Re
 
 1. **Auto-fixable findings:** Review auto-fixes and commits them. Verify the fixes are correct — don't blindly trust auto-fix on complex logic.
 2. **Manual-fix findings:** Fix them, run tests, commit. Then re-run `pm:review` to confirm the fix didn't introduce new issues.
-3. **Disagreement with a finding:** Record an explicit approver, action, and rationale in `decisions.json`. A PR-description note cannot override the machine gate.
+3. **Disagreement with a finding:** Neither a PR-description note nor a `decisions.json` row overrides the machine gate. Fix the finding, or show in the next complete review round that its cited evidence no longer holds. Only a finding the independent adjudicator rules `decision-required` goes to the user, as its one question.
 
 ### PR description quality
 

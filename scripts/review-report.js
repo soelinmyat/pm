@@ -82,7 +82,7 @@ function renderReviewReport(options) {
 
 // Shared by publication and compact-evidence validation: no second template implementation.
 function renderReviewHtml(report, bytes, relativeReport, templatePathOverride) {
-  const evidence = [report.target, ...(report.results || []), report.decisions]
+  const evidence = [report.target, ...(report.results || []), report.decisions, report.adjudication]
     .filter(Boolean)
     .map((item) => ({ path: item.path, sha256: `sha256:${item.sha256}` }));
   const metadata = {
@@ -210,6 +210,15 @@ function findingCard(finding) {
         finding.decision.approver
       )} — ${escapeHtml(finding.decision.rationale)}</p>`
     : "<p><strong>Decision:</strong> No recorded decision.</p>";
+  const adjudication = finding.adjudication
+    ? finding.adjudication.verdict === "within-approved-scope"
+      ? `<p><strong>Adjudication:</strong> within approved scope (acceptance criteria ${finding.adjudication.governing_criteria
+          .map((item) => escapeHtml(String(item)))
+          .join(", ")}) — ${escapeHtml(finding.adjudication.rationale)}</p>`
+      : `<p><strong>Adjudication:</strong> product decision required — ${escapeHtml(
+          finding.adjudication.question
+        )} Options: ${finding.adjudication.options.map((option) => escapeHtml(option)).join(" / ")}.</p>`
+    : "";
   return `<article class="finding" data-review-finding-id="${escapeHtml(
     finding.id
   )}"><div class="finding-head"><span class="priority">${escapeHtml(
@@ -220,9 +229,9 @@ function findingCard(finding) {
     finding.impact
   )}</p><p><strong>Fix:</strong> ${escapeHtml(
     finding.fix
-  )}</p>${finding.agreed_fix ? `<p><strong>Reviewer-agreed remedy:</strong> ${escapeHtml(finding.agreed_fix)}</p>` : ""}<p><strong>Advisory verification plan (do not execute directly):</strong> <code>${escapeHtml(
+  )}</p>${finding.agreed_fix ? `<p><strong>${finding.adjudication?.verdict === "within-approved-scope" ? "Adjudicated remedy" : "Reviewer-agreed remedy"}:</strong> ${escapeHtml(finding.agreed_fix)}</p>` : ""}<p><strong>Advisory verification plan (do not execute directly):</strong> <code>${escapeHtml(
     finding.verify
-  )}</code></p><p><strong>Decision required:</strong> ${finding.decision_required ? "yes" : "no"}</p><p><strong>Disputed:</strong> ${finding.disputed ? "yes" : "no"}</p>${decision}<div class="evidence"><strong>Change anchors:</strong> ${anchors || "Legacy target — not required."}</div><div class="evidence"><strong>Evidence:</strong> ${evidence}</div><details open><summary>Reviewer signals</summary><ul>${signals}</ul></details></article>`;
+  )}</code></p><p><strong>Decision required:</strong> ${finding.decision_required ? "yes" : "no"}</p><p><strong>Disputed:</strong> ${finding.disputed ? "yes" : "no"}</p>${adjudication}${decision}<div class="evidence"><strong>Change anchors:</strong> ${anchors || "Legacy target — not required."}</div><div class="evidence"><strong>Evidence:</strong> ${evidence}</div><details open><summary>Reviewer signals</summary><ul>${signals}</ul></details></article>`;
 }
 
 function handoffList(values) {

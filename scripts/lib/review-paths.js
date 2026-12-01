@@ -33,6 +33,9 @@ function expectedReviewPath(reviewRoot, round, kind, options = {}) {
     return `${roundRoot}/results/${options.workerId}.json`;
   }
   if (kind === "decisions") return `${roundRoot}/decisions.json`;
+  if (kind === "adjudication") return `${roundRoot}/adjudication.json`;
+  if (kind === "adjudication-prompt") return `${roundRoot}/adjudication/prompt.txt`;
+  if (kind === "adjudication-output") return `${roundRoot}/adjudication/output.txt`;
   if (options.stage === "draft") {
     if (kind === "report") return `${roundRoot}/draft-report.json`;
     if (kind === "human") return `${roundRoot}/draft-report.html`;
