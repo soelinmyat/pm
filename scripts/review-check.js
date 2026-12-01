@@ -1784,28 +1784,12 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
   }
   if (files.prompt) {
     const prompt = files.prompt.bytes.toString("utf8");
-    const adjudicated = new Set(
-      (Array.isArray(value.verdicts) ? value.verdicts : []).map((item) => item?.finding_id)
-    );
-    const needles = [
-      ...(Array.isArray(value.acceptance_criteria) ? value.acceptance_criteria : []),
-      ...merged.findings
-        .filter((finding) => adjudicated.has(finding.id))
-        .flatMap((finding) => [
-          finding.id,
-          finding.issue,
-          finding.impact,
-          ...finding.signals.map((signal) => signal.fix),
-        ]),
-    ];
-    if (
-      adjudicated.size === 0 ||
-      needles.some((needle) => typeof needle !== "string" || !prompt.includes(needle))
-    )
+    const envelope = adjudicationInputEnvelope(value, merged);
+    if (!envelope || !prompt.includes(envelope))
       add(
         issues,
         "adjudication.adjudicator.prompt",
-        "must contain every approved criterion and each adjudicated finding's ID, issue, impact and every reviewer remedy verbatim"
+        "must contain the exact canonical adjudication input block (approved criteria plus each adjudicated finding's ID, issue, impact and every reviewer remedy)"
       );
   }
   if (files.output) {
@@ -1822,6 +1806,26 @@ function validateAdjudicatorDispatch(root, reviewRoot, value, target, merged, is
         "must be the adjudicator's raw JSON output with exactly the recorded verdicts"
       );
   }
+}
+
+// The one structured block an adjudicator prompt must embed verbatim. Each
+// field has its own slot, so no required text can hide inside another field.
+function adjudicationInputEnvelope(value, merged) {
+  if (!Array.isArray(value?.acceptance_criteria) || !Array.isArray(value?.verdicts)) return null;
+  const adjudicated = new Set(value.verdicts.map((item) => item?.finding_id));
+  const findings = merged.findings
+    .filter((finding) => adjudicated.has(finding.id))
+    .map((finding) => ({
+      id: finding.id,
+      issue: finding.issue,
+      impact: finding.impact,
+      remedies: finding.signals.map((signal) => signal.fix),
+    }));
+  if (findings.length === 0) return null;
+  return `ADJUDICATION-INPUT ${JSON.stringify({
+    acceptance_criteria: value.acceptance_criteria,
+    findings,
+  })}`;
 }
 
 function acceptanceBound(target) {
@@ -2633,6 +2637,7 @@ function normalizeText(value) {
 }
 
 module.exports = {
+  adjudicationInputEnvelope,
   boundTargetGeneratorVersion,
   buildCanonicalReport,
   checkReview,

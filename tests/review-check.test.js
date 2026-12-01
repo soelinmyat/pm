@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  adjudicationInputEnvelope,
   buildCanonicalReport,
   checkReview,
   expandFromReport,
@@ -26,7 +27,7 @@ const {
   readCommittedBlob,
   resolveTrustedBase,
 } = require("../scripts/review-target");
-const { changeAnchorText, findingId } = require("../scripts/lib/review-contract");
+const { changeAnchorText, findingId, mergeSignals } = require("../scripts/lib/review-contract");
 const {
   MAX_CHANGED_FILE_BYTES,
   MAX_EVIDENCE_BYTES_PER_CHECK,
@@ -5489,13 +5490,17 @@ function adjudicationFixture(t, criteria = ADJUDICATION_CRITERIA) {
     fs.writeFileSync(
       path.join(fixture.root, promptPath),
       dispatch.prompt ??
-        `Adjudicate against:\n${criteria.join("\n")}\nFindings:\n${resultPaths
-          .flatMap(
-            (relative) =>
-              JSON.parse(fs.readFileSync(path.join(fixture.root, relative), "utf8")).findings
+        `Adjudicate the findings below.\n${adjudicationInputEnvelope(
+          { acceptance_criteria: criteria, verdicts },
+          mergeSignals(
+            resultPaths.flatMap((relative) => {
+              const result = JSON.parse(fs.readFileSync(path.join(fixture.root, relative), "utf8"));
+              return result.findings.map((item) => ({ ...item, reviewer_id: result.worker_id }));
+            }),
+            [],
+            { conservative: true }
           )
-          .map((item) => `${item.id}\n${item.issue}\n${item.impact}\n${item.fix}`)
-          .join("\n")}\n`
+        )}\n`
     );
     fs.writeFileSync(
       path.join(fixture.root, outputPath),
@@ -5784,7 +5789,11 @@ test("adjudication must bind the adjudicator's real prompt and raw output", (t) 
   const fixture = adjudicationFixture(t);
   for (const [name, dispatch, expected] of [
     ["substituted verdicts", { output: JSON.stringify({ verdicts: [] }) }, /raw JSON output/],
-    ["prompt without criteria", { prompt: "Rule on these findings." }, /every approved criterion/],
+    [
+      "prompt without criteria",
+      { prompt: "Rule on these findings." },
+      /canonical adjudication input/,
+    ],
   ]) {
     fixture.writeAdjudication([fixture.within], {}, dispatch);
     const result = fixture.check();
@@ -5862,7 +5871,7 @@ test("adjudication prompt must carry each finding body and shares the round text
   );
   const bodiless = fixture.check();
   assert.equal(bodiless.ok, false);
-  assert.match(JSON.stringify(bodiless.issues), /issue, impact and every reviewer remedy/);
+  assert.match(JSON.stringify(bodiless.issues), /canonical adjudication input block/);
   fixture.writeAdjudication([
     { ...fixture.within, rationale: "r".repeat(2_000), remedy: "m".repeat(2_000) },
   ]);

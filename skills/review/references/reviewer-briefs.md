@@ -157,6 +157,12 @@ When uncertain, choose `decision-required`. A wrong `within-approved-scope` ship
 }
 ```
 
-Save the exact prompt you sent as `round-{N}/adjudication/prompt.txt` (it must contain every criterion and, for each adjudicated finding, its ID, issue, impact and every reviewer remedy verbatim) and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
+Build the prompt around the canonical input block and save it, exactly as sent, as `round-{N}/adjudication/prompt.txt`. The block is one line the checker recomputes and requires verbatim:
+
+```bash
+node -e 'const {adjudicationInputEnvelope}=require("'"$PM_PLUGIN_ROOT"'/scripts/review-check.js"); const r=require(process.argv[1]), s=require(process.argv[2]); const verdicts=r.findings.filter((f)=>f.decision_required).map((f)=>({finding_id:f.id})); console.log(adjudicationInputEnvelope({acceptance_criteria:s.task.acceptance_criteria, verdicts}, r))' "$PWD/<round-N>/draft-report.json" "$PWD/.pm/dev-sessions/<slug>/session.json"
+```
+
+ and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
 
 **Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.
