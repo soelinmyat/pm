@@ -5428,7 +5428,7 @@ const ADJUDICATION_CRITERIA = [
   "Accounts paused by the previous release while it drains are reopened too.",
 ];
 
-function adjudicationFixture(t) {
+function adjudicationFixture(t, criteria = ADJUDICATION_CRITERIA) {
   const fixture = makeFixture({ maxWorkers: 3 });
   t.after(() => {
     fs.rmSync(fixture.root, { recursive: true, force: true });
@@ -5437,7 +5437,7 @@ function adjudicationFixture(t) {
   const sessionPath = ".pm/dev-sessions/example/session.json";
   const session = createSession({ sourceDir: fixture.root, slug: "example" });
   session.phase = "review";
-  session.task.acceptance_criteria = [...ADJUDICATION_CRITERIA];
+  session.task.acceptance_criteria = [...criteria];
   write(fixture.root, sessionPath, session);
   const runId = "adjudicated";
   const targetPath = `.pm/dev-sessions/example/review/runs/${runId}/round-1/target.json`;
@@ -5489,7 +5489,7 @@ function adjudicationFixture(t) {
       review_round: 1,
       target: binding(fixture.root, targetPath),
       adjudicator: { worker_id: "adjudicator", runtime: "claude-subagent" },
-      acceptance_criteria: [...ADJUDICATION_CRITERIA],
+      acceptance_criteria: [...criteria],
       verdicts,
       checked_at: new Date().toISOString(),
       ...overrides,
@@ -5584,6 +5584,32 @@ test("adjudication evidence must be independent, exact and complete", (t) => {
     [
       "question missing",
       [{ finding_id: within.finding_id, verdict: "decision-required", rationale: "Unclear." }],
+      {},
+      /question/,
+    ],
+    [
+      "two questions",
+      [
+        {
+          finding_id: within.finding_id,
+          verdict: "decision-required",
+          question: "Drop it now? Or next release?",
+          rationale: "Unclear.",
+        },
+      ],
+      {},
+      /question/,
+    ],
+    [
+      "not a question",
+      [
+        {
+          finding_id: within.finding_id,
+          verdict: "decision-required",
+          question: "Decide the release.",
+          rationale: "Unclear.",
+        },
+      ],
       {},
       /question/,
     ],
@@ -5696,4 +5722,12 @@ test("a rendered report that binds an adjudication passes the HTML evidence chec
   assert.match(html, /within approved scope/);
   const checked = fixture.check({ html: true, write: false });
   assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+});
+
+test("adjudication cannot cite a blank approved criterion", (t) => {
+  const fixture = adjudicationFixture(t, ["Reopen billing-paused accounts.", "   "]);
+  fixture.writeAdjudication([fixture.within]);
+  const result = fixture.check();
+  assert.equal(result.ok, false);
+  assert.match(JSON.stringify(result.issues), /non-blank/);
 });

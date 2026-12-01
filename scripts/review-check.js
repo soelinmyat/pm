@@ -40,7 +40,7 @@ const {
   findingId,
   mergeSignals,
   predecessorRequiresDecision,
-  CONSERVATIVE_MERGE_VERSION,
+  usesConservativeMerge,
   applyAdjudication,
   ADJUDICATION_VERDICTS,
 } = require("./lib/review-contract");
@@ -1812,11 +1812,17 @@ function validateAdjudication(value, target, targetFile, planned, merged, conser
       );
   }
   const criteria = value.acceptance_criteria;
+  const criteriaDigest = Array.isArray(criteria)
+    ? canonicalAcceptanceDigest(
+        Buffer.from(JSON.stringify(criteria)),
+        "adjudication.acceptance_criteria",
+        issues
+      )
+    : null;
   if (
     !Array.isArray(criteria) ||
     criteria.length === 0 ||
-    crypto.createHash("sha256").update(JSON.stringify(criteria)).digest("hex") !==
-      target.dev_context.acceptance_sha256
+    criteriaDigest !== target.dev_context.acceptance_sha256
   )
     add(
       issues,
@@ -1876,13 +1882,14 @@ function validateAdjudication(value, target, targetFile, planned, merged, conser
             !Number.isInteger(item) ||
             item < 1 ||
             !Array.isArray(criteria) ||
-            item > criteria.length
+            item > criteria.length ||
+            !text(criteria[item - 1])
         )
       ) {
         add(
           issues,
           `${at}.governing_criteria`,
-          "must cite unique 1-based approved acceptance criteria"
+          "must cite unique 1-based approved acceptance criteria that are non-blank"
         );
         valid = false;
       }
@@ -1894,8 +1901,12 @@ function validateAdjudication(value, target, targetFile, planned, merged, conser
         add(issues, `${at}.remedy`, "is required");
         valid = false;
       }
-    } else if (verdict.verdict === "decision-required" && !text(verdict.question)) {
-      add(issues, `${at}.question`, "must state the one product question to ask");
+    } else if (verdict.verdict === "decision-required" && !singleQuestion(verdict.question)) {
+      add(
+        issues,
+        `${at}.question`,
+        "must state exactly one product question, ending in a question mark, within 400 characters"
+      );
       valid = false;
     }
     if (valid) accepted.push(verdict);
@@ -2434,7 +2445,18 @@ function sha256(value) {
   return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 function conservativeMergeTarget(target) {
-  return boundTargetGeneratorVersion(target?.generator?.version, CONSERVATIVE_MERGE_VERSION);
+  const version = target?.generator?.version;
+  return usesConservativeMerge(version) && boundTargetGeneratorVersion(version);
+}
+
+// The question reaches a person verbatim, so it must be one bounded question.
+function singleQuestion(value) {
+  return (
+    text(value) &&
+    value.length <= 400 &&
+    value.trim().endsWith("?") &&
+    (value.match(/\?/g) || []).length === 1
+  );
 }
 
 function boundTargetGeneratorVersion(value, minimum = "1.13.22") {

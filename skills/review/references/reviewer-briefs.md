@@ -118,7 +118,7 @@ For targets with `relevance_policy: changed-hunk-anchor-v1`, every finding needs
 **How it decides:** for each finding, ask: "Does a cited acceptance criterion already require one specific behavior here, so that any competent engineer would implement the same fix?"
 
 - **Yes → `within-approved-scope`.** Cite the governing criteria by 1-based index, give the one remedy, and set `fix_kind` to `mechanical` or `behavioral`. The finding stays an open Review blocker that must be fixed and re-reviewed; adjudication never dismisses, defers, lowers severity or hands off.
-- **No, or unsure → `decision-required`.** Write the single concrete question the product owner must answer (one sentence, options named), and why no criterion settles it. Typical cases: changing what a user sees or is charged, dropping or adding a criterion, data retention or deletion, release sequencing, or any trade-off between two acceptable behaviors.
+- **No, or unsure → `decision-required`.** Write the single concrete question the product owner must answer (one sentence ending in `?`, options named, at most 400 characters; the checker rejects anything else), and why no criterion settles it. Typical cases: changing what a user sees or is charged, dropping or adding a criterion, data retention or deletion, release sequencing, or any trade-off between two acceptable behaviors.
 
 When uncertain, choose `decision-required`. A wrong `within-approved-scope` ships a product choice nobody approved; a wrong `decision-required` only costs one question.
 
@@ -152,6 +152,6 @@ When uncertain, choose `decision-required`. A wrong `within-approved-scope` ship
 }
 ```
 
-Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited or out-of-range criteria, and missing coverage.
+Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, and missing coverage.
 
 **Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.
