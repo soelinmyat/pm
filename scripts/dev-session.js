@@ -141,6 +141,8 @@ function main(argv) {
       return recordQaNonPassingCommand(options);
     case "require-qa":
       return requireQaCommand(options);
+    case "restart-qa":
+      return restartQaCommand(options);
     case "unblock":
       return unblockCommand(options);
     case "authorize":
@@ -1103,6 +1105,25 @@ function requireQaCommand(options) {
       result.idempotent
         ? "QA recovery already recorded\n"
         : "Required first QA; fresh downstream certification required\n"
+    );
+    return EXIT.OK;
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  } finally {
+    unlock();
+  }
+}
+
+function restartQaCommand(options) {
+  requireOptions(options, ["session", "commit", "reason"]);
+  const sessionPath = path.resolve(options.session);
+  const unlock = acquireSessionLock(sessionPath);
+  try {
+    const result = require("./lib/dev-qa-restart").restartQa({ ...options, sessionPath });
+    emit(
+      options,
+      { session_path: sessionPath, ...result },
+      "Restarted QA from damaged history; a complete new QA run and fresh downstream certification are required\n"
     );
     return EXIT.OK;
   } catch (error) {
@@ -2409,6 +2430,7 @@ function helpText() {
     "  anchor-qa-history --session <path> --commit <sha> --evidence <json-path> [--json]",
     "  record-qa-nonpassing --session <path> --status <failed|blocked> --commit <sha> --evidence <json-path> [--json]",
     "  require-qa --session <path> --expected-session-sha256 <sha256:hex> --commit <sha> --reason <text> [--json]",
+    "  restart-qa --session <path> --commit <sha> --reason <text> [--json]",
     "  unblock --session <path> --reason <resolution> [--json]",
     "  authorize --session <path> --grant <csv> --reason <consent> [--json]",
     "  advance-decision --session <path> --expected-version <n> --reason <direction> [--json]",

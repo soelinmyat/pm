@@ -23,6 +23,8 @@ Projects requiring MCP feature coverage follow `references/mcp-feature-coverage.
 
 When Ship discovers a missing first QA phase, follow `dev-session require-qa` in `skills/dev/references/state-schema.md`. It archives predecessor evidence, preserves authority and review lineage, and requires actual QA plus fresh Review and verification before delivery.
 
+When retained QA history fails its integrity check (a file an accepted run bound has drifted or vanished), run `dev-session restart-qa` yourself; see `skills/dev/references/qa.md`. It archives the damaged history and demands a complete new QA run, so it needs no approval.
+
 Repeated baseline/focused verification can use authenticated execution receipts
 under the [execution contract](../skills/dev/references/verification-execution.md).
 Final repository checks and independent CI still execute.

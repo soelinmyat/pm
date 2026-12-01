@@ -461,6 +461,15 @@ function validateReceipts(receipts, report, screenshots, issues) {
         if (outputPaths.has(receipt.output.path))
           add(issues, `${at}.output.path`, "must be unique to this receipt");
         else outputPaths.add(receipt.output.path);
+        // Evidence files are write-once per run: a run-numbered file belongs to
+        // that run only, so a later run cannot overwrite an earlier run's receipt.
+        const runPrefix = path.basename(receipt.output.path).match(/^run-(\d+)-/);
+        if (runPrefix && Number(runPrefix[1]) !== receipt.run)
+          add(
+            issues,
+            `${at}.output.path`,
+            `run-numbered evidence file must belong to run ${receipt.run}; write a new run-${receipt.run}- file instead of reusing another run's`
+          );
       }
     }
     validateStringArray(receipt.screenshot_ids, `${at}.screenshot_ids`, issues, {

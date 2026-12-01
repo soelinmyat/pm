@@ -902,6 +902,7 @@ function validateRouting(routing, errors) {
     "decision_log",
     "reasons",
     "qa_recovery",
+    "qa_restarts",
   ]);
   if (!isObject(routing)) {
     errors.push(issue("$.routing", "must be an object"));
@@ -909,7 +910,36 @@ function validateRouting(routing, errors) {
   }
   validateExactFields(routing, fields, "$.routing", errors);
   for (const field of fields)
-    if (field !== "qa_recovery") requireField(routing, field, "$.routing", errors);
+    if (field !== "qa_recovery" && field !== "qa_restarts")
+      requireField(routing, field, "$.routing", errors);
+  if (routing.qa_restarts !== undefined) {
+    // Audit of agent-run QA restarts after damaged retained history. Each binds
+    // the immutable archive manifest that holds the original session and files.
+    if (
+      !Array.isArray(routing.qa_restarts) ||
+      routing.qa_restarts.length === 0 ||
+      routing.qa_restarts.length > 20 ||
+      routing.qa_restarts.some(
+        (entry) =>
+          !isObject(entry) ||
+          Object.keys(entry).sort().join(",") !== "archive,commit,recorded_at" ||
+          !/^[a-f0-9]{40,64}$/.test(entry.commit || "") ||
+          !isIsoDate(entry.recorded_at) ||
+          !isObject(entry.archive) ||
+          Object.keys(entry.archive).sort().join(",") !== "path,sha256" ||
+          !/^\.pm\/dev-sessions\/(?:completed\/)?[a-z0-9._/-]+\/recovery\/restart-qa\/[a-f0-9]{64}\/manifest\.json$/.test(
+            entry.archive.path || ""
+          ) ||
+          entry.archive.path.includes("..") ||
+          !/^sha256:[a-f0-9]{64}$/.test(entry.archive.sha256 || "")
+      )
+    )
+      errors.push(
+        issue("$.routing.qa_restarts", "must list immutable QA restart archive bindings")
+      );
+    if (!Array.isArray(routing.required_gates) || !routing.required_gates.includes("qa"))
+      errors.push(issue("$.routing.qa_restarts", "requires the QA gate"));
+  }
   if (routing.qa_recovery !== undefined) {
     const r = routing.qa_recovery;
     if (

@@ -3915,3 +3915,142 @@ function checkFirstQaRecovery(t, published) {
 for (const published of [false, true])
   test(`first-QA recovery ${published ? "with historical publication " : ""}records real checked report history and continues Review attempts`, (t) =>
     checkFirstQaRecovery(t, published));
+
+function restartableSession(repo) {
+  let session = createSession({ slug: "qa-restart", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const { reportPath, outputPath } = writePassingReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+  const sessionPath = path.join(path.dirname(path.dirname(reportPath)), "session.json");
+  writeSession(sessionPath, session);
+  return { session, sessionPath, reportPath, outputPath };
+}
+
+test("restart-qa refuses intact QA history", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath } = restartableSession(repo);
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "testing an intact history" }),
+    /QA history is intact/
+  );
+});
+
+test("restart-qa archives damaged history and requires a complete new QA run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, reportPath, outputPath } = restartableSession(repo);
+  assert.equal(session.evidence.qa.qa_run_anchors.length, 1);
+  // A later run overwrote this run's retained receipt.
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: "f".repeat(40), reason: "damaged" }),
+    /must equal current HEAD/
+  );
+  const result = restartQa({
+    sessionPath,
+    commit: repo.head(),
+    reason: "run-1 receipt was overwritten by a later run",
+  });
+  const restarted = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  assert.equal(restarted.phase, "qa");
+  assert.equal(restarted.status, "active");
+  assert.equal(restarted.evidence.qa, undefined);
+  assert.equal(
+    restarted.attempts.some((attempt) => attempt.phase === "qa"),
+    false
+  );
+  assert.equal(restarted.routing.qa_restarts.length, 1);
+  assert.deepEqual(restarted.routing.qa_restarts[0].archive, result.archive);
+  const Ajv = require("ajv/dist/2020");
+  const ajv = new Ajv({ strict: false });
+  require("ajv-formats")(ajv);
+  const validatePublished = ajv.compile(
+    require("../skills/dev/references/dev-session.schema.json")
+  );
+  assert.equal(validatePublished(restarted), true, JSON.stringify(validatePublished.errors));
+  assert.ok(result.integrity_issues.length > 0);
+  // The damaged history is archived immutably with the original session.
+  const root = repo.root;
+  const manifestBytes = fs.readFileSync(path.join(root, result.archive.path));
+  assert.equal(digest(manifestBytes), result.archive.sha256.slice(7));
+  const manifest = JSON.parse(manifestBytes);
+  assert.equal(JSON.parse(manifest.session).evidence.qa.qa_run_count, 1);
+  assert.ok(manifest.files.some((file) => file.path === "qa/report.json"));
+  assert.ok(
+    fs.existsSync(
+      path.join(path.dirname(path.join(root, result.archive.path)), "qa", "report.json")
+    )
+  );
+  assert.equal(fs.existsSync(reportPath), false);
+  // Nothing is granted: a fresh, complete passing run is required and records as run 1.
+  const fresh = writePassingReport(restarted, repo.head());
+  const recorded = recordResult(restarted, phaseResult(restarted, repo.head(), fresh.reportPath));
+  assert.equal(recorded.evidence.qa.qa_run_count, 1);
+  assert.equal(recorded.routing.qa_restarts.length, 1);
+});
+
+test("restart-qa cannot discard an unresolved failing run", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { session, sessionPath, outputPath } = restartableSession(repo);
+  session.evidence.qa.qa_run_anchors.at(-1).verdict = "fail";
+  writeSession(sessionPath, session);
+  fs.writeFileSync(outputPath, "overwritten by a later run\n");
+  const { restartQa } = require("../scripts/lib/dev-qa-restart");
+  assert.throws(
+    () => restartQa({ sessionPath, commit: repo.head(), reason: "damaged" }),
+    /unresolved failing run/
+  );
+});
+
+test("a receipt cannot be written under another run's evidence filename", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const session = createSession({ slug: "qa-run-names", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const reportPath = expectedQaReportPath(session);
+  const outputPath = path.join(path.dirname(reportPath), "evidence", "run-2-tests.json");
+  const output = qaOutput(repo.head(), "qa-run-1-tests", 12, 0);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, output);
+  const report = passingReport(repo.head(), outputPath);
+  report.coverage = coverageForSession(session);
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const checked = checkQaReport({ session, reportPath, expectedCommit: repo.head() });
+  assert.equal(checked.ok, false);
+  assert.ok(
+    checked.issues.some((entry) => /must belong to run 1/.test(entry.message)),
+    JSON.stringify(checked.issues)
+  );
+});
+
+test("the restart-qa CLI refuses intact history without changing the session", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const { sessionPath } = restartableSession(repo);
+  const before = fs.readFileSync(sessionPath);
+  const result = spawnSync(
+    process.execPath,
+    [
+      path.join(__dirname, "..", "scripts", "dev-session.js"),
+      "restart-qa",
+      "--session",
+      sessionPath,
+      "--commit",
+      repo.head(),
+      "--reason",
+      "testing",
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /QA history is intact/);
+  assert.deepEqual(fs.readFileSync(sessionPath), before);
+});
