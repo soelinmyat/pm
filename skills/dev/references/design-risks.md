@@ -8,7 +8,7 @@ The change performs runtime file reads or writes, manages file-backed or persist
 
 ## Checklist
 
-Answer each item in one line. "Not applicable" is a valid answer with its reason; an unanswered item is not.
+Answer each item in one line that names the concrete control and how it is tested. "Not applicable" is a valid answer with its reason; an unanswered item is not. If an item has no safe answer, resolve it before coding (through RFC maintenance when it changes an approved approach).
 
 - **Crash midway:** what state is left if the process dies between each write, and how does a rerun finish or roll back?
 - **Concurrent runs:** which lock serializes every path that reads or writes the same resource, including creation?

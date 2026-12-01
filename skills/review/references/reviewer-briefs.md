@@ -115,7 +115,7 @@ Use your assigned lens brief and the shared calibration above, with three differ
 - **Group by root cause.** Each group names the cause once and lists every affected location.
 - **Lighter evidence.** Cite `path:line` locators at the swept commit. Deterministic IDs, change anchors and the formal result schema are not required.
 
-Output JSON only: `{ "commit": "<sha>", "lens": "<lens>", "groups": [ { "cause": "...", "severity": "critical|high|medium|low", "decision_required": false, "locations": ["path:line", ...], "issue": "...", "fix": "..." } ] }`. Set `decision_required: true` when resolving the group needs a product, design, architecture or authority choice; the orchestrator then carries it to the formal round instead of fixing it. An empty `groups` array means you found nothing.
+Output JSON only: `{ "commit": "<sha>", "lens": "<lens>", "groups": [ { "cause": "...", "severity": "critical|high|medium|low", "confidence": 0, "fix_kind": "mechanical|behavioral|decision", "decision_required": false, "locations": ["path:line", ...], "issue": "...", "fix": "..." } ] }`. Set `decision_required: true` when resolving the group needs a product, design, architecture or authority choice; the orchestrator then carries it to the formal round instead of fixing it. An empty `groups` array means you found nothing.
 
 ## Decision adjudicator brief
 
