@@ -46,6 +46,7 @@ const {
 const { bindEffectReceipt } = require("./workflow-runtime/effect-receipt");
 const { transactionIssues } = require("./release-transaction-schema");
 const { checkQaReport, QA_RECOVERY_THRESHOLD } = require("./qa-report-schema");
+const { qaCarriesOver, qaReportCommit } = require("./qa-carry-over");
 const { MAX_RECOVERY_ROUNDS, RECOVERY_POLICY, RECOVERY_THRESHOLDS } = require("./scoped-recovery");
 const { readProjectInput } = require("./project-file");
 const { readApprovedProposal } = require("./proposal-schema");
@@ -2898,7 +2899,10 @@ function recertifyEvidence(session, phases, commit, verificationByPhase, options
         `recertification evidence for ${phase} is missing required kinds: ${missingKinds.join(", ")}`
       );
     }
-    if (phase === "qa") {
+    // A QA report the session already certified still stands at a commit
+    // reached from it only through merges from the delivery base. Its run is
+    // already counted, so history and anchors are left as they are.
+    if (phase === "qa" && !carriedQaReport(next, evidence, records, commit)) {
       if (
         !Number.isInteger(evidence.qa_run_count) ||
         !Array.isArray(evidence.qa_run_anchors) ||
@@ -2932,6 +2936,42 @@ function recertifyEvidence(session, phases, commit, verificationByPhase, options
   next.updated_at = timestamp;
   assertValidSession(next);
   return next;
+}
+
+// Returns the carried report's commit when `records` re-check a QA report this
+// session already certified, that report passes at its own commit, and only
+// merges from the delivery base lie between that commit and `commit`. Returns
+// null when the records describe anything else, so the full new-run rules apply.
+function carriedQaReport(session, evidence, records, commit) {
+  const passing = records.filter((record) => record.kind === "test" && record.exit_code === 0);
+  if (passing.length !== 1) return null;
+  const [record] = passing;
+  if (
+    typeof record.command !== "string" ||
+    !/qa-report-check(?:\.js)?(?:\s|$)/i.test(record.command) ||
+    typeof record.artifact !== "string" ||
+    !path.isAbsolute(record.artifact)
+  )
+    return null;
+  const certified = [...(evidence.records || []), ...(evidence.verification_records || [])].some(
+    (prior) => prior?.kind === "test" && prior.exit_code === 0 && prior.artifact === record.artifact
+  );
+  if (!certified) return null;
+  const reportCommit = qaReportCommit(record.artifact);
+  if (!reportCommit || reportCommit === commit) return null;
+  if (!qaCarriesOver({ session, fromCommit: reportCommit, toCommit: commit }).ok) return null;
+  const checked = checkQaReport({
+    session,
+    reportPath: record.artifact,
+    expectedCommit: reportCommit,
+    requirePassing: true,
+  });
+  if (checked.issues.length > 0)
+    throw validationError(
+      "carried-over QA report is invalid",
+      checked.issues.map((item) => issue("$.verification.qa", `${item.path}: ${item.message}`))
+    );
+  return reportCommit;
 }
 
 function anchorQaHistory(session, commit, records, options = {}) {

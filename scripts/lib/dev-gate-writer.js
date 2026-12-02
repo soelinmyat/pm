@@ -404,9 +404,16 @@ function routeSourceCommit(root, routePath) {
   }
 }
 
-function qaRowFields(layout, session, evidence, head, manifestPath, deps) {
+function qaRowFields(layout, session, evidence, head, manifestPath, deps, context = {}) {
   const issues = [];
-  deps.validateQa(session, evidence.records, head, manifestPath, issues);
+  deps.validateQa(
+    session,
+    evidence.records,
+    head,
+    manifestPath,
+    issues,
+    context.authoritativeBaseCommit || null
+  );
   if (issues.length > 0) throw gateError(`QA check failed: ${formatIssues(issues)}`);
   const report = evidence.passing.find((record) => typeof record.artifact === "string");
   // In the default split layout the QA report stays beside the originating
@@ -483,7 +490,7 @@ function planGateWrite(request, deps = defaultDeps()) {
     else if (name === "design-critique")
       fields = designCritiqueRowFields(layout, head, context, evidence, deps, session);
     else if (name === "qa")
-      fields = qaRowFields(layout, session, evidence, head, layout.manifestPath, deps);
+      fields = qaRowFields(layout, session, evidence, head, layout.manifestPath, deps, context);
     else fields = { artifact: evidenceArtifact(layout, evidence) };
     row = {
       name,

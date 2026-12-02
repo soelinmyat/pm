@@ -197,7 +197,8 @@ function checkGateManifest(manifest, opts = {}) {
       currentCommit,
       manifestPath,
       issues,
-      manifest.gates
+      manifest.gates,
+      opts.authoritativeBaseCommit || null
     );
   }
 
@@ -302,7 +303,8 @@ function validateCanonicalDeliveryEvidence(
   currentCommit,
   manifestPath,
   issues,
-  gateRows
+  gateRows,
+  authoritativeBaseCommit = null
 ) {
   for (const gate of session.routing.required_gates) {
     if (!requestedGates.includes(gate)) {
@@ -336,7 +338,8 @@ function validateCanonicalDeliveryEvidence(
         currentRecords,
         currentCommit,
         manifestPath,
-        issues
+        issues,
+        authoritativeBaseCommit
       );
     }
   }
@@ -347,7 +350,8 @@ function validateCanonicalQaDeliveryEvidence(
   records,
   currentCommit,
   manifestPath,
-  issues
+  issues,
+  authoritativeBaseCommit = null
 ) {
   const passingTests = records.filter(
     (record) => record?.kind === "test" && record.exit_code === 0
@@ -373,10 +377,23 @@ function validateCanonicalQaDeliveryEvidence(
     );
     return;
   }
+  // A report from an earlier commit stands when only merges from the delivery
+  // base lie between it and HEAD (see lib/qa-carry-over.js).
+  const { qaCarriesOver, qaReportCommit } = require("./lib/qa-carry-over");
+  const reportCommit = qaReportCommit(reportPath);
+  const carried =
+    reportCommit &&
+    reportCommit !== currentCommit &&
+    qaCarriesOver({
+      session,
+      fromCommit: reportCommit,
+      toCommit: currentCommit,
+      authoritativeBaseCommit,
+    }).ok;
   const checked = checkQaReport({
     session,
     reportPath,
-    expectedCommit: currentCommit,
+    expectedCommit: carried ? reportCommit : currentCommit,
     requirePassing: true,
   });
   for (const reportIssue of checked.issues) {

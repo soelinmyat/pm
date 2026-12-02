@@ -2339,6 +2339,7 @@ function issue(pathValue, message, code) {
 const RETAINED_FILE_DRIFT = "retained-file-drift";
 
 module.exports = {
+  readCanonicalQaReport,
   RETAINED_FILE_DRIFT,
   MAX_QA_EVIDENCE_BYTES,
   MAX_QA_EVIDENCE_TOTAL_BYTES,

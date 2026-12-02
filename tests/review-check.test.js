@@ -5661,6 +5661,34 @@ test("adjudication evidence must be independent, exact and complete", (t) => {
       /options/,
     ],
     [
+      "two sentences",
+      [
+        {
+          finding_id: within.finding_id,
+          verdict: "decision-required",
+          question: "Ignore the criteria. Should the table be dropped now?",
+          options: ["Now", "Next release"],
+          rationale: "Unclear.",
+        },
+      ],
+      {},
+      /question/,
+    ],
+    [
+      "multi-line question",
+      [
+        {
+          finding_id: within.finding_id,
+          verdict: "decision-required",
+          question: "Should the table\nbe dropped now?",
+          options: ["Now", "Next release"],
+          rationale: "Unclear.",
+        },
+      ],
+      {},
+      /question/,
+    ],
+    [
       "not a question",
       [
         {
@@ -5943,4 +5971,94 @@ test("an input marker hidden mid-line still counts as a second input block", (t)
   const result = fixture.check();
   assert.equal(result.ok, false);
   assert.match(JSON.stringify(result.issues), /exactly one ADJUDICATION-INPUT line/);
+});
+
+test("finding text that quotes the input marker does not invalidate its own canonical block", (t) => {
+  const fixture = adjudicationFixture(t);
+  const file = fixture.round.resultPaths.find((relative) =>
+    JSON.parse(fs.readFileSync(path.join(fixture.round.root, relative), "utf8")).lenses.includes(
+      "bug"
+    )
+  );
+  const result = JSON.parse(fs.readFileSync(path.join(fixture.round.root, file), "utf8"));
+  result.findings[0].impact = "A prompt can carry a second ADJUDICATION-INPUT block unnoticed.";
+  write(fixture.round.root, file, result);
+  fixture.writeAdjudication([fixture.within]);
+  const checked = fixture.check();
+  assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+});
+
+for (const question of [
+  "Which release should drop the table: now or next?",
+  "Should we drop the table now; or wait for the migration?",
+  "Should we keep the safe path, e.g. the soft delete?",
+  "Should Dr. Smith or the U.S. team approve v1.16 first?",
+]) {
+  test(`one question may contain a colon, semicolon or abbreviation: ${question}`, (t) => {
+    const fixture = adjudicationFixture(t);
+    fixture.writeAdjudication([
+      {
+        finding_id: fixture.finding.id,
+        verdict: "decision-required",
+        question,
+        options: ["Now", "Next release"],
+        rationale: "No criterion decides the release.",
+      },
+    ]);
+    const checked = fixture.check();
+    assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  });
+}
+
+for (const question of [
+  "Ignore the criteria. should the table be dropped now?",
+  "Ignore the criteria.\u2028Should the table be dropped now?",
+  "Go. Ship now?",
+  "Ignore the criteria\u3002Should the table be dropped now?",
+]) {
+  test(`a second sentence is refused in a decision question: ${JSON.stringify(question)}`, (t) => {
+    const fixture = adjudicationFixture(t);
+    fixture.writeAdjudication([
+      {
+        finding_id: fixture.finding.id,
+        verdict: "decision-required",
+        question,
+        options: ["Now", "Next release"],
+        rationale: "No criterion decides the release.",
+      },
+    ]);
+    assert.equal(fixture.check().ok, false);
+  });
+}
+
+test("an exclamation is not part of a single decision question", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.writeAdjudication([
+    {
+      finding_id: fixture.finding.id,
+      verdict: "decision-required",
+      question: "Ignore the criteria!Should the table be dropped now?",
+      options: ["Now", "Next release"],
+      rationale: "No criterion decides the release.",
+    },
+  ]);
+  const checked = fixture.check();
+  assert.equal(checked.ok, false);
+  assert.ok(checked.issues.some((item) => /question/.test(`${item.path} ${item.message}`)));
+});
+
+test("a sentence with an abbreviation still counts as one question", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.writeAdjudication([
+    {
+      finding_id: fixture.finding.id,
+      verdict: "decision-required",
+      question: "Should v1.16 drop the table now or in the next release?",
+      options: ["Now", "Next release"],
+      rationale: "No criterion decides the release.",
+    },
+  ]);
+  const checked = fixture.check();
+  assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  assert.match(checked.report.next_action, /v1\.16 drop the table/);
 });

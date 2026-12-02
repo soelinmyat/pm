@@ -104,6 +104,49 @@ function trustedDiffArgs(...args) {
   return [...GIT_DIFF_TRUST_CONFIG, "diff", ...GIT_DIFF_TRUST_FLAGS, ...args];
 }
 
+// `git show --remerge-diff` isolates what a merge commit adds beyond Git's own
+// automatic re-merge of its parents: conflict resolutions and anything else
+// hand-edited into the merge. Conflict-marker labels carry the parents' object
+// names, so abbreviation is pinned off; an abbreviation that grows with the
+// object database would otherwise drift a recorded hash with no content change.
+// Merge settings that change how Git re-merges two parents, pinned to Git's
+// defaults so a clone's own merge config cannot change a merge's verdict.
+const GIT_MERGE_TRUST_CONFIG = Object.freeze([
+  "-c",
+  "merge.conflictStyle=merge",
+  "-c",
+  "merge.renormalize=false",
+  "-c",
+  "merge.renames=true",
+  "-c",
+  "merge.directoryRenames=conflict",
+  // A clone-wide union or ours driver would turn real conflicts into clean
+  // merges, and the rename limits decide which renames are detected at all.
+  "-c",
+  "merge.default=text",
+  "-c",
+  "merge.renameLimit=7000",
+  "-c",
+  "diff.renameLimit=1000",
+  // A user-wide attributes file can pick a merge driver for every clone.
+  "-c",
+  `core.attributesFile=${os.devNull}`,
+]);
+
+function trustedRemergeArgs(...args) {
+  return [
+    ...GIT_DIFF_TRUST_CONFIG,
+    ...GIT_MERGE_TRUST_CONFIG,
+    "-c",
+    "core.abbrev=no",
+    "show",
+    "--remerge-diff",
+    "--format=",
+    ...GIT_DIFF_TRUST_FLAGS,
+    ...args,
+  ];
+}
+
 function cleanGitEnv(extraEnv = {}) {
   const env = { ...process.env, ...extraEnv };
   for (const key of GIT_ENV_KEYS_TO_CLEAR) delete env[key];
@@ -114,22 +157,47 @@ function cleanGitEnv(extraEnv = {}) {
 // environment hardening above cannot drift between call sites: four separate
 // copies previously diverged, and two of them never sanitized the environment
 // at all.
-function gitExec(root, args, encoding = "utf8", input = undefined) {
+function gitExec(root, args, encoding = "utf8", input = undefined, extraEnv = {}) {
   return execFileSync("git", args, {
     cwd: root,
     encoding,
     input,
-    env: cleanGitEnv(),
+    env: cleanGitEnv(extraEnv),
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     maxBuffer: 64 * 1024 * 1024,
   });
 }
 
+// Re-merges read only the repository's tracked attributes, and read them from
+// history: `--attr-source` binds them to the replayed merge's first parent, so
+// the checkout's current .gitattributes cannot change a past merge's verdict.
+// The system file is switched off here, the user-wide one by
+// GIT_MERGE_TRUST_CONFIG, and a merge attribute in .git/info/attributes turns
+// merge freshness off at the caller. Git older than 2.40 rejects the option,
+// so the re-merge fails and the caller fails closed.
+const GIT_MERGE_TRUST_ENV = Object.freeze({ GIT_ATTR_NOSYSTEM: "1" });
+
+function gitMergeExec(root, attrSource, args, encoding = "utf8") {
+  if (typeof attrSource !== "string" || !/^[0-9a-f]{40,64}$/.test(attrSource))
+    throw new Error("a re-merge needs the commit its attributes come from");
+  return gitExec(
+    root,
+    [`--attr-source=${attrSource}`, ...args],
+    encoding,
+    undefined,
+    GIT_MERGE_TRUST_ENV
+  );
+}
+
 module.exports = {
   GIT_ENV_KEYS_TO_CLEAR,
+  GIT_MERGE_TRUST_ENV,
+  gitMergeExec,
   GIT_DIFF_TRUST_CONFIG,
   GIT_DIFF_TRUST_FLAGS,
+  GIT_MERGE_TRUST_CONFIG,
   cleanGitEnv,
   gitExec,
   trustedDiffArgs,
+  trustedRemergeArgs,
 };
