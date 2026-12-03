@@ -67,6 +67,7 @@ const {
   urlMatchesSurface,
 } = require("./design-critique-capture");
 const { version: PLUGIN_VERSION } = require("../plugin.config.json");
+const { maestroAppLabels, maestroLabelRegions } = require("./lib/maestro-label-regions");
 const { nativePopupStateRegion } = require("./lib/native-popup-content");
 const { loadPdfCapture, normalizePdfAudit } = require("./lib/design-critique-pdf");
 // These capture-time identities use the supported native observation contract.
@@ -226,6 +227,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
 COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.4",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.3"), "1.16.3"])
+);
+// This release adds checker-side Maestro comparison only. Capture and audit formats are unchanged.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.5",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.4"), "1.16.4"])
 );
 function currentNativeEvidenceVersion(version) {
   return (
@@ -428,6 +434,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.4",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.3"), "1.16.4"])
 );
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.5",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.4"), "1.16.5"])
+);
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
   "1.14.7",
@@ -584,6 +594,7 @@ function checkDesignCritique(options) {
     media: new Map(),
     nativeRegions: createNativeRegionCache(),
     namedTextGuards: new WeakMap(),
+    maestroScreens: new WeakMap(),
     rowIndexes: new WeakMap(),
     projectInputVerificationContext: createProjectInputVerificationContext(),
   };
@@ -1488,15 +1499,6 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
     issues,
     runtime.retainFailedAuditChecks
   );
-  validateCrossStateVisualDistance(
-    root,
-    acceptedCaptureRows,
-    coverage,
-    decodedByCapture,
-    observationByCapture,
-    issues,
-    runtime.retainFailedAuditChecks
-  );
   validateEvidence(
     root,
     captures.evidence,
@@ -1505,6 +1507,15 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
     observationByCapture,
     issues,
     runtime.history,
+    runtime.retainFailedAuditChecks
+  );
+  validateCrossStateVisualDistance(
+    root,
+    acceptedCaptureRows,
+    coverage,
+    decodedByCapture,
+    observationByCapture,
+    issues,
     runtime.retainFailedAuditChecks
   );
   return observationByCapture;
@@ -1695,6 +1706,14 @@ function validateCrossStateVisualDistance(
           !isMaterialVisualDifference(difference) &&
           !localizedNativeChange &&
           !nativeFocusChange &&
+          !hasMaestroLabelChange(
+            root,
+            left.capture,
+            right.capture,
+            difference,
+            left.coverage,
+            right.coverage
+          ) &&
           !hasNativePendingButtonChange(root, left, right, observationByCapture) &&
           !hasNativeNamedTextChange(root, left, right, observationByCapture) &&
           !hasNativePopupContentChange(root, left, right, observationByCapture) &&
@@ -1863,6 +1882,45 @@ function hasMaterialNativeRegionChange(root, left, right, region, allowLocalized
     if (material && pixelSupport >= 32) return true;
   } catch {
     // Invalid, absent or unverified geometry grants no localized fallback.
+  }
+  return false;
+}
+
+function hasMaestroLabelChange(root, before, after, difference, left, right, finding) {
+  if (
+    !difference ||
+    difference.changedTileRatio < MIN_CROSS_STATE_CHANGED_TILE_RATIO ||
+    before.width !== after.width ||
+    before.height !== after.height ||
+    before.full_page ||
+    after.full_page
+  )
+    return false;
+  const screens = activeReadCache.maestroScreens;
+  for (const { region, labelCapture } of maestroLabelRegions(
+    screens.get(before),
+    screens.get(after),
+    left,
+    right,
+    finding
+  )) {
+    try {
+      const metrics = [before, after].map((capture) => {
+        const file = readBoundFile(root, capture.path, "Maestro label pixels", []);
+        if (!file || file.sha256 !== capture.sha256) throw new Error("unbound screenshot");
+        return activeReadCache.nativeRegions.inspect(file, region);
+      });
+      // A new label can replace an entirely blank part of the prior screen.
+      validateMeaningfulVisual(metrics[labelCapture]);
+      const regional = visualDifference(...metrics);
+      if (
+        isMaterialVisualDifference(regional) &&
+        nativeRegionPixelSupport(regional, metrics[labelCapture], region) >= 32
+      )
+        return true;
+    } catch {
+      // Missing visible content, malformed geometry or exhausted budgets cannot prove a change.
+    }
   }
   return false;
 }
@@ -2636,6 +2694,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.2",
         "1.16.3",
         "1.16.4",
+        "1.16.5",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
@@ -3016,6 +3075,7 @@ function validateAuditEvidence(
   history,
   retainFailedAuditChecks
 ) {
+  const startIssues = issues.length;
   const audit = readEvidenceJson(root, entry, label, issues);
   if (!audit) return null;
   if (Array.isArray(audit.capture_ids) && audit.capture_ids.length === 1) {
@@ -3173,6 +3233,14 @@ function validateAuditEvidence(
       `requires ${retainFailedAuditChecks ? "boolean" : "passing"} ${requiredChecks.join(", ")}`
     );
   if (!Array.isArray(audit.findings)) add(issues, `${label}.findings`, "must be an array");
+  if (nativeAudit && raw && issues.length === startIssues) {
+    const capture = captureRows.find((item) => item.id === audit.capture_ids[0]);
+    if (capture && path.dirname(capture.path) === path.dirname(audit.raw.path)) {
+      // A second audit can never supply an unambiguous regional witness.
+      const screens = activeReadCache.maestroScreens;
+      screens.set(capture, screens.has(capture) ? null : maestroAppLabels(raw.observations));
+    }
+  }
   return audit;
 }
 
@@ -5754,6 +5822,15 @@ function validateFindings(root, findings, route, captures, outcome, issues, nati
                 before,
                 after,
                 nativeObservations
+              ) &&
+              !hasMaestroLabelChange(
+                root,
+                before,
+                after,
+                resolvedVisualDifference,
+                coverageById.get(before.coverage_id),
+                coverageById.get(after.coverage_id),
+                finding
               ) &&
               !hasNativeElementRegionRemediation(
                 root,

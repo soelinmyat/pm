@@ -634,3 +634,11 @@ The recorder-only 1.14.24 release explicitly accepts 1.14.23 capture producers a
 Unsupported and fully transparent inset components do not contribute focus regions; independently supported outline and outer-shadow bands remain available. Focus fallback requires material changes on at least two native bands and at least 32 full-contrast pixel equivalents across qualifying disjoint bands. This reuses the existing absolute support floor while retaining distance, changed-tile, native provenance and resource thresholds; thin bands account for occupied grid cells. No-ring edge beacons do not qualify.
 
 The 1.14.52 Review identity release leaves native collection, normalization and capture contracts unchanged. Its active compatibility includes 1.14.50 and 1.14.51; older and foreign producers retain their existing restrictions.
+
+For localized iOS changes, retain the Maestro raw hierarchy beside its screenshot.
+The checker re-normalizes the bound accessibility audit and measures the pixels
+inside the label in the app window. For cross-state proof the routed reason
+must identify the new visible phrase or its named acronym. For a resolved
+finding a retained label explicitly named in the finding must have a visible
+change in its region. Changes confined to the system status bar do not qualify.
+All capture, chronology, reviewer and outcome checks still apply.

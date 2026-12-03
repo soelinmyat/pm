@@ -346,3 +346,38 @@ test("native adapter names unknown observation fields", () => {
   input.observations.focus_order = [];
   assert.throws(() => normalize(input), /native observations\.focus_order is an unknown field/);
 });
+
+test("Maestro finding proof is restricted to the named app label and matching subject, coverage and viewport", () => {
+  const { maestroAppLabels, maestroLabelRegions } = require("../scripts/lib/maestro-label-regions");
+  const input = raw().observations;
+  const app = input.hierarchy;
+  app.attributes.accessibilityText = "App";
+  app.children.push({
+    attributes: { accessibilityText: "Offline", bounds: "[16,70][90,100]" },
+    children: [],
+  });
+  input.hierarchy = { attributes: { bounds: "[0,0][0,0]" }, children: [app] };
+  const screen = maestroAppLabels(input);
+  const route = { id: "restart", subject_id: "app", viewport: "device" };
+  const finding = {
+    subject_id: "app",
+    summary: "Offline is hard to distinguish.",
+    remediation: "Give the status a distinct icon.",
+  };
+  const regions = (a, b, left, right, f) => Array.from(maestroLabelRegions(a, b, left, right, f));
+  assert.deepEqual(regions(screen, screen, route, route, finding), [
+    { region: { x: 48, y: 210, width: 222, height: 90 }, labelCapture: 1 },
+  ]);
+  for (const args of [
+    [null, screen, route, route, finding],
+    [screen, screen, route, { ...route, id: "elsewhere" }, finding],
+    [screen, screen, route, route, { ...finding, subject_id: "other" }],
+    [screen, screen, route, route, { ...finding, summary: "Wrong button placement." }],
+    [screen, { ...screen, windowName: "System" }, route, route, finding],
+    [screen, { ...screen, viewport: { ...screen.viewport, scale: 1 } }, route, route, finding],
+  ])
+    assert.deepEqual(regions(...args), []);
+  app.children.push(structuredClone(app.children[1]));
+  assert.deepEqual(regions(screen, maestroAppLabels(input), route, route, finding), []);
+  assert.equal(maestroAppLabels({ ...input, platform: "web" }), null);
+});

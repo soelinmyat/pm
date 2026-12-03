@@ -11743,3 +11743,87 @@ for (const version of ["1.14.49", "1.14.50", "1.14.60", "1.14.61", "999.0.0"]) {
     assert.equal(run().ok, ["1.14.50", "1.14.60", "1.14.61"].includes(version));
   });
 }
+
+test("localized Maestro state evidence requires a bound added app label and visible pixels at its bounds", () => {
+  function stateIssues(variant) {
+    const f = nativeAuditFixture();
+    const original = f.captures.captures[0];
+    const error = f.route.coverage.find((row) => row.state === "error");
+    error.required = true;
+    error.reason = "Account form displays an invalid PIN message.";
+    error.native_controls = [{ by: "id", value: "save" }];
+    f.captures.captures = [];
+    f.captures.evidence = [];
+    for (const changed of [false, true]) {
+      const id = changed ? "capture-ui-error" : original.id;
+      const paint = changed && variant !== "unchanged" ? "state-content" : false;
+      const bytes = validPng(768, 768, 0, changed ? 512 : 0, null, 1, paint);
+      const capture = {
+        ...original,
+        id,
+        coverage_id: changed ? error.id : original.coverage_id,
+        width: 768,
+        height: 768,
+        ...write(f.root, `evidence/${id}/capture.png`, bytes),
+        pixel_sha256: inspectPngVisualBytes(bytes).pixelSha256,
+      };
+      f.captures.captures.push(capture);
+      const label = {
+        attributes: {
+          accessibilityText: variant === "unrelated-text" ? "Other account" : "Invalid PIN",
+          bounds: variant === "unrelated-pixels" ? "[30,600][150,636]" : "[390,324][510,360]",
+        },
+        children: [],
+      };
+      const app = {
+        attributes: { bounds: "[0,0][768,768]", accessibilityText: "Example" },
+        children: [
+          {
+            attributes: {
+              "resource-id": "save",
+              accessibilityText: "Save",
+              enabled: "true",
+              bounds: "[16,120][160,164]",
+            },
+            children: [],
+          },
+        ],
+      };
+      const system = { attributes: { bounds: "[0,0][0,0]" }, children: [] };
+      if (changed) (variant === "system" ? system : app).children.push(label);
+      const raw = {
+        schema_version: 2,
+        kind: "accessibility-tree",
+        subject_id: "account-detail",
+        commit: COMMIT,
+        capture_ids: [id],
+        observations: {
+          platform: "maestro-ios",
+          controls: error.native_controls,
+          viewport: { width: 768, height: 768, scale: 1 },
+          hierarchy: { attributes: {}, children: [app, system] },
+        },
+      };
+      const rawBytes = Buffer.from(JSON.stringify(raw));
+      const file = write(f.root, `evidence/${id}/raw.json`, rawBytes);
+      const audit = normalizeAuditBytes(rawBytes, file);
+      if (changed && variant === "unverified") audit.raw.sha256 = "0".repeat(64);
+      f.captures.evidence.push({
+        id: changed ? "error-a11y" : "native-a11y",
+        kind: "accessibility-tree",
+        subject_id: "account-detail",
+        ...write(f.root, `evidence/${id}/audit.json`, JSON.stringify(audit)),
+      });
+    }
+    bindNativeFixture(f);
+    return check(f).issues;
+  }
+  const distance = /states primary and error.*materially different decoded pixels/;
+  const positive = stateIssues("real");
+  assert.deepEqual(
+    positive.filter((issue) => /^(route|captures)(\.|$)/.test(issue.path)),
+    []
+  );
+  for (const invalid of ["unchanged", "unrelated-pixels", "unrelated-text", "system", "unverified"])
+    assert.match(JSON.stringify(stateIssues(invalid)), distance, invalid);
+});
