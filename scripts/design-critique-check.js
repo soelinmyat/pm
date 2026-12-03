@@ -642,6 +642,12 @@ function checkDesignCritiqueUncached(options, frozenPredecessor = false) {
       currentSource,
       history,
       frozenPredecessor,
+      // Captions can identify the label, never prove a pixel difference. validateReport
+      // also checks the entire bound reviewer receipt, input, round and result.
+      reviews:
+        report?.schema_version === 2 && reviewsFile && report.reviews.sha256 === reviewsFile.sha256
+          ? reviewsFile.value
+          : null,
       // Recursive history validation retains failures; it never certifies a live audit.
       retainFailedAuditChecks:
         frozenPredecessor && ["failed", "blocked", "deferred"].includes(report.outcome),
@@ -1509,6 +1515,26 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
     runtime.history,
     runtime.retainFailedAuditChecks
   );
+  const latest = Array.isArray(runtime.reviews?.rounds) ? runtime.reviews.rounds.at(-1) : null;
+  if (Array.isArray(latest?.reviews) && latest.reviews.length === 2) {
+    const fresh = latest.reviews.find((row) => row?.perspective === "fresh-eyes");
+    const rows = fresh?.result?.observations;
+    if (Array.isArray(rows) && rows.length <= MAX_CAPTURE_ROWS) {
+      const byId = new Map(acceptedCaptureRows.map((capture) => [capture.id, capture]));
+      for (const row of rows) {
+        const capture = byId.get(row?.capture_id);
+        const screen = capture && activeReadCache.maestroScreens.get(capture);
+        if (
+          screen &&
+          capture.round === latest.round &&
+          capture.coverage_id === row.coverage_id &&
+          typeof row.observation === "string" &&
+          row.observation.length <= 2000
+        )
+          screen.caption = row.observation;
+      }
+    }
+  }
   validateCrossStateVisualDistance(
     root,
     acceptedCaptureRows,
@@ -1897,7 +1923,7 @@ function hasMaestroLabelChange(root, before, after, difference, left, right, fin
   )
     return false;
   const screens = activeReadCache.maestroScreens;
-  for (const { region, labelCapture } of maestroLabelRegions(
+  for (const { regions, labelCapture } of maestroLabelRegions(
     screens.get(before),
     screens.get(after),
     left,
@@ -1905,17 +1931,17 @@ function hasMaestroLabelChange(root, before, after, difference, left, right, fin
     finding
   )) {
     try {
-      const metrics = [before, after].map((capture) => {
+      const metrics = [before, after].map((capture, index) => {
         const file = readBoundFile(root, capture.path, "Maestro label pixels", []);
         if (!file || file.sha256 !== capture.sha256) throw new Error("unbound screenshot");
-        return activeReadCache.nativeRegions.inspect(file, region);
+        return activeReadCache.nativeRegions.inspect(file, regions[index]);
       });
       // A new label can replace an entirely blank part of the prior screen.
       validateMeaningfulVisual(metrics[labelCapture]);
       const regional = visualDifference(...metrics);
       if (
         isMaterialVisualDifference(regional) &&
-        nativeRegionPixelSupport(regional, metrics[labelCapture], region) >= 32
+        nativeRegionPixelSupport(regional, metrics[labelCapture], regions[labelCapture]) >= 32
       )
         return true;
     } catch {

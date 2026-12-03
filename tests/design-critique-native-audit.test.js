@@ -361,12 +361,12 @@ test("Maestro finding proof is restricted to the named app label and matching su
   const route = { id: "restart", subject_id: "app", viewport: "device" };
   const finding = {
     subject_id: "app",
-    summary: "Offline is hard to distinguish.",
+    summary: "The badge reads Offline.",
     remediation: "Give the status a distinct icon.",
   };
   const regions = (a, b, left, right, f) => Array.from(maestroLabelRegions(a, b, left, right, f));
   assert.deepEqual(regions(screen, screen, route, route, finding), [
-    { region: { x: 48, y: 210, width: 222, height: 90 }, labelCapture: 1 },
+    { regions: Array(2).fill({ x: 48, y: 210, width: 222, height: 90 }), labelCapture: 1 },
   ]);
   for (const args of [
     [null, screen, route, route, finding],
@@ -377,6 +377,19 @@ test("Maestro finding proof is restricted to the named app label and matching su
     [screen, { ...screen, viewport: { ...screen.viewport, scale: 1 } }, route, route, finding],
   ])
     assert.deepEqual(regions(...args), []);
+  const shifted = structuredClone(input);
+  shifted.hierarchy.children[0].children[1].attributes.bounds = "[26,70][100,100]";
+  const aligned = regions(screen, maestroAppLabels(shifted), route, route, finding);
+  assert.equal(aligned[0].regions[0].x, 48);
+  assert.equal(aligned[0].regions[1].x, 78);
+  assert.deepEqual(
+    regions(screen, screen, route, route, {
+      ...finding,
+      summary: "The icon needs attention.",
+      remediation: "Give Offline an icon.",
+    }),
+    []
+  );
   app.children.push(structuredClone(app.children[1]));
   assert.deepEqual(regions(screen, maestroAppLabels(input), route, route, finding), []);
   assert.equal(maestroAppLabels({ ...input, platform: "web" }), null);

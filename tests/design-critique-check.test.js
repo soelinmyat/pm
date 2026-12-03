@@ -2085,6 +2085,7 @@ function validPng(
     }
   } else if (
     focusRing === "state-content" ||
+    focusRing === "state-content-shifted" ||
     focusRing === "state-beacon" ||
     focusRing === "two-pixel-beacon"
   ) {
@@ -2099,7 +2100,8 @@ function validPng(
         x++
       ) {
         if (y % 12 >= 5) continue;
-        const pixel = y * (width * 4 + 1) + 1 + x * 4;
+        const pixel =
+          y * (width * 4 + 1) + 1 + (x + (focusRing === "state-content-shifted" ? 10 : 0)) * 4;
         rows[pixel] = 30;
         rows[pixel + 1] = 30;
         rows[pixel + 2] = 30;
@@ -11747,21 +11749,32 @@ for (const version of ["1.14.49", "1.14.50", "1.14.60", "1.14.61", "999.0.0"]) {
 test("localized Maestro state evidence requires a bound added app label and visible pixels at its bounds", () => {
   function stateIssues(variant) {
     const f = nativeAuditFixture();
+    const remediation = ["remediated", "translated", "incidental"].includes(variant);
     const original = f.captures.captures[0];
     const error = f.route.coverage.find((row) => row.state === "error");
-    error.required = true;
-    error.reason = "Account form displays an invalid PIN message.";
+    error.required = !remediation;
+    error.reason = variant === "malformed-reason" ? {} : "Account form displays Invalid PIN.";
     error.native_controls = [{ by: "id", value: "save" }];
     f.captures.captures = [];
     f.captures.evidence = [];
     for (const changed of [false, true]) {
       const id = changed ? "capture-ui-error" : original.id;
-      const paint = changed && variant !== "unchanged" ? "state-content" : false;
+      const paint =
+        variant === "translated"
+          ? changed
+            ? "state-content-shifted"
+            : "state-content"
+          : changed && variant !== "unchanged"
+            ? "state-content"
+            : false;
       const bytes = validPng(768, 768, 0, changed ? 512 : 0, null, 1, paint);
       const capture = {
         ...original,
         id,
-        coverage_id: changed ? error.id : original.coverage_id,
+        coverage_id: changed && !remediation ? error.id : original.coverage_id,
+        active: !remediation || changed,
+        round: remediation && changed ? 2 : 1,
+        captured_at: changed ? "2026-07-12T01:25:00Z" : original.captured_at,
         width: 768,
         height: 768,
         ...write(f.root, `evidence/${id}/capture.png`, bytes),
@@ -11770,11 +11783,20 @@ test("localized Maestro state evidence requires a bound added app label and visi
       f.captures.captures.push(capture);
       const label = {
         attributes: {
-          accessibilityText: variant === "unrelated-text" ? "Other account" : "Invalid PIN",
+          accessibilityText:
+            variant === "unrelated-text"
+              ? "Other account"
+              : variant === "shared-acronym"
+                ? "Reset PIN"
+                : "Invalid PIN",
           bounds: variant === "unrelated-pixels" ? "[30,600][150,636]" : "[390,324][510,360]",
         },
         children: [],
       };
+      if (remediation) {
+        label.attributes.accessibilityText = variant === "incidental" ? "The" : "Offline";
+        if (changed && variant === "translated") label.attributes.bounds = "[400,324][520,360]";
+      }
       const app = {
         attributes: { bounds: "[0,0][768,768]", accessibilityText: "Example" },
         children: [
@@ -11789,8 +11811,17 @@ test("localized Maestro state evidence requires a bound added app label and visi
           },
         ],
       };
+      if (!changed && ["moved", "clipped"].includes(variant)) {
+        app.children.push({
+          ...label,
+          attributes: {
+            ...label.attributes,
+            bounds: variant === "clipped" ? "[-8,200][112,236]" : "[70,300][190,336]",
+          },
+        });
+      }
       const system = { attributes: { bounds: "[0,0][0,0]" }, children: [] };
-      if (changed) (variant === "system" ? system : app).children.push(label);
+      if (changed || remediation) (variant === "system" ? system : app).children.push(label);
       const raw = {
         schema_version: 2,
         kind: "accessibility-tree",
@@ -11816,14 +11847,48 @@ test("localized Maestro state evidence requires a bound added app label and visi
       });
     }
     bindNativeFixture(f);
+    if (remediation) {
+      const [before, after] = f.captures.captures;
+      f.report.rounds = 2;
+      const finding = {
+        subject_id: "account-detail",
+        region: "header",
+        rule: "hierarchy",
+        priority: "P1",
+        evidence_ids: [before.id, after.id],
+        status: "resolved",
+        owner: "design-critique",
+        summary: "The badge reads Offline.",
+        remediation: "Give the status a distinct icon.",
+        before_capture_id: before.id,
+        after_capture_id: after.id,
+      };
+      finding.id = findingId(finding);
+      f.report.findings = [finding];
+      rewriteReportAndHtml(f);
+    }
     return check(f).issues;
   }
+  const findingDistance = /resolved P0\/P1.*decoded pixels must differ materially/;
+  assert.doesNotMatch(JSON.stringify(stateIssues("remediated")), findingDistance);
+  for (const invalid of ["translated", "incidental"])
+    assert.match(JSON.stringify(stateIssues(invalid)), findingDistance, invalid);
   const distance = /states primary and error.*materially different decoded pixels/;
   const positive = stateIssues("real");
   assert.deepEqual(
     positive.filter((issue) => /^(route|captures)(\.|$)/.test(issue.path)),
     []
   );
-  for (const invalid of ["unchanged", "unrelated-pixels", "unrelated-text", "system", "unverified"])
+  for (const invalid of [
+    "unchanged",
+    "unrelated-pixels",
+    "unrelated-text",
+    "shared-acronym",
+    "malformed-reason",
+    "moved",
+    "clipped",
+    "system",
+    "unverified",
+  ])
     assert.match(JSON.stringify(stateIssues(invalid)), distance, invalid);
 });

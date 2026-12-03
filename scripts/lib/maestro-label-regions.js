@@ -11,10 +11,14 @@ function maestroAppLabels({ platform, hierarchy, controls, viewport }) {
   );
   if (windows.length !== 1 || !controls.length) return null;
   const labels = new Map();
+  const allLabels = new Set();
   const nodes = [];
   function visit(node) {
     const a = node.attributes;
     const label = (a.accessibilityText || a.text || a.title || "").trim();
+    for (const text of [a.accessibilityText, a.title, a.text]) {
+      if (text?.trim()) allLabels.add(text.trim());
+    }
     nodes.push({ label, id: a["resource-id"] });
     if (label && node.children.length === 0 && a.bounds) {
       const coordinates = a.bounds.match(/-?\d+/g)?.map(Number);
@@ -48,7 +52,14 @@ function maestroAppLabels({ platform, hierarchy, controls, viewport }) {
     )
   )
     return null;
-  return { labels, viewport, windowName: windows[0].attributes.accessibilityText };
+  return { allLabels, labels, viewport, windowName: windows[0].attributes.accessibilityText };
+}
+
+// Spaces delimit entire tokens, including punctuation-separated native text.
+function phrase(text) {
+  if (typeof text !== "string") return null;
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  return words ? " " + words.join(" ") + " " : null;
 }
 
 function* maestroLabelRegions(a, b, left, right, finding) {
@@ -65,40 +76,60 @@ function* maestroLabelRegions(a, b, left, right, finding) {
     return;
   if (finding) {
     if (left.id !== right.id || finding.subject_id !== right.subject_id) return;
-    const words = (finding.summary + " " + finding.remediation).toLocaleLowerCase();
-    for (const [label, region] of b.labels) {
-      const old = a.labels.get(label);
-      if (
-        region &&
-        old &&
-        label.length >= 3 &&
-        words.split(/[^\p{L}\p{N}]+/u).includes(label.toLocaleLowerCase()) &&
-        region.x < old.x + old.width &&
-        old.x < region.x + region.width &&
-        region.y < old.y + old.height &&
-        old.y < region.y + region.height
-      )
-        yield { region, labelCapture: 1 };
-    }
+    // Only one label in the original problem description may identify the target.
+    if (typeof finding.summary !== "string") return;
+    const summary = finding.summary;
+    const named = new Set();
+    // Use explicit names rather than picking a word that happens to occur in prose.
+    for (const match of summary.matchAll(/["“]([^"”\n]+)["”]|(?:^|\s)'([^'\n]+)'/gu))
+      named.add(match[1] || match[2]);
+    const namedAfter =
+      /\b(?:reads?|says?|label(?:ed|led)|changing to|changes to)\s+([^.!?;:\n]+)[.!?;:\n]?/giu;
+    for (const match of summary.matchAll(namedAfter)) named.add(match[1].trim());
+    const matches = Array.from(b.labels).filter(
+      ([label, region]) => region && a.labels.get(label) && named.has(label)
+    );
+    if (matches.length !== 1) return;
+    const [label, region] = matches[0];
+    const old = a.labels.get(label);
+    if (
+      old.x >= region.x + region.width ||
+      region.x >= old.x + old.width ||
+      old.y >= region.y + region.height ||
+      region.y >= old.y + old.height
+    )
+      return;
+    // Compare the matching parts in label-local coordinates. Repositioning a badge
+    // or inserting a banner above it is insufficient evidence of a fix.
+    const size = {
+      width: Math.min(old.width, region.width),
+      height: Math.min(old.height, region.height),
+    };
+    yield {
+      regions: [
+        { ...old, ...size },
+        { ...region, ...size },
+      ],
+      labelCapture: 1,
+    };
     return;
   }
   for (const [old, current, coverage, labelCapture] of [
     [a, b, right, 1],
     [b, a, left, 0],
   ]) {
-    // A short shared prose word ("the", "now") cannot identify a state.
-    // Match the exact visible phrase or a named acronym in the routed reason.
-    const reason = coverage.reason || "";
-    const identifiers = new Set(reason.match(/\b[A-Z][A-Z0-9]{2,}\b/g));
+    const statements = [coverage.reason, current.caption]
+      .filter(Boolean)
+      .map(phrase)
+      .filter(Boolean);
     for (const [label, region] of current.labels) {
       if (
         region &&
-        !old.labels.has(label) &&
+        !old.allLabels.has(label) &&
         label.split(/\s+/u).length >= 2 &&
-        (reason.toLowerCase().includes(label.toLowerCase()) ||
-          (label.match(/\b[A-Z][A-Z0-9]{2,}\b/g) || []).some((term) => identifiers.has(term)))
+        statements.some((statement) => statement.includes(phrase(label) || "\0"))
       )
-        yield { region, labelCapture };
+        yield { regions: [region, region], labelCapture };
     }
   }
 }

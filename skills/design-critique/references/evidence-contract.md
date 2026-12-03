@@ -637,8 +637,8 @@ The 1.14.52 Review identity release leaves native collection, normalization and 
 
 For localized iOS changes, retain the Maestro raw hierarchy beside its screenshot.
 The checker re-normalizes the bound accessibility audit and measures the pixels
-inside the label in the app window. For cross-state proof the routed reason
-must identify the new visible phrase or its named acronym. For a resolved
+inside the label in the app window. For cross-state proof the routed reason or the capture’s bound Fresh Eyes observation
+must identify the new visible phrase. For a resolved
 finding a retained label explicitly named in the finding must have a visible
 change in its region. Changes confined to the system status bar do not qualify.
 All capture, chronology, reviewer and outcome checks still apply.
