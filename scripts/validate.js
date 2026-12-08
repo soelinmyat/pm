@@ -1470,7 +1470,7 @@ function validate(pmDir, options = {}) {
       // children: field removed (PM-231) — issue decomposition lives in the RFC, not the backlog
     }
 
-    const itemIds = Array.from(backlogIds.keys());
+    const itemIds = Array.from(backlogIds.keys()).filter((id) => /^[A-Z]+-\d+$/.test(id));
     // Once items acquire tracker IDs, the remaining PM numbers are a partial sequence.
     if (itemIds.length > 0 && itemIds.every((id) => /^PM-\d+$/.test(id))) {
       const ids = itemIds.map((id) => Number(id.slice(3))).sort((a, b) => a - b);

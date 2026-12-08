@@ -223,10 +223,15 @@ test("duplicate IDs report error", (t) => {
   assert.ok(err, "should report duplicate ID");
 });
 
-test("ID gaps produce warnings", (t) => {
+test("ID gaps produce warnings alongside proposal readers", (t) => {
   const { pmDir, cleanup } = withPmDir({
     "pm/backlog/item-a.md": makeBacklogItem({ id: "PM-001" }),
     "pm/backlog/item-c.md": makeBacklogItem({ id: "PM-003" }),
+    "pm/backlog/sample.md": makeBacklogItem({
+      id: "proposal:sample",
+      kind: "proposal",
+      prd: "proposals/sample.html",
+    }),
   });
   t.after(cleanup);
 
