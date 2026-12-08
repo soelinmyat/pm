@@ -236,6 +236,16 @@ test("ID gaps produce warnings", (t) => {
   assert.ok(warn, "should warn about PM-002 gap");
 });
 
+test("mixed tracker and PM IDs do not imply a contiguous PM sequence", (t) => {
+  const { pmDir, cleanup } = withPmDir({
+    "pm/backlog/first.md": makeBacklogItem({ id: "PM-001" }),
+    "pm/backlog/migrated.md": makeBacklogItem({ id: "CLE-234" }),
+    "pm/backlog/last.md": makeBacklogItem({ id: "PM-003" }),
+  });
+  t.after(cleanup);
+  assert.equal(runValidate(pmDir).warnings, 0);
+});
+
 test("backlog index is validated as an index, not a backlog item", (t) => {
   const { pmDir, cleanup } = withPmDir({
     "pm/backlog/item-a.md": makeBacklogItem({ id: "PM-001", title: "First item" }),
@@ -1449,6 +1459,9 @@ test("PM-199: empty labels array produces error", (t) => {
 
 test("PM-199: valid competitor-profile passes validation", (t) => {
   const { pmDir, cleanup } = withPmDir({
+    "pm/insights/business/reporting-gaps.md": makeInsight({
+      sources: ["evidence/competitors/acme/profile.md"],
+    }),
     "pm/evidence/competitors/acme/profile.md": makeFrontmatterDocument(
       {
         type: "competitor-profile",
@@ -1456,6 +1469,7 @@ test("PM-199: valid competitor-profile passes validation", (t) => {
         slug: "acme",
         profiled: "2026-04-10",
         sources: ["https://acme.com"],
+        cited_by: ["insights/business/reporting-gaps.md"],
       },
       "Acme Corp Profile"
     ),
