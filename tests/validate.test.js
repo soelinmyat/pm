@@ -223,10 +223,15 @@ test("duplicate IDs report error", (t) => {
   assert.ok(err, "should report duplicate ID");
 });
 
-test("ID gaps produce warnings", (t) => {
+test("ID gaps produce warnings alongside proposal readers", (t) => {
   const { pmDir, cleanup } = withPmDir({
     "pm/backlog/item-a.md": makeBacklogItem({ id: "PM-001" }),
     "pm/backlog/item-c.md": makeBacklogItem({ id: "PM-003" }),
+    "pm/backlog/sample.md": makeBacklogItem({
+      id: "proposal:sample",
+      kind: "proposal",
+      prd: "proposals/sample.html",
+    }),
   });
   t.after(cleanup);
 
@@ -234,6 +239,16 @@ test("ID gaps produce warnings", (t) => {
   assert.equal(result.ok, true, "gaps are warnings, not errors");
   const warn = result.details.find((d) => d.level === "warning" && d.message.includes("PM-002"));
   assert.ok(warn, "should warn about PM-002 gap");
+});
+
+test("mixed tracker and PM IDs do not imply a contiguous PM sequence", (t) => {
+  const { pmDir, cleanup } = withPmDir({
+    "pm/backlog/first.md": makeBacklogItem({ id: "PM-001" }),
+    "pm/backlog/migrated.md": makeBacklogItem({ id: "CLE-234" }),
+    "pm/backlog/last.md": makeBacklogItem({ id: "PM-003" }),
+  });
+  t.after(cleanup);
+  assert.equal(runValidate(pmDir).warnings, 0);
 });
 
 test("backlog index is validated as an index, not a backlog item", (t) => {
@@ -1449,6 +1464,9 @@ test("PM-199: empty labels array produces error", (t) => {
 
 test("PM-199: valid competitor-profile passes validation", (t) => {
   const { pmDir, cleanup } = withPmDir({
+    "pm/insights/business/reporting-gaps.md": makeInsight({
+      sources: ["evidence/competitors/acme/profile.md"],
+    }),
     "pm/evidence/competitors/acme/profile.md": makeFrontmatterDocument(
       {
         type: "competitor-profile",
@@ -1456,6 +1474,7 @@ test("PM-199: valid competitor-profile passes validation", (t) => {
         slug: "acme",
         profiled: "2026-04-10",
         sources: ["https://acme.com"],
+        cited_by: ["insights/business/reporting-gaps.md"],
       },
       "Acme Corp Profile"
     ),

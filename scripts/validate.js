@@ -1470,12 +1470,10 @@ function validate(pmDir, options = {}) {
       // children: field removed (PM-231) — issue decomposition lives in the RFC, not the backlog
     }
 
-    const ids = Array.from(backlogIds.keys())
-      .map((id) => parseInt(id.replace("PM-", ""), 10))
-      .filter((value) => !Number.isNaN(value))
-      .sort((a, b) => a - b);
-
-    if (ids.length > 0) {
+    const itemIds = Array.from(backlogIds.keys()).filter((id) => /^[A-Z]+-\d+$/.test(id));
+    // Once items acquire tracker IDs, the remaining PM numbers are a partial sequence.
+    if (itemIds.length > 0 && itemIds.every((id) => /^PM-\d+$/.test(id))) {
+      const ids = itemIds.map((id) => Number(id.slice(3))).sort((a, b) => a - b);
       const minId = ids[0];
       const maxId = ids[ids.length - 1];
       const gaps = [];
@@ -1593,6 +1591,7 @@ function validate(pmDir, options = {}) {
       validateNotesFile(pmDir, filePath, parsed.data, errors);
     } else if (parsed.data.type && parsed.data.type.startsWith("competitor-")) {
       validateCompetitorFile(pmDir, filePath, parsed.data, errors);
+      kbState.evidence.set(relativeFile, parsed.data);
     } else {
       validateEvidenceFile(pmDir, filePath, parsed.data, errors, kbState);
     }
