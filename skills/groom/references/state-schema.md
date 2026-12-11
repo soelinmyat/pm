@@ -143,7 +143,7 @@ For current schema-v2 sessions, `routing.review_questions` must exactly match th
 
 1. Review certifies semantic `content_hash` plus `revision`.
 2. The user explicitly approves; `approve` records `approval.merge_authorization` (granted by default, declined with `--merge manual` or `Merge: manual` in the project's PM instructions) inside the same decision, first recomputes any bound single-file or multi-file prototype identity from current repository bytes, then records an immutable session decision ID/hash against that reviewed identity.
-3. Canonical proposal lifecycle changes to `approved` without substantive content/revision change.
+3. Run `groom-session.js apply-approval --session {session_path} --json` to apply the recorded decision. It retains the exact reviewed input, verifies the recorded revision, semantic hash and approval snapshot, and changes only the top-level lifecycle value. A retry returns the same approved bytes. A changed proposal or foreign decision is refused.
 4. `approval-audit` independently recomputes the complete bound prototype identity again, then binds the session decision and exact approved JSON bytes.
 5. `proposal-check.js` verifies proposal, audit, and generated projections before handoff.
 

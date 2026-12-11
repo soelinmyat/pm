@@ -31,7 +31,7 @@ const template = require("../fixtures/proposals/strong-v1.json");
 const slug = template.slug;
 const hash = (bytes) => "sha256:" + crypto.createHash("sha256").update(bytes).digest("hex");
 
-function reviewedPackage(repo, artifactDir, revision) {
+function approvedGroomFixture(repo, artifactDir, revision, options = {}) {
   const p = structuredClone(template);
   p.revision = revision;
   p.acceptance_criteria[0].then += " Product revision " + revision + ".";
@@ -54,11 +54,17 @@ function reviewedPackage(repo, artifactDir, revision) {
   };
   const pp = path.join(artifactDir, relative);
   fs.mkdirSync(path.dirname(pp), { recursive: true });
-  fs.writeFileSync(pp, JSON.stringify(p, null, 2) + "\n");
+  fs.writeFileSync(pp, (options.encode || ((value) => JSON.stringify(value, null, 2) + "\n"))(p));
   s = advanceTo(s, "draft");
   s = groom.recordResult(s, passed(s, { proposal: proposalIdentity(pp, revision) }));
   s = passCurrentReview(s, proposalIdentity(pp, revision));
   s = groom.approveSession(s, { approvedBy: "Fixture product owner" });
+  return { session: s, p, pp, relative };
+}
+
+function reviewedPackage(repo, artifactDir, revision) {
+  const { session, p, pp, relative } = approvedGroomFixture(repo, artifactDir, revision);
+  let s = session;
   p.lifecycle = "approved";
   fs.writeFileSync(pp, JSON.stringify(p, null, 2) + "\n");
   const approval = groom.buildApprovalAudit(s);
@@ -145,4 +151,4 @@ function scopeFixture(t) {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wt, encoding: "utf8" }).trim();
   return { sessionPath, wt, head, old, revised };
 }
-module.exports = { scopeFixture, hash };
+module.exports = { scopeFixture, hash, approvedGroomFixture };
