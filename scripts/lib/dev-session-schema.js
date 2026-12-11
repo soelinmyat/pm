@@ -1634,6 +1634,20 @@ function validateScopedGateEvidence(session, result, errors, memo = null) {
         "continued recovery requires scoped diagnosis policy; legacy evidence cannot reset a lineage"
       );
     const last = history.at(-1);
+    if (phase === "design-critique" && last) {
+      const { isDirectorReportPath } = require("./design-director-report");
+      if (isDirectorReportPath(last.report.path) !== isDirectorReportPath(relative))
+        throw new Error("cannot switch between capture and Director review in the same session");
+      if (isDirectorReportPath(relative) && last.outcome === "passed") {
+        if (history.some((anchor) => anchor.run_id === report.run_id))
+          throw new Error("a new Director review requires a previously unused run name");
+        const predecessor = readProjectInput(root, last.report.path, 4 * 1024 * 1024);
+        if (
+          crypto.createHash("sha256").update(predecessor.bytes).digest("hex") !== last.report.sha256
+        )
+          throw new Error("prior Design Director approval no longer matches its retained anchor");
+      }
+    }
     const startsAfterPass =
       last?.outcome === "passed" && report.run_id !== last.run_id && round === 1;
     // Match target creation's explicitly advanced Dev decision boundary. A new
@@ -2871,6 +2885,16 @@ function recertifyEvidence(session, phases, commit, verificationByPhase, options
     if (!PHASES.includes(phase)) throw new Error(`unknown evidence phase: ${phase}`);
     const evidence = next.evidence[phase];
     if (!evidence?.commit) throw new Error(`cannot recertify missing evidence for ${phase}`);
+    const directorAnchor = evidence.recovery_history?.at(-1);
+    if (
+      phase === "design-critique" &&
+      require("./design-director-report").isDirectorReportPath(directorAnchor?.report.path)
+    )
+      require("./design-director-mechanical").assertDirectorCarryForward(
+        session,
+        evidence.commit,
+        commit
+      );
     const records = verificationByPhase[phase];
     if (!Array.isArray(records) || records.length === 0) {
       throw new Error(`recertification requires fresh evidence for ${phase}`);

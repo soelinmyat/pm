@@ -2200,3 +2200,110 @@ test("the Design Director check runs from a subdirectory with an absolute report
   assert.equal(run.status, 0, run.stderr + run.stdout);
   assert.equal(JSON.parse(run.stdout).verdict, "approve");
 });
+
+test("reopen-design requires a fresh Director run and keeps the prior approval", (t) => {
+  const repo = directorRepo();
+  t.after(() => repo.cleanup());
+  const initial = repo.session();
+  const first = directorFixture.approval({ session_run_id: initial.run_id, commit: repo.head() });
+  const original = directorFixture.write(repo.root, 1, first, "gate-cli");
+  const record = (artifact) =>
+    repo.record(directorResult(repo, repo.session(), "passed", artifact));
+  assert.equal(record(original.absolutePath).status, 0);
+  const reopen = () =>
+    repo.run([
+      "reopen-design",
+      "--session",
+      repo.sessionPath,
+      "--commit",
+      repo.head(),
+      "--reason",
+      "The revised list changes the recorded UI",
+      "--json",
+    ]);
+  assert.notEqual(reopen().status, 0);
+  fs.writeFileSync(
+    path.join(repo.root, "orders.tsx"),
+    "export default function Orders() { return null }"
+  );
+  git(repo.root, ["add", "orders.tsx"]);
+  git(repo.root, ["commit", "-qm", "Revise the list"]);
+  const evidencePath = path.join(path.dirname(repo.sessionPath), "carry.json");
+  fs.writeFileSync(
+    evidencePath,
+    JSON.stringify({ "design-critique": repo.session().evidence["design-critique"].records })
+  );
+  const carried = repo.run([
+    "recertify",
+    "--session",
+    repo.sessionPath,
+    "--phases",
+    "design-critique",
+    "--commit",
+    repo.head(),
+    "--evidence",
+    evidencePath,
+  ]);
+  assert.notEqual(carried.status, 0);
+  assert.match(carried.stderr, /reviewed UI changed/);
+  const previous = fs.readFileSync(original.absolutePath);
+  fs.appendFileSync(original.absolutePath, " ");
+  assert.match(reopen().stderr, /prior Design Director approval/);
+  fs.writeFileSync(original.absolutePath, previous);
+  const reopened = reopen();
+  assert.equal(reopened.status, 0, reopened.stderr);
+  assert.equal(repo.session().phase, "design-critique");
+  assert.equal(repo.session().evidence["design-critique"].commit, null);
+  assert.notEqual(reopen().status, 0);
+  assert.notEqual(repo.gate(["--name", "design-critique"]).status, 0);
+  assert.notEqual(record(original.absolutePath).status, 0);
+  const fresh = directorFixture.approval({
+    session_run_id: initial.run_id,
+    run_id: "revised-list",
+    commit: repo.head(),
+  });
+  const written = directorFixture.write(repo.root, 1, fresh, "gate-cli");
+  const approved = record(written.absolutePath);
+  assert.equal(approved.status, 0, approved.stderr + approved.stdout);
+  const anchors = repo.session().evidence["design-critique"].recovery_history;
+  assert.deepEqual(
+    anchors.map((a) => a.report.path),
+    [original.reportPath, written.reportPath]
+  );
+  assert.equal(repo.gates().gates.find((g) => g.name === "design-critique").commit, repo.head());
+});
+
+test("an unchanged Director surface carries its existing approval through a backend commit", (t) => {
+  const repo = directorRepo();
+  t.after(() => repo.cleanup());
+  const first = directorFixture.approval({
+    session_run_id: repo.session().run_id,
+    commit: repo.head(),
+  });
+  const written = directorFixture.write(repo.root, 1, first, "gate-cli");
+  const result = repo.record(directorResult(repo, repo.session(), "passed", written.absolutePath));
+  assert.equal(result.status, 0, result.stderr);
+  fs.writeFileSync(path.join(repo.root, "scripts", "worker.js"), "module.exports = 2;");
+  git(repo.root, ["add", "scripts/worker.js"]);
+  git(repo.root, ["commit", "-qm", "Update background worker"]);
+  const proof = path.join(path.dirname(repo.sessionPath), "carry.json");
+  fs.writeFileSync(
+    proof,
+    JSON.stringify({ "design-critique": repo.session().evidence["design-critique"].records })
+  );
+  const carried = repo.run([
+    "recertify",
+    "--session",
+    repo.sessionPath,
+    "--phases",
+    "design-critique",
+    "--commit",
+    repo.head(),
+    "--evidence",
+    proof,
+  ]);
+  assert.equal(carried.status, 0, carried.stderr);
+  const gate = repo.gate(["--name", "design-critique"]);
+  assert.equal(gate.status, 0, gate.stderr);
+  assert.equal(JSON.parse(gate.stdout).row.verified_commit, repo.head());
+});

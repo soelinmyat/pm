@@ -484,6 +484,25 @@ function changedFiles(root, base, commit) {
     .filter(Boolean);
 }
 
+// Reusing an approval is safe only while its reviewed surfaces remain unchanged.
+// Files explicitly declared as part of a surface also cover indirect inputs such as copy.
+function assertDirectorCarryForward(session, previous, head) {
+  if (previous === head) return;
+  const root = session.source.worktree;
+  git(root, ["merge-base", "--is-ancestor", previous, head]);
+  const checks = readChecks(root, session.slug);
+  if (checks.issues.length)
+    throw new Error("cannot verify the reviewed UI against invalid mechanical checks");
+  const inSurface = anyMatch(sessionSurfaces(session).flatMap((surface) => surface.paths));
+  const changed = changedFiles(root, previous, head).find(
+    (file) => inSurface(file) || isUiFile(file, checks.config.ui_files)
+  );
+  if (changed)
+    throw new Error(
+      `reviewed UI changed (${changed}); use reopen-design and record a fresh Director run`
+    );
+}
+
 // Git writes an unusual path in a diff header as a C-style quoted string.
 function unquoteGitPath(value) {
   if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) return value;
@@ -654,6 +673,7 @@ module.exports = {
   CHECKS_PATH,
   NOT_UI_FILES,
   TOKEN_DEFINITION_FILES,
+  assertDirectorCarryForward,
   checkNeighbours,
   checkScope,
   compareImages,

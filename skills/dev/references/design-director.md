@@ -231,7 +231,7 @@ Field rules the check enforces:
 3. Record the phase result through `dev-session.js record` with one `review` evidence record whose `artifact` is the absolute `report.json`. Use status `passed` for an approval and `failed` for a rejection.
 4. The recorder reruns the report check and, for a session with declared surfaces, the mechanical checks. It requires the report's commit to equal the result commit, and keeps each report as an anchor in the phase's recovery history. On an approval it writes the Design Critique gate row pointing at the report. Do not edit an approved report: a later gate write refuses bytes that differ from the recorded approval.
 
-A new commit after an approval makes the report stale. Never edit the report's commit. When the commit changed the reviewed UI, return the session to this phase and review it as a new director run. When it did not, Dev's existing recertification rules decide whether the approval carries forward.
+A new commit after an approval makes the report stale. Never edit the report's commit. When the commit changed the reviewed UI, run `dev-session.js reopen-design --session <session.json> --commit <current HEAD> --reason <changed UI>` from the worktree, then review it as a new director run. This withdraws downstream certification, keeps prior report and QA history, and requires fresh downstream results. It refuses parked or unfinished reviews and candidates with active delivery effects. When it did not, Dev's existing recertification rules decide whether the approval carries forward.
 
 ## After the run
 
