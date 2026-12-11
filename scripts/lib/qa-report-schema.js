@@ -1531,26 +1531,89 @@ function validateSessionQaHistory(report, session, issues, options = {}) {
       return;
     }
   }
-  for (const [index, attempt] of attempts.entries()) {
-    const expectedVerdicts =
+  validateAttemptRunBindings(report, attempts, qaEvidence, options, issues);
+  validateSessionQaRunAnchors(report, qaEvidence, issues, options);
+}
+
+// Recertification also accepts runs, but it does not record a phase attempt.
+function validateAttemptRunBindings(report, attempts, qaEvidence, options, issues) {
+  const anchors = qaEvidence?.qa_run_anchors;
+  const accepted = Math.min(
+    MAX_RUNS,
+    report.runs.length,
+    Array.isArray(anchors)
+      ? anchors.length
+      : options.qaHistoryAnchor
+        ? report.runs.length
+        : attempts.length
+  );
+  const matches = (attemptIndex, runIndex) => {
+    const attempt = attempts[attemptIndex];
+    const run = report.runs[runIndex];
+    const hasCommit = attempt.commit !== null && attempt.commit !== undefined;
+    if (!run || (hasCommit && run.commit !== attempt.commit)) return false;
+    const expected =
       attempt.status === "passed"
-        ? new Set(["pass", "pass-with-concerns"])
-        : attempt.status === "blocked"
-          ? new Set(["blocked"])
-          : new Set(["fail"]);
-    const run = report.runs[index];
-    if (
-      !expectedVerdicts.has(run?.verdict) ||
-      (attempt.commit !== null && attempt.commit !== undefined && run?.commit !== attempt.commit)
-    ) {
+        ? ["pass", "pass-with-concerns"]
+        : [attempt.status === "blocked" ? "blocked" : "fail"];
+    if (!expected.includes(run.verdict)) return false;
+    if (Object.hasOwn(attempt, "qa_run")) {
+      const hash =
+        runIndex === report.runs.length - 1
+          ? options.reportSha256
+          : report.runs[runIndex + 1]?.previous_report?.sha256;
+      return (
+        attempt.qa_run?.run === runIndex + 1 &&
+        sha256(hash) &&
+        attempt.qa_run.report_sha256 === hash
+      );
+    }
+    // A legacy first attempt established the first accepted run. Without an
+    // immutable ledger (or a commit), retain the historical positional check.
+    return attemptIndex === 0 || !Array.isArray(anchors) || !hasCommit
+      ? runIndex === attemptIndex
+      : true;
+  };
+
+  // The first and last possible ordered assignments must agree. A matching
+  // SHA/verdict alone cannot identify a legacy attempt between equal reruns.
+  const earliest = [];
+  let position = 0;
+  let sawBound = false;
+  for (const [index, attempt] of attempts.entries()) {
+    if (sawBound && !Object.hasOwn(attempt, "qa_run")) {
+      add(
+        issues,
+        "session.attempts",
+        "QA attempt after a bound attempt must retain its run binding"
+      );
+      return;
+    }
+    sawBound ||= Object.hasOwn(attempt, "qa_run");
+    while (position < accepted && !matches(index, position)) position++;
+    if (position >= accepted) {
       add(
         issues,
         `report.runs[${index}]`,
         "must equal the corresponding runner-recorded QA attempt"
       );
+      return;
     }
+    earliest.push(position++);
   }
-  validateSessionQaRunAnchors(report, qaEvidence, issues, options);
+  position = accepted - 1;
+  for (let index = attempts.length - 1; index >= 0; index--) {
+    while (position > earliest[index] && !matches(index, position)) position--;
+    if (position !== earliest[index]) {
+      add(
+        issues,
+        `report.runs[${index}]`,
+        "ambiguous historical QA phase attempt between accepted runs"
+      );
+      return;
+    }
+    position--;
+  }
 }
 
 function validateSessionQaRunAnchors(report, qaEvidence, issues, options) {

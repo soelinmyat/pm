@@ -2330,6 +2330,83 @@ test("screenshots have one run-and-commit owner and a per-run rather than global
   assert.ok(messages.some((message) => /bound to exactly one receipt/.test(message)));
 });
 
+test("QA phase attempts retain their exact runs across intermediary recertifications", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  let session = createSession({ slug: "interleaved-qa", sourceDir: repo.root });
+  session.phase = "qa";
+  session.routing.required_phases = ["qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const { reportPath } = writePassingReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+
+  writeReverifiedReport(session, repo.head());
+  session = recertifyEvidence(session, ["qa"], repo.head(), {
+    qa: [recertificationRecord(reportPath)],
+  });
+  fs.appendFileSync(path.join(repo.root, "README.md"), "corrected workflow\n");
+  execFileSync("git", ["commit", "-am", "corrected workflow"], { cwd: repo.root });
+  session.phase = "qa";
+  session.phase_attempt = 2;
+  writeReverifiedReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+  const check = (candidate) =>
+    checkQaReport({ session: candidate, reportPath, expectedCommit: repo.head() });
+  assert.deepEqual(check(session).issues, []);
+  const attempts = session.attempts.filter((attempt) => attempt.phase === "qa");
+  assert.deepEqual(
+    attempts.map((attempt) => attempt.qa_run.run),
+    [1, 3]
+  );
+  assert.equal(attempts[1].qa_run.report_sha256, digest(fs.readFileSync(reportPath)));
+
+  const legacy = structuredClone(session);
+  for (const attempt of legacy.attempts) delete attempt.qa_run;
+  assert.deepEqual(check(legacy).issues, []);
+
+  writeReverifiedReport(session, repo.head());
+  session = recertifyEvidence(session, ["qa"], repo.head(), {
+    qa: [recertificationRecord(reportPath)],
+  });
+  assert.deepEqual(check(session).issues, []);
+  session.phase = "qa";
+  session.phase_attempt = 3;
+  writeReverifiedReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+  assert.deepEqual(check(session).issues, []);
+  const archived = structuredClone(session);
+  delete archived.evidence.qa.qa_run_anchors;
+  delete archived.evidence.qa.qa_run_count;
+  const restored = anchorQaHistory(archived, repo.head(), [historyAnchorRecord(reportPath)]);
+  assert.deepEqual(restored.evidence.qa.qa_run_anchors, session.evidence.qa.qa_run_anchors);
+  const corrupted = (mutate) => {
+    const candidate = structuredClone(session);
+    mutate(candidate.attempts.filter((attempt) => attempt.phase === "qa"));
+    assert.equal(check(candidate).ok, false);
+  };
+  corrupted((rows) => {
+    rows[2].qa_run = rows[1].qa_run;
+  });
+  corrupted((rows) => {
+    [rows[1].qa_run, rows[2].qa_run] = [rows[2].qa_run, rows[1].qa_run];
+  });
+  corrupted((rows) => {
+    rows[2].qa_run.report_sha256 = "0".repeat(64);
+  });
+  corrupted((rows) => {
+    delete rows[2].qa_run;
+  });
+  corrupted((rows) => {
+    for (const row of rows) delete row.qa_run;
+  });
+  corrupted((rows) => {
+    rows[2].qa_run.run = 6;
+  });
+  corrupted((rows) => {
+    rows[2].status = "failed";
+  });
+});
+
 test("Dev QA phase and later recertification require the bound report artifact", (t) => {
   const repo = makeRepo();
   t.after(repo.cleanup);
