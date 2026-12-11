@@ -1315,7 +1315,27 @@ function validateAttempts(attempts, errors) {
       "recorded_at",
       "runtime",
     ]);
-    validateExactFields(attempt, fields, attemptPath, errors);
+    validateExactFields(attempt, new Set([...fields, "qa_run"]), attemptPath, errors);
+    if (Object.hasOwn(attempt, "qa_run")) {
+      const binding = attempt.qa_run;
+      if (
+        attempt.phase !== "qa" ||
+        !isObject(binding) ||
+        !Number.isInteger(binding.run) ||
+        binding.run < 1 ||
+        typeof binding.report_sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(binding.report_sha256)
+      ) {
+        errors.push(issue(`${attemptPath}.qa_run`, "must bind a QA run number and report SHA-256"));
+      } else {
+        validateExactFields(
+          binding,
+          new Set(["run", "report_sha256"]),
+          `${attemptPath}.qa_run`,
+          errors
+        );
+      }
+    }
     for (const field of fields) requireField(attempt, field, attemptPath, errors);
     if (!PHASES.includes(attempt.phase))
       errors.push(issue(`${attemptPath}.phase`, "invalid phase"));
@@ -3870,6 +3890,8 @@ function recordResult(session, result, options = {}) {
     if (qaErrors.length > 0) {
       throw validationError("QA evidence changed before it could be recorded", qaErrors);
     }
+    const { run, report_sha256 } = checked.run_anchors.at(-1);
+    next.attempts.at(-1).qa_run = { run, report_sha256 };
     // Non-passing attempts retain immutable history without granting gate evidence.
     next.evidence.qa ||= { commit: null, records: [], recorded_at: timestamp };
     next.evidence.qa.qa_run_count = checked.run_count;

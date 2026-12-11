@@ -1803,12 +1803,23 @@
     "attempt_record": {
       "type": "object",
       "required": ["phase", "attempt", "status", "summary", "commit", "recorded_at", "runtime"],
+      "if": { "required": ["qa_run"] },
+      "then": { "properties": { "phase": { "const": "qa" } } },
       "properties": {
         "phase": { "$ref": "#/$defs/phase" },
         "attempt": { "type": "integer", "minimum": 1 },
         "status": { "enum": ["passed", "failed", "blocked", "noop"] },
         "summary": { "type": "string", "minLength": 1 },
         "commit": { "type": ["string", "null"] },
+        "qa_run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "report_sha256"],
+          "properties": {
+            "run": { "type": "integer", "minimum": 1 },
+            "report_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
         "recorded_at": { "type": "string", "format": "date-time" },
         "runtime": { "$ref": "#/$defs/runtime_result" }
       }
