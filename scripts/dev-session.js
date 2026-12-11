@@ -129,6 +129,8 @@ function main(argv) {
       return routeCommand(options);
     case "record":
       return recordCommand(options);
+    case "rebind-scope":
+      return rebindScopeCommand(options);
     case "rebind-rfc":
       return rebindRfcCommand(options);
     case "recertify":
@@ -141,6 +143,8 @@ function main(argv) {
       return recordQaNonPassingCommand(options);
     case "require-qa":
       return requireQaCommand(options);
+    case "reopen-design":
+      return reopenDesignCommand(options);
     case "restart-qa":
       return restartQaCommand(options);
     case "unblock":
@@ -850,6 +854,29 @@ function acquireSessionLock(sessionPath) {
   return attempt();
 }
 
+function rebindScopeCommand(options) {
+  const fields = [
+    "session",
+    "expectedSessionSha256",
+    "expectedSidecarSha256",
+    "proposal",
+    "commit",
+  ];
+  requireOptions(options, fields);
+  requireOnlyOptions(options, [...fields, "json"]);
+  const sessionPath = path.resolve(options.session);
+  const release = acquireSessionLock(sessionPath);
+  try {
+    const result = require("./lib/dev-approved-scope").rebindScope({ ...options, sessionPath });
+    emit(options, result, "Bound the approved scope revision and reopened readiness.\n");
+    return EXIT.OK;
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  } finally {
+    release();
+  }
+}
+
 function rebindRfcCommand(options) {
   requireOptions(options, ["session", "rfcSidecar", "expectedSidecarSha256", "reason"]);
   const sessionPath = path.resolve(options.session);
@@ -1122,6 +1149,25 @@ function requireQaCommand(options) {
       result.idempotent
         ? "QA recovery already recorded\n"
         : "Required first QA; fresh downstream certification required\n"
+    );
+    return EXIT.OK;
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  } finally {
+    unlock();
+  }
+}
+
+function reopenDesignCommand(options) {
+  requireOptions(options, ["session", "commit", "reason"]);
+  const sessionPath = path.resolve(options.session);
+  const unlock = acquireSessionLock(sessionPath);
+  try {
+    const session = require("./lib/dev-design-reopen").reopenDesign({ ...options, sessionPath });
+    emit(
+      options,
+      { session_path: sessionPath, session },
+      "Reopened Design Director review at current HEAD\n"
     );
     return EXIT.OK;
   } catch (error) {
@@ -2441,12 +2487,14 @@ function helpText() {
     "  prompt --session <path> --output <path> [--json]",
     "  route --session <path> --facts <json-path> [--rfc-sidecar <json-path>] [--json]",
     "  record --session <path> --result <path> [--retain-large-evidence <reason>] [--json]",
+    "  rebind-scope --session <path> --expected-session-sha256 <digest> --expected-sidecar-sha256 <digest> --proposal <path> --commit <HEAD> [--json]",
     "  rebind-rfc --session <path> --rfc-sidecar <json-path> --expected-sidecar-sha256 <sha256:hex> --reason <text> [--json]",
     "  recertify --session <path> --phases <csv> --commit <sha> --evidence <json-path> [--json]",
     "  gate --session <path> --name <gate> [--status <passed|failed|blocked|skipped>] [--reason <text>] [--artifact <path>] [--json]",
     "  anchor-qa-history --session <path> --commit <sha> --evidence <json-path> [--json]",
     "  record-qa-nonpassing --session <path> --status <failed|blocked> --commit <sha> --evidence <json-path> [--json]",
     "  require-qa --session <path> --expected-session-sha256 <sha256:hex> --commit <sha> --reason <text> [--json]",
+    "  reopen-design --session <path> --commit <sha> --reason <text> [--json]",
     "  restart-qa --session <path> --commit <sha> --reason <text> [--json]",
     "  unblock --session <path> --reason <resolution> [--json]",
     "  authorize --session <path> --grant <csv> --reason <consent> [--json]",

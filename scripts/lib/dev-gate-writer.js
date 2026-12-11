@@ -215,6 +215,12 @@ function retainedDesignPath(base, relative, basename, report) {
 function designDirectorRowFields(layout, session, head, evidence, deps, reportPath) {
   if (!reportPath.startsWith(`${layout.sessionDirRel}/design-critique/director/`))
     throw gateError("Design Director report must belong to this session");
+  if (evidence.recertified)
+    require("./design-director-mechanical").assertDirectorCarryForward(
+      session,
+      evidence.phaseEvidence.commit,
+      head
+    );
   const result = deps.checkDesignDirector({
     root: layout.root,
     reportPath,

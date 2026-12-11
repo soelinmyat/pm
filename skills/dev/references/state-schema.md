@@ -16,6 +16,7 @@ dev-session prompt --session <path> --output <path>
 dev-session route --session <path> --facts <json-path> [--json]
 dev-session record --session <path> --result <path>
 dev-session rebind-rfc --session <path> --rfc-sidecar <json-path> --expected-sidecar-sha256 <sha256:hex> --reason <text>
+dev-session rebind-scope --session <path> --expected-session-sha256 <sha256:hex> --expected-sidecar-sha256 <sha256:hex> --proposal <revised-proposal.json> --commit <HEAD>
 dev-session require-qa --session <path> --expected-session-sha256 <sha256:hex> --commit <HEAD> --reason <text>
 dev-session restart-qa --session <path> --commit <HEAD> --reason <text>
 dev-session recertify --session <path> --phases <csv> --commit <sha> --evidence <json-path>
@@ -548,3 +549,12 @@ the logged decision, current run/slug/version and the exact retained predecessor
 report/target hashes before appending a `decision_boundary` record. The old
 anchors and outcomes remain unchanged. A higher version in a report without the
 canonical log, or a changed predecessor, cannot reset phase history.
+
+
+### Replacing an approved product criterion
+
+When a product decision changes shipped behavior during Design Critique, QA or Review, review and approve a higher revision of the same canonical Groom proposal, then complete the RFC against it. Preserve the original approved artifacts in Git and completed workflow archives. Keep the revised product file at the proposal path already bound to Dev and use the same canonical RFC path. A decision recorded with `advance-decision` alone cannot change acceptance criteria.
+
+Run `rebind-scope` from the feature worktree with the SHA-256 of the current canonical session, the SHA-256 of the newly approved RFC sidecar, the revised proposal path and the exact clean branch HEAD. Both digest arguments include the `sha256:` prefix. This route requires the comprehensive workflow, full Review and all five gates. It supports the same task size and existing work-unit ownership and dependencies. Use fresh risk intake for wider changes. Publication or prior release effects prevent rebinding.
+
+Rebinding preserves the prior session, gate manifest and delivery authorization in `recovery/approved-scope/`, advances the decision version, withdraws existing delivery grants and restarts RFC readiness. The revised units begin pending. Revalidate their implementation, run a fresh Director review and QA, and complete source Review and verification. Historical Director, QA and source Review anchors remain in the session. Ship must establish current delivery authority before publication.
