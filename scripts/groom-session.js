@@ -37,6 +37,7 @@ function main(argv = process.argv.slice(2)) {
     if (command === "context") return contextCommand(options);
     if (command === "record") return recordCommand(options);
     if (command === "approve") return approveCommand(options);
+    if (command === "apply-approval") return applyApprovalCommand(options);
     if (command === "approval-audit") return approvalAuditCommand(options);
     if (command === "authorize") return authorizeCommand(options);
     if (command === "migrate") return migrateCommand(options);
@@ -209,6 +210,31 @@ function mergeNotice(session) {
   if (setting.mode === "manual" && !setting.source)
     return `Merge: manual is assumed because ${setting.reason}. This approval does not authorize a merge. Ship will ask before merging.`;
   return "The project's PM instructions say Merge: manual, so this approval does not authorize a merge. Ship will ask before merging.";
+}
+
+function applyApprovalCommand(options) {
+  requireOptions(options, ["session"]);
+  if (Object.keys(options).some((key) => !["session", "json"].includes(key)))
+    throw cliError("apply-approval accepts only --session and --json", EXIT.INVALID);
+  const sessionPath = path.resolve(options.session);
+  const root = path.resolve(path.dirname(sessionPath), "../../..");
+  const relative = path.relative(root, sessionPath);
+  if (!/^\.pm\/groom-sessions\/[a-z0-9]+(?:-[a-z0-9]+)*\/session\.json$/.test(relative))
+    throw cliError("expected the canonical active Groom session path", EXIT.PRECONDITION);
+  const { readProjectInput } = require("./lib/project-file");
+  const read = () =>
+    readProjectInput(root, relative, 4 * 1024 * 1024, { requireStablePath: true }).bytes;
+  read();
+  return withLock(sessionPath, () => {
+    const session = normalizePersistedSession(JSON.parse(read()));
+    assertCanonicalSessionPath(sessionPath, session);
+    const result = require("./lib/groom-apply-approval").applyApprovedProposal(
+      session,
+      sessionPath
+    );
+    emit(options, result);
+    return EXIT.OK;
+  });
 }
 
 function approvalAuditCommand(options) {

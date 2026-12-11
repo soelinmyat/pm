@@ -465,18 +465,12 @@ function approveSession(session, input, options = {}) {
         deliveryDelegation,
         mergeAuthorization,
       })
-    : {
-        id: `groom-approval:${session.run_id}`,
-        sha256: hashResult({
-          schema_version: 1,
-          decision_id: `groom-approval:${session.run_id}`,
-          proposal_hash: session.proposal.content_hash,
-          proposal_revision: session.proposal.revision,
-          proposal_snapshot_sha256: current.approval_snapshot_sha256,
-          approved_by: input.approvedBy.trim(),
-          approved_at: now,
-        }),
-      };
+    : legacyApprovalDecision(
+        session,
+        current.approval_snapshot_sha256,
+        input.approvedBy.trim(),
+        now
+      );
   const decisionId = decision.id;
   const decisionSha256 = decision.sha256;
   next.approval = {
@@ -636,6 +630,22 @@ function grantAuthority(session, input, options = {}) {
   next.updated_at = now;
   assertValidSession(next);
   return next;
+}
+
+function legacyApprovalDecision(session, snapshotHash, approvedBy, approvedAt) {
+  const id = `groom-approval:${session.run_id}`;
+  return {
+    id,
+    sha256: hashResult({
+      schema_version: 1,
+      decision_id: id,
+      proposal_hash: session.proposal.content_hash,
+      proposal_revision: session.proposal.revision,
+      proposal_snapshot_sha256: snapshotHash,
+      approved_by: approvedBy,
+      approved_at: approvedAt,
+    }),
+  };
 }
 
 function buildApprovalAudit(session) {
@@ -1675,4 +1685,6 @@ module.exports = {
   validateSession,
   verifyProposal,
   verifySessionProposal,
+  verifySourceIdentity,
+  legacyApprovalDecision,
 };
