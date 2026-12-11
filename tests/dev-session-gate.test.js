@@ -2307,3 +2307,29 @@ test("an unchanged Director surface carries its existing approval through a back
   assert.equal(gate.status, 0, gate.stderr);
   assert.equal(JSON.parse(gate.stdout).row.verified_commit, repo.head());
 });
+
+test("reopen-design refuses historical publication even after a release advances", (t) => {
+  const { fixture, publishedHistory } = require("./helpers/qa-recovery-fixture");
+  const f = fixture(t);
+  const published = publishedHistory(f);
+  assert.equal(Object.keys(published.effects).length, 0);
+  fs.writeFileSync(f.transactionPath, JSON.stringify(published));
+  const before = fs.readFileSync(f.sessionPath);
+  const child = spawnSync(
+    process.execPath,
+    [
+      CLI,
+      "reopen-design",
+      "--session",
+      f.sessionPath,
+      "--commit",
+      f.head,
+      "--reason",
+      "Changed reviewed UI",
+    ],
+    { cwd: f.root, encoding: "utf8" }
+  );
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /no prior delivery effects/);
+  assert.deepEqual(fs.readFileSync(f.sessionPath), before);
+});

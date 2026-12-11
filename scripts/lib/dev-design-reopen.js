@@ -7,7 +7,7 @@ const { loadDevSession } = require("./dev-session-location");
 const { checkDesignDirector } = require("./design-director-report");
 const { readProjectInput } = require("./project-file");
 const { withReleaseTransactionLock } = require("./release-transaction-lock");
-const { transactionIssues } = require("./release-transaction-schema");
+const { assertUnpublishedTransaction } = require("./dev-recovery-transaction");
 const { resetDownstreamCertification } = require("./dev-qa-recovery");
 const { MAX_RECOVERY_ROUNDS } = require("./scoped-recovery");
 const { appendTransition } = require("./workflow-runtime/records");
@@ -43,22 +43,7 @@ function reopenDesign({ sessionPath, commit, reason }) {
   return withReleaseTransactionLock(transactionPath, () => {
     if (fs.lstatSync(transactionPath, { throwIfNoEntry: false })) {
       const transaction = JSON.parse(readProjectInput(root, relative, 8 * 1024 * 1024).bytes);
-      if (
-        transactionIssues(transaction).length ||
-        transaction.run_id !== session.run_id ||
-        transaction.slug !== session.slug ||
-        transaction.source.head_branch !== session.source.branch ||
-        transaction.source.delivery_remote !== session.source.delivery_remote ||
-        transaction.source.base_branch !== session.source.default_branch ||
-        transaction.release.prepared_commit !== commit ||
-        transaction.release.tag_created ||
-        Object.keys(transaction.effects).length ||
-        transaction.pr_body_attestation ||
-        Object.values(transaction.evidence).some(Boolean)
-      )
-        throw new Error(
-          "design recovery requires an uncertified current release without active delivery effects"
-        );
+      assertUnpublishedTransaction(transaction, session, commit);
     }
     if (
       session.status !== "active" ||
