@@ -1,0 +1,148 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { fixture, digest, publishedHistory } = require("./helpers/qa-recovery-fixture");
+const schema = require("../scripts/lib/release-transaction-schema");
+const {
+  assertUnpublishedTransaction,
+  assertDesignRecoveryTransaction,
+} = require("../scripts/lib/dev-recovery-transaction");
+const { observeUnpublishedBranch } = require("../scripts/lib/dev-design-publication");
+
+function absentHistory(t) {
+  const f = fixture(t);
+  let tx = JSON.parse(fs.readFileSync(f.transactionPath));
+  const prior = "a".repeat(40);
+  tx.release.prepared_commit = prior;
+  const url = "https://github.com/test/repo.git";
+  tx.source.push_url_sha256 = digest(url);
+  const target = {
+    remote: "origin",
+    repository: "test/repo",
+    branch: "fix/transport",
+    commit: prior,
+  };
+  tx = schema.bindReleaseEvidence(tx, {
+    kind: "review",
+    commit: prior,
+    artifact: "review.json",
+    sha256: digest("review"),
+  });
+  tx = schema.planEffect(tx, { effect: "push", target });
+  tx = schema.beginEffect(tx, {
+    effect: "push",
+    actor: "root",
+    authority: f.session.authority,
+  }).transaction;
+  tx = schema.reconcileEffect(tx, {
+    effect: "push",
+    outcome: "absent",
+    observation: { target, remote_ref_absent: true, remote_tip: null },
+    reason: "hook stopped push",
+  }).transaction;
+  tx = schema.advancePreparedCommit(tx, { commit: f.head, reason: "Fix changed UI" });
+  return { f, tx, url };
+}
+
+test("design recovery retains reconciled absent historical push and binds fresh remote reads", (t) => {
+  const { f, tx, url } = absentHistory(t),
+    copy = structuredClone(tx),
+    calls = [];
+  const observe = (source) =>
+    observeUnpublishedBranch(source, f.root, (command, args) => {
+      calls.push([command, args]);
+      if (command === "git") return args[0] === "remote" ? url : "";
+      return "[]";
+    });
+  const proof = assertDesignRecoveryTransaction(tx, f.session, f.head, observe);
+  assert.deepEqual(tx, copy);
+  assert.equal(proof.repository, "test/repo");
+  assert.equal(proof.branch, "fix/transport");
+  assert.deepEqual(calls, [
+    ["git", ["remote", "get-url", "--push", "--all", "--", "origin"]],
+    ["git", ["ls-remote", "--refs", "--", url, "refs/heads/fix/transport"]],
+    [
+      "gh",
+      [
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/test/repo/pulls?state=all&head=test%3Afix%2Ftransport&per_page=1",
+      ],
+    ],
+  ]);
+  assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
+});
+
+test("design recovery rejects inconsistent histories, unresolved or published effects and current bindings", (t) => {
+  const { f, tx } = absentHistory(t);
+  const edits = [
+    (t) => (t.history[0].effects.push.attempts[0].status = "attempting"),
+    (t) => (t.history[0].effects.push.attempts[0].observation.remote_ref_absent = false),
+    (t) => (t.history[0].effects.push.attempts[0].observation.target.commit = "b".repeat(40)),
+    (t) => (t.history[0].effects.push.attempts[0].receipt = {}),
+    (t) => (t.history[0].effects.push.target.branch = "elsewhere"),
+    (t) => (t.history[0].effects.push.attempts = []),
+    (t) => (t.history[0].pr_body_attestation = {}),
+    (t) => (t.history[0].effects.unknown = {}),
+    (t) => (t.history[0].evidence.review.commit = f.head),
+    (t) => (t.evidence.review = t.history[0].evidence.review),
+    (t) => t.generation++,
+  ];
+  for (const edit of edits) {
+    const changed = structuredClone(tx);
+    edit(changed);
+    assert.throws(
+      () =>
+        assertDesignRecoveryTransaction(changed, f.session, f.head, () =>
+          assert.fail("unexpected read")
+        ),
+      /uncertified/
+    );
+  }
+  assert.throws(
+    () =>
+      assertDesignRecoveryTransaction(publishedHistory(f), f.session, f.head, () =>
+        assert.fail("unexpected read")
+      ),
+    /uncertified/
+  );
+});
+
+test("design remote observation fails closed for wrong destination, existing branch or PR and unavailable reads", (t) => {
+  const { f, tx, url } = absentHistory(t);
+  for (const replies of [
+    [url + "\n" + url],
+    [url.replace("test", "another")],
+    [url, "unreadable"],
+    [url, JSON.stringify([{ ref: "refs/heads/fix/transport" }])],
+    [url, "", "[{}]"],
+    [url, "", "null"],
+    [url, "", new Error("not authorized")],
+  ])
+    assert.throws(() =>
+      observeUnpublishedBranch(tx.source, f.root, () => {
+        const reply = replies.shift();
+        if (reply instanceof Error) throw reply;
+        return reply;
+      })
+    );
+});
+
+test("an unrelated branch with the same prefix does not block an exact ref observation", (t) => {
+  const { f, tx, url } = absentHistory(t);
+  const { execFileSync } = require("node:child_process");
+  const git = (args) => execFileSync("git", args, { cwd: f.root, encoding: "utf8" }).trim();
+  const remote = git(["remote", "get-url", "origin"]);
+  git(["push", "origin", "HEAD:refs/heads/fix/transport-v2"]);
+  const observe = () =>
+    observeUnpublishedBranch(tx.source, f.root, (cmd, args) => {
+      if (cmd === "gh") return "[]";
+      if (args[0] === "remote") return url;
+      return git([...args.slice(0, 3), remote, args[4]]);
+    });
+  assert.equal(observe().remote_ref_absent, true);
+  git(["push", "origin", "HEAD:refs/heads/fix/transport"]);
+  assert.throws(observe, /branch is present/);
+});

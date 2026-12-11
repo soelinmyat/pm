@@ -7,7 +7,8 @@ const { loadDevSession } = require("./dev-session-location");
 const { checkDesignDirector } = require("./design-director-report");
 const { readProjectInput } = require("./project-file");
 const { withReleaseTransactionLock } = require("./release-transaction-lock");
-const { assertUnpublishedTransaction } = require("./dev-recovery-transaction");
+const { observeUnpublishedBranch } = require("./dev-design-publication");
+const { assertDesignRecoveryTransaction } = require("./dev-recovery-transaction");
 const { resetDownstreamCertification } = require("./dev-qa-recovery");
 const { MAX_RECOVERY_ROUNDS } = require("./scoped-recovery");
 const { appendTransition } = require("./workflow-runtime/records");
@@ -41,9 +42,12 @@ function reopenDesign({ sessionPath, commit, reason }) {
     if (error.code !== "ENOENT") throw error;
   }
   return withReleaseTransactionLock(transactionPath, () => {
+    let unpublished;
     if (fs.lstatSync(transactionPath, { throwIfNoEntry: false })) {
       const transaction = JSON.parse(readProjectInput(root, relative, 8 * 1024 * 1024).bytes);
-      assertUnpublishedTransaction(transaction, session, commit);
+      unpublished = assertDesignRecoveryTransaction(transaction, session, commit, (source) =>
+        observeUnpublishedBranch(source, root)
+      );
     }
     if (
       session.status !== "active" ||
@@ -122,7 +126,7 @@ function reopenDesign({ sessionPath, commit, reason }) {
       priorPhase,
       nextPhase: PHASE,
       reason: `Reopened Design Director review: ${reason}`,
-      result: { commit, previous: anchor.report, reason },
+      result: { commit, previous: anchor.report, reason, ...(unpublished ? { unpublished } : {}) },
       timestamp: now,
       runnerVersion: RUNNER_VERSION,
     });
