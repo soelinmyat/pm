@@ -155,10 +155,14 @@ function prepareApprovedHandoff(repo, slug, options = {}) {
   const payload = JSON.parse(initialized.stdout);
   let session = applyContext(payload.session, {
     source_kind: "proposal",
-    proposal_path: path.join(repo.root, "proposal.md"),
-    size: "M",
-    acceptance_criteria: ["Archive exact approval"],
-    design_context: currentDesignContext(),
+    ...(options.proposalPath
+      ? { proposal_path: options.proposalPath }
+      : {
+          proposal_path: path.join(repo.root, "proposal.md"),
+          size: "M",
+          acceptance_criteria: ["Archive exact approval"],
+          design_context: currentDesignContext(),
+        }),
     artifact_repo_root: repo.root,
   });
   session = recordResult(session, phaseResult(session));
@@ -260,8 +264,8 @@ function writeArtifact(repo, slug, status, prior = null, options = {}) {
       schema_version: 3,
       slug,
       title: "Immutable RFC",
-      size: "M",
-      design_context: currentDesignContext(),
+      size: options.size || "M",
+      design_context: options.designContext || currentDesignContext(),
       issues: options.issues || defaultIssues(),
       test_strategy: {
         test_levels: "CLI integration",
@@ -504,6 +508,7 @@ function twoIssues() {
 }
 
 module.exports = {
+  defaultIssues,
   amendArtifact,
   completeAmendment,
   completeApprovedRun,

@@ -129,6 +129,8 @@ function main(argv) {
       return routeCommand(options);
     case "record":
       return recordCommand(options);
+    case "rebind-scope":
+      return rebindScopeCommand(options);
     case "rebind-rfc":
       return rebindRfcCommand(options);
     case "recertify":
@@ -850,6 +852,29 @@ function acquireSessionLock(sessionPath) {
     return () => fs.rmSync(lockPath, { recursive: true, force: true });
   }
   return attempt();
+}
+
+function rebindScopeCommand(options) {
+  const fields = [
+    "session",
+    "expectedSessionSha256",
+    "expectedSidecarSha256",
+    "proposal",
+    "commit",
+  ];
+  requireOptions(options, fields);
+  requireOnlyOptions(options, [...fields, "json"]);
+  const sessionPath = path.resolve(options.session);
+  const release = acquireSessionLock(sessionPath);
+  try {
+    const result = require("./lib/dev-approved-scope").rebindScope({ ...options, sessionPath });
+    emit(options, result, "Bound the approved scope revision and reopened readiness.\n");
+    return EXIT.OK;
+  } catch (error) {
+    throw cliError(error.message, EXIT.PRECONDITION);
+  } finally {
+    release();
+  }
 }
 
 function rebindRfcCommand(options) {
@@ -2462,6 +2487,7 @@ function helpText() {
     "  prompt --session <path> --output <path> [--json]",
     "  route --session <path> --facts <json-path> [--rfc-sidecar <json-path>] [--json]",
     "  record --session <path> --result <path> [--retain-large-evidence <reason>] [--json]",
+    "  rebind-scope --session <path> --expected-session-sha256 <digest> --expected-sidecar-sha256 <digest> --proposal <path> --commit <HEAD> [--json]",
     "  rebind-rfc --session <path> --rfc-sidecar <json-path> --expected-sidecar-sha256 <sha256:hex> --reason <text> [--json]",
     "  recertify --session <path> --phases <csv> --commit <sha> --evidence <json-path> [--json]",
     "  gate --session <path> --name <gate> [--status <passed|failed|blocked|skipped>] [--reason <text>] [--artifact <path>] [--json]",
