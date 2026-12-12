@@ -507,17 +507,19 @@ test("require-qa preserves checked Review recovery anchors", (t) => {
   ]);
 });
 
-test("require-qa rejects split-root sessions without mutation", (t) => {
+test("require-qa rejects a foreign repository without mutation", (t) => {
   const f = fixture(t);
   const other = fs.mkdtempSync(path.join(os.tmpdir(), "pm-qa-other-root-"));
   t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  const git = spawnSync("git", ["init", "-b", "fix/transport"], { cwd: other, encoding: "utf8" });
+  assert.equal(git.status, 0, git.stderr);
   replaceSession(f, (s) => {
     s.source.worktree = other;
   });
   const before = fs.readFileSync(f.sessionPath);
   const result = f.run();
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /co-located session and worktree/);
+  assert.match(result.stderr, /one canonical Dev session in this repository/);
   assert.deepEqual(fs.readFileSync(f.sessionPath), before);
 });
 

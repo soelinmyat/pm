@@ -479,9 +479,12 @@ These rows document the obsolete per-task delivery shape only. Current workers r
 
 ### Requiring first QA before delivery
 
-This initial recovery supports co-located `source.repo_root` and `source.worktree`
-sessions only. Split-root sessions are rejected without mutation and require a
-separately supported migration; do not copy or edit canonical evidence to fit.
+First-QA recovery supports co-located sessions and registered linked worktrees
+in the same Git repository. The canonical session, recovery archive, and QA
+report stay in `source.repo_root`; the release transaction, gate manifest, Review,
+and verification artifacts stay in `source.worktree`. Use the original canonical
+session path and current feature HEAD. Do not copy, move, or edit canonical
+evidence to fit. A different repository or branch is rejected without mutation.
 
 `dev-session require-qa` adds actual QA to an existing comprehensive Ship session
 whose intake omitted it. Use this recovery when delivery discovers the missing

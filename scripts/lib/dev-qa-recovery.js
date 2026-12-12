@@ -203,14 +203,11 @@ function requireQa(options) {
     writeSession,
     verifyRfcSidecarIdentity,
   } = require("./dev-session-schema");
-  const { value: located } = require("./dev-session-location").loadDevSession(process.cwd(), {
-    sessionPath: options.sessionPath,
-  });
-  if (fs.realpathSync(located.source.repo_root) !== fs.realpathSync(located.source.worktree))
-    throw new Error(
-      "first QA recovery currently requires a co-located session and worktree; split-root sessions need a separately supported migration"
-    );
-  const root = located.source.repo_root;
+  const { loadDevSession } = require("./dev-session-location");
+  const { value: located } = loadDevSession(process.cwd(), { sessionPath: options.sessionPath });
+  const root = fs.realpathSync(located.source.repo_root);
+  const worktree = fs.realpathSync(located.source.worktree);
+  if (root !== worktree) loadDevSession(worktree, { sessionPath: options.sessionPath });
   const sessionPath = fs.realpathSync(options.sessionPath);
   const relative = path.relative(root, sessionPath).split(path.sep).join("/");
   const directory = path.posix.dirname(relative);
@@ -218,8 +215,8 @@ function requireQa(options) {
     throw new Error("first QA recovery requires the canonical active session path");
   const transactionRelative = `${directory}/ship/release-transaction.json`;
   // Validate the path before the lock implementation can create anything.
-  readProjectInput(root, transactionRelative, MAX_BYTES);
-  return withReleaseTransactionLock(path.join(root, transactionRelative), () => {
+  readProjectInput(worktree, transactionRelative, MAX_BYTES);
+  return withReleaseTransactionLock(path.join(worktree, transactionRelative), () => {
     const sessionBytes = readProjectInput(root, relative, MAX_BYTES).bytes;
     const session = JSON.parse(sessionBytes);
     if (session.schema_version !== 3 || validateSession(session).length)
@@ -244,10 +241,12 @@ function requireQa(options) {
       throw new Error("QA recovery commit and branch must equal current HEAD");
     const archivePath = `${directory}/recovery/require-qa/${options.expectedSessionSha256.slice(7)}.json`;
     let archiveBytes = readOptional(root, archivePath);
-    const transactionBytes = readProjectInput(root, transactionRelative, MAX_BYTES).bytes.toString(
-      "utf8"
-    );
-    const gatesBytes = readOptional(root, `${directory}/gates.json`);
+    const transactionBytes = readProjectInput(
+      worktree,
+      transactionRelative,
+      MAX_BYTES
+    ).bytes.toString("utf8");
+    const gatesBytes = readOptional(worktree, `${directory}/gates.json`);
     if (archiveBytes !== null) {
       const archive = JSON.parse(archiveBytes);
       if (
@@ -346,17 +345,28 @@ function assertRecoveryDeliveryReady(session, transaction, effect, options = {})
 // fresh since the recovery point, re-hashes to its artifact at the prepared
 // commit, and the canonical gate manifest passes (with post-merge handling).
 function assertCanonicalDeliveryEvidence(session, transaction, effect, since, label) {
-  const root = session.source.repo_root;
+  const root = fs.realpathSync(session.source.worktree);
+  const repoRoot = fs.realpathSync(session.source.repo_root);
+  if (root !== repoRoot)
+    require("./dev-session-location").loadDevSession(root, {
+      sessionPath: path.join(repoRoot, `.pm/dev-sessions/${session.slug}/session.json`),
+    });
   for (const kind of ["qa", "review", "verification"]) {
     if (!transaction.evidence[kind] || transaction.evidence[kind].checked_at < since)
       throw new Error(`${label} requires fresh ${kind} release binding`);
     const bound = transaction.evidence[kind];
+    const owningRoot = kind === "qa" ? repoRoot : root;
+    if (kind === "qa" && root !== repoRoot) {
+      const { expectedQaReportPath } = require("./qa-report-schema");
+      if (path.resolve(repoRoot, bound.artifact) !== expectedQaReportPath(session))
+        throw new Error(`${label} requires the canonical QA report binding`);
+    }
     const relative = path.isAbsolute(bound.artifact)
-      ? path.relative(root, bound.artifact).split(path.sep).join("/")
+      ? path.relative(owningRoot, bound.artifact).split(path.sep).join("/")
       : bound.artifact;
     if (
       bound.commit !== transaction.release.prepared_commit ||
-      digest(readProjectInput(root, relative, MAX_BYTES).bytes) !== bound.sha256
+      digest(readProjectInput(owningRoot, relative, MAX_BYTES).bytes) !== bound.sha256
     )
       throw new Error(`${label} ${kind} release binding is stale or changed`);
   }
