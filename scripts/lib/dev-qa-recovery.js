@@ -355,12 +355,18 @@ function assertCanonicalDeliveryEvidence(session, transaction, effect, since, la
     if (!transaction.evidence[kind] || transaction.evidence[kind].checked_at < since)
       throw new Error(`${label} requires fresh ${kind} release binding`);
     const bound = transaction.evidence[kind];
+    const owningRoot = kind === "qa" ? repoRoot : root;
+    if (kind === "qa" && root !== repoRoot) {
+      const { expectedQaReportPath } = require("./qa-report-schema");
+      if (path.resolve(repoRoot, bound.artifact) !== expectedQaReportPath(session))
+        throw new Error(`${label} requires the canonical QA report binding`);
+    }
     const relative = path.isAbsolute(bound.artifact)
-      ? path.relative(root, bound.artifact).split(path.sep).join("/")
+      ? path.relative(owningRoot, bound.artifact).split(path.sep).join("/")
       : bound.artifact;
     if (
       bound.commit !== transaction.release.prepared_commit ||
-      digest(readProjectInput(root, relative, MAX_BYTES).bytes) !== bound.sha256
+      digest(readProjectInput(owningRoot, relative, MAX_BYTES).bytes) !== bound.sha256
     )
       throw new Error(`${label} ${kind} release binding is stale or changed`);
   }

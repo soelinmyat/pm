@@ -58,4 +58,28 @@ test("first QA archives evidence for a legitimate linked worktree", (t) => {
   );
   assert.equal(f.run().status, 0);
   assert.equal(fs.existsSync(path.join(linked, ".pm/dev-sessions/transport/session.json")), false);
+  const qaPath = path.join(path.dirname(f.sessionPath), "qa/report.json");
+  const qaBytes = Buffer.from('{"fixture":"hash-layer only, not a QA report"}\n');
+  fs.mkdirSync(path.dirname(qaPath), { recursive: true });
+  fs.writeFileSync(qaPath, qaBytes);
+  transaction.evidence.qa = {
+    artifact: qaPath,
+    commit: f.head,
+    sha256: digest(qaBytes),
+    checked_at: archive.recorded_at,
+  };
+  const check = () =>
+    assertCanonicalDeliveryEvidence(
+      recovered,
+      transaction,
+      "push",
+      archive.recorded_at,
+      "QA recovery"
+    );
+  assert.throws(check, /requires fresh review release binding/);
+  transaction.evidence.qa.artifact = path.join(linked, path.relative(f.root, qaPath));
+  assert.throws(check, /requires the canonical QA report binding/);
+  transaction.evidence.qa.artifact = qaPath;
+  fs.appendFileSync(qaPath, "changed");
+  assert.throws(check, /qa release binding is stale or changed/);
 });
