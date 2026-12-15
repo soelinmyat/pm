@@ -48,6 +48,19 @@ jobs:
 
       - run: npm ci
 
+      - name: Provision pinned Lefthook for native Git tests
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/pm-native-test-bin"
+          mkdir -p "$bin_dir"
+          curl --fail --location --silent --show-error --proto '=https' --retry 3 \
+            -o "$bin_dir/lefthook" \
+            https://github.com/evilmartians/lefthook/releases/download/v2.2.2/lefthook_2.2.2_Linux_x86_64
+          printf '%s  %s\n' 4fbf89eb7748c6aed84d833ee1a29edac48fae614468ca9a82896ec32f2800b6 "$bin_dir/lefthook" | sha256sum --check
+          chmod 0755 "$bin_dir/lefthook"
+          test "$("$bin_dir/lefthook" version)" = 2.2.2
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
       - name: Run tests with coverage
         # Several suites launch Chromium and V8 coverage subprocesses at once.
         # Keep the complete suite within the shared runner's startup capacity.
@@ -56,6 +69,7 @@ jobs:
             echo "::error::Browser tests are required in CI."
             exit 1
           fi
+          test "$(lefthook version)" = 2.2.2
           PM_ARTIFACT_BROWSER="$(command -v google-chrome)"
           test -x "$PM_ARTIFACT_BROWSER"
           export PM_ARTIFACT_BROWSER

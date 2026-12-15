@@ -1402,6 +1402,7 @@ module.exports = {
   normalizeChangedFiles,
   parseArgs,
   resolveEnforcementContext,
+  resolveArtifactPath,
   validateCanonicalQaDeliveryEvidence,
   currentGitCommit,
   main,

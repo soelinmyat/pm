@@ -1357,3 +1357,57 @@ test("comprehensive delivery may start as draft and must verify ready before mer
     /attestation/
   );
 });
+
+test("managed reconciliation must name the exact generation and attempting invocation", () => {
+  const schema = require("../scripts/lib/release-transaction-schema");
+  const state = schema.createReleaseTransaction({
+    runId: "fixture-attempt",
+    slug: "fixture-attempt",
+    repository: "acme/fixture",
+    deliveryRemote: "origin",
+    headBranch: "codex/fixture-attempt",
+    baseBranch: "main",
+    pushUrlSha256: "sha256:" + "a".repeat(64),
+    preparedCommit: "a".repeat(40),
+    releaseMode: "delivery-only",
+    manifestHashes: [],
+  });
+  const target = {
+    managed_native: true,
+    remote: "origin",
+    repository: "acme/fixture",
+    branch: "codex/fixture-attempt",
+    commit: "a".repeat(40),
+  };
+  const planned = schema.planEffect(state, { effect: "push", target });
+  const attempt = (tx) =>
+    schema.beginEffect(tx, {
+      effect: "push",
+      actor: "root",
+      authority: { push_feature_branch: true },
+    }).transaction;
+  let active = attempt(planned);
+  const absent = {
+    effect: "push",
+    outcome: "absent",
+    observation: { target, receipt: { remote_tip: null } },
+  };
+  assert.throws(() => schema.reconcileEffect(active, absent), /does not match/);
+  assert.throws(
+    () => schema.reconcileEffect(active, { ...absent, expectedGeneration: 2, expectedAttempt: 1 }),
+    /does not match/
+  );
+  active = attempt(
+    schema.reconcileEffect(active, { ...absent, expectedGeneration: 1, expectedAttempt: 1 })
+      .transaction
+  );
+  assert.throws(
+    () => schema.reconcileEffect(active, { ...absent, expectedGeneration: 1, expectedAttempt: 1 }),
+    /does not match/
+  );
+  assert.equal(
+    schema.reconcileEffect(active, { ...absent, expectedGeneration: 1, expectedAttempt: 2 })
+      .decision,
+    "retry-safe"
+  );
+});

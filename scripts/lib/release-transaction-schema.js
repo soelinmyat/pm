@@ -435,6 +435,12 @@ function reconcileEffect(transaction, input) {
   const next = cloneAndValidate(transaction);
   requireObject(input, "effect observation");
   const effect = requirePlannedEffect(next, input.effect);
+  if (
+    effect.target.managed_native === true &&
+    (input.expectedGeneration !== next.generation ||
+      input.expectedAttempt !== effect.attempts.at(-1)?.number)
+  )
+    throw new Error("managed push reconciliation does not match the active generation and attempt");
   if (effect.status === "verified") return { transaction: next, decision: "already-verified" };
   if (effect.status !== "attempting") {
     throw new Error(`${input.effect} has no ambiguous attempt to reconcile`);
@@ -865,6 +871,8 @@ function validateAttempt(attempt, name, index, issues) {
 
 function validateEffectTarget(name, target, transaction) {
   if (name === "push") {
+    if (target.managed_native !== undefined && target.managed_native !== true)
+      throw new Error("invalid managed native push target");
     requireTargetMatch(target, "remote", transaction.source.delivery_remote, "delivery remote");
     requireTargetMatch(target, "repository", transaction.source.repository, "repository");
     requireTargetMatch(target, "branch", transaction.source.head_branch, "head branch");

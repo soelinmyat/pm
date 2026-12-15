@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const { writeJsonAtomic } = require("./lib/atomic-file");
+const { readLockOwner } = require("./lib/owned-lock");
 const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
 const { isGitObjectId } = require("./lib/git-object-id");
 const { readProjectInput } = require("./lib/safe-project-output");
@@ -286,6 +287,17 @@ function runCommand(args, options = {}) {
         decision: "pr-body-attested",
       };
     }
+    if (
+      ["begin", "reconcile"].includes(args.command) &&
+      args.effect === "push" &&
+      transaction.effects.push?.target.managed_native === true
+    ) {
+      const owner = readLockOwner(
+        path.join(path.dirname(transactionPath), "native-push.owner.lock")
+      );
+      if (owner.pid !== process.pid || owner.token !== args.managed_lease_token)
+        throw new Error("managed push operation requires its active invocation lease");
+    }
     if (args.command === "begin") {
       const { value: session } = require("./lib/dev-session-location").loadDevSession(cwd, {
         sessionPath: args.session,
@@ -349,6 +361,8 @@ function runCommand(args, options = {}) {
         receipt,
         reason: args.reason,
         classification: args.classification,
+        expectedGeneration: args.expected_generation,
+        expectedAttempt: args.expected_attempt,
       });
     }
     if (args.command === "bind-evidence") {

@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -4019,8 +4019,10 @@ function makeFixture({
   remote = "origin",
   includePluginConfig = true,
   additionalPaths = [],
+  nativeFixture = null,
 }) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-review-check-"));
+  const pathRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pm-review-check-"));
+  let root = nativeFixture ? fs.realpathSync(pathRoot) : pathRoot;
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.mkdirSync(path.join(root, "skills/dev/references"), { recursive: true });
   fs.writeFileSync(path.join(root, ".gitignore"), ".pm/\n");
@@ -4061,6 +4063,7 @@ function makeFixture({
     fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     fs.writeFileSync(path.join(root, relative), "module.exports = { value: 1 };\n");
   }
+  nativeFixture?.install(root);
   git(root, ["init", "-q", "-b", "main"]);
   git(root, ["config", "user.email", "test@example.com"]);
   git(root, ["config", "user.name", "Test"]);
@@ -4073,6 +4076,7 @@ function makeFixture({
   git(root, ["remote", "add", "origin", origin]);
   git(root, ["push", "-q", "origin", `${base}:refs/heads/main`]);
   if (remote !== "origin") git(root, ["remote", "add", remote, origin]);
+  root = nativeFixture?.prepare(root, origin, base) || root;
   fs.writeFileSync(
     path.join(root, "src/example.js"),
     removeLine
@@ -4100,6 +4104,7 @@ function makeFixture({
     profile: "codex-workhorse",
     runId: "review-test",
     remote,
+    ...nativeFixture?.targetOptions(root),
   });
   const evidenceRoot = runScoped
     ? ".pm/dev-sessions/example/review/runs/review-test"
@@ -6062,3 +6067,838 @@ test("a sentence with an abbreviation still counts as one question", (t) => {
   assert.equal(checked.ok, true, JSON.stringify(checked.issues));
   assert.match(checked.report.next_action, /v1\.16 drop the table/);
 });
+
+function writeManagedFixtureQa(session, commit, digest) {
+  const { CATEGORIES, expectedQaReportPath } = require("../scripts/lib/qa-report-schema");
+  const reportPath = expectedQaReportPath(session);
+  const output = path.join(path.dirname(reportPath), "evidence", "run-1.json");
+  const id = "qa-fixture-acceptance";
+  const kind = session.task.risk.ui ? "browser" : "deterministic";
+  const command =
+    kind === "browser" ? "playwright test acceptance.js" : "node --test acceptance.js";
+  const assertions = { passed: 12, total: 12 };
+  const bytes = Buffer.from(
+    JSON.stringify({
+      schema_version: 1,
+      assurance: "workflow-attested-non-cryptographic",
+      receipt_id: id,
+      commit,
+      kind,
+      command,
+      exit_code: 0,
+      assertions: Array.from({ length: 12 }, (_, i) => ({
+        id: `acceptance-${i + 1}`,
+        status: "passed",
+        probe: `acceptance assertion ${i + 1}`,
+        observed: "expected state",
+        expected: "expected state",
+        finding_ids: [],
+      })),
+    })
+  );
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, bytes);
+  fs.writeFileSync(
+    reportPath,
+    JSON.stringify({
+      schema_version: 2,
+      commit,
+      verdict: "pass",
+      health_score: 100,
+      tier: "full",
+      platform: "web",
+      assertions,
+      finding_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+      findings: [],
+      category_breakdown: Array.from(CATEGORIES, (category) => ({ category, score: 100 })),
+      coverage: { acceptance_criteria: [], critical_states: [] },
+      receipts: [
+        {
+          id,
+          run: 1,
+          kind,
+          commit,
+          command,
+          exit_code: 0,
+          assertions,
+          output: { path: output, sha256: digest(bytes).slice(7), bytes: bytes.length },
+          screenshot_ids: [],
+        },
+      ],
+      screenshots: [],
+      runs: [
+        {
+          run: 1,
+          kind: "initial",
+          commit,
+          checked_at: new Date().toISOString(),
+          verdict: "pass",
+          health_score: 100,
+          assertions,
+          finding_ids: [],
+          receipt_ids: [id],
+        },
+      ],
+    })
+  );
+  return { reportPath, output };
+}
+
+function writeManagedFixtureWorkspace(root, origin, slug, codeDir, digest) {
+  const relative = `.pm/dev-sessions/${slug}/workspace`;
+  const command = [process.execPath, "-e", 'console.log("baseline passed")'];
+  const commandText = JSON.stringify(command);
+  const planFile = `${relative}/verification-plan.json`;
+  const receiptFile = `${relative}/verification-receipts.json`;
+  const outputFile = `${relative}/baseline.log`;
+  write(origin, `${relative}/verification-input.json`, {
+    stage: "baseline",
+    risk: "low",
+    executable_change: true,
+    repository_commands: [commandText],
+    focused_commands: [],
+    environment: { fixture: "synthetic local environment" },
+    dependencies: { fixture: "owning node only" },
+  });
+  const runPlanner = () => {
+    execFileSync(
+      process.execPath,
+      [
+        path.join(codeDir, "lib/verification-plan.js"),
+        "--root",
+        root,
+        "--evidence-root",
+        origin,
+        "--input",
+        `${relative}/verification-input.json`,
+        "--out",
+        planFile,
+      ],
+      { cwd: root }
+    );
+    return JSON.parse(fs.readFileSync(path.join(origin, planFile)));
+  };
+  const plan = runPlanner();
+  assert.equal(plan.checks[0].command, commandText);
+  const output = execFileSync(command[0], command.slice(1), { cwd: root });
+  fs.writeFileSync(path.join(origin, outputFile), output);
+  assert.equal(runPlanner().checks[0].key, plan.checks[0].key);
+  write(origin, receiptFile, [
+    {
+      key: plan.checks[0].key,
+      status: "passed",
+      artifact: { path: outputFile, sha256: digest(output).slice(7) },
+    },
+  ]);
+  return {
+    plan: path.join(origin, planFile),
+    receipt: receiptFile,
+    output: path.join(origin, outputFile),
+  };
+}
+
+function managedNativeFixture(scenario) {
+  return async (t) => {
+    const { RAILS, digest } = require("../scripts/lib/managed-native-contract");
+    const {
+      createReleaseTransaction,
+      bindReleaseEvidence,
+    } = require("../scripts/lib/release-transaction-schema");
+    const remoteUrl = "ssh://git@github.com/example/repo.git";
+    const runtime = { provider: "codex", model: "test-model", reasoning: "high" };
+    const codeDir = path.resolve(__dirname, "../scripts");
+    const putScript = (root, name, body) => {
+      const abs = path.join(root, name);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
+    };
+    const home = os.homedir();
+    const ui = scenario === "split-ui-with-workspace";
+    const passedQa = scenario === "split-passed-qa" || ui;
+    const missingTdd = scenario === "missing-minimum-tdd";
+    const originRfc = scenario === "split-origin-rfc-falls-back";
+    const split = scenario === "split-canonical" || passedQa || missingTdd || originRfc;
+    const succeeded = scenario === "passing" || (split && !missingTdd);
+    let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath, qaFixture;
+    let workspaceFixture, designFixture;
+    const extraPaths = ["apps/api/example.rb", ...(ui ? ["web/components/example.tsx"] : [])];
+    const sessionCommand = (cwd, ...args) =>
+      execFileSync(process.execPath, [path.join(codeDir, "dev-session.js"), ...args], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    const recordPhase = (root, state, phase, commit, evidence) => {
+      const resultPath = `.pm/${phase}-fixture-phase.json`;
+      write(root, resultPath, {
+        schema_version: 1,
+        run_id: state.run_id,
+        phase,
+        attempt: state.phase_attempt,
+        status: "passed",
+        summary: `Synthetic ${phase} completed`,
+        commit,
+        files_changed: [],
+        blocker: null,
+        runtime,
+        evidence,
+      });
+      sessionCommand(root, "record", "--session", sessionPath, "--result", resultPath);
+      return JSON.parse(fs.readFileSync(sessionPath));
+    };
+    const f = makeFixture({
+      maxWorkers: 3,
+      additionalPaths: extraPaths,
+      nativeFixture: {
+        install(root) {
+          sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-e2e-")));
+          t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+          fs.mkdirSync(path.join(sandbox, ".pm-managed-native"), { mode: 0o700 });
+          fs.writeFileSync(
+            path.join(sandbox, ".pm-managed-native/bridge.key"),
+            Buffer.alloc(32, 17),
+            { mode: 0o600 }
+          );
+          const laneDriver = path.join(sandbox, "bridge.js");
+          fs.writeFileSync(
+            laneDriver,
+            "const {request}=require(" +
+              JSON.stringify(path.join(codeDir, "lib/managed-native-push-driver.js")) +
+              ");" +
+              "const {runLane}=require(" +
+              JSON.stringify(path.join(codeDir, "lib/managed-native-bridge.js")) +
+              ");" +
+              "runLane(request,process.env,Buffer.alloc(32,17)).then(ok=>{process.exitCode=ok?0:1});"
+          );
+          putScript(
+            root,
+            "bin/pm-managed-rails-test",
+            `exec "${process.execPath}" "${laneDriver}"`
+          );
+          putScript(root, "bin/with-api-db-lock", 'exec "$@"');
+          putScript(
+            root,
+            "apps/api/bin/rails",
+            `printf '%s\\n' "$*" >> "${sandbox}/ran-rails"
+if [ "$1" = test ]; then
+  case "${"$"}{PM_FIXTURE_SCENARIO:-}" in
+    rails-failure) echo synthetic-rails-failure; exit 19;;
+    recover*) touch "${sandbox}/unavailable"; echo synthetic-recovery-failure; exit 19;;
+    archive-error) rm -f ".pm/dev-sessions/example/review/runs/review-test/round-1/report.json" "../../.pm/dev-sessions/example/review/runs/review-test/round-1/report.json"; echo synthetic-archive-failure; exit 19;;
+  esac
+fi`
+          );
+          putScript(
+            root,
+            "bin/supplement",
+            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; if test "${"$"}{PM_FIXTURE_SCENARIO:-}" != quiet-success; then echo passed; fi; test "${"$"}{PM_FIXTURE_SCENARIO:-}" != supplemental-failure`
+          );
+          fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
+          for (const file of ["database.yml", "boot.rb"])
+            fs.writeFileSync(path.join(root, "apps/api/config", file), "synthetic");
+          fs.writeFileSync(
+            path.join(root, "lefthook.yml"),
+            `pre-push:
+  piped: true
+  commands:
+    rails-test:
+      priority: 30
+      glob: "{apps/api/**,.github/workflows/web.yml}"
+      run: bin/pm-managed-rails-test
+    other:
+      priority: 31
+      run: echo other-normal-job
+`
+          );
+          fs.writeFileSync(
+            path.join(root, ".gitignore"),
+            ".pm/*\n!.pm/repository-delivery-policy.json\n"
+          );
+          fs.mkdirSync(path.join(root, ".pm"), { recursive: true });
+          write(root, ".pm/repository-delivery-policy.json", {
+            schema_version: 1,
+            managed_native_push: {
+              adapter: "lefthook-2.2.2-managed-native-v1",
+              complete_verification: "native-hook-and-protected-supplement-v1",
+              ordinary_api_verification_sha256: digest(JSON.stringify(RAILS)),
+              supplemental_test_scripts: ["bin/supplement"],
+            },
+          });
+          // Only invokes an on-disk fixture, never the real ssh client or GitHub.
+          putScript(
+            sandbox,
+            "ssh-fixture",
+            `shift
+case "$1" in
+  git-upload-pack*) test ! -f "${sandbox}/unavailable" || exit 76; exec git-upload-pack "${root}-origin.git";;
+  git-receive-pack*) exec git-receive-pack "${root}-origin.git";;
+  *) exit 89;;
+esac`
+          );
+          putScript(sandbox, "bundle", "echo ordinary-request-specs");
+        },
+        prepare(root, origin, observedBase) {
+          originRoot = root;
+          bareRemote = origin;
+          base = observedBase;
+          git(root, ["remote", "set-url", "origin", remoteUrl]);
+          git(root, ["config", "core.sshCommand", path.join(sandbox, "ssh-fixture")]);
+          git(root, ["config", "ssh.variant", "simple"]);
+          if (!split) git(root, ["switch", "-qc", "codex/example"]);
+          git(root, ["commit", "--allow-empty", "-qm", "feature already started before Dev"]);
+          execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
+          if (split) {
+            sessionPath = JSON.parse(
+              sessionCommand(root, "init", "--slug", "example", "--source-dir", root, "--json")
+            ).session_path;
+            root = path.join(sandbox, "feature");
+            git(originRoot, ["worktree", "add", "-qb", "codex/example", root]);
+            execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
+            sessionCommand(originRoot, "workspace", "--session", sessionPath, "--worktree", root);
+          }
+          const canonical = split
+            ? JSON.parse(fs.readFileSync(sessionPath))
+            : createSession({ slug: "example", sourceDir: root });
+          canonical.phase = split ? "intake" : "review";
+          canonical.source.default_branch = "main";
+          assert.notEqual(canonical.source.base_commit, base);
+          const later = git(root, [
+            "commit-tree",
+            `${base}^{tree}`,
+            "-p",
+            base,
+            "-m",
+            "protected main advanced during Dev",
+          ]).trim();
+          execFileSync("git", ["--git-dir", origin, "fetch", "-q", root, later]);
+          execFileSync("git", ["--git-dir", origin, "update-ref", "refs/heads/main", later, base]);
+          base = later;
+          canonical.task.risk.behavioral = split ? 1 : 0;
+          if (!split) canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
+          canonical.routing.required_gates =
+            split && !missingTdd
+              ? ["tdd", "qa", "review", "verification"]
+              : ["review", "verification"];
+          if (split) {
+            canonical.task.reference = "fixture-issue";
+            canonical.routing.required_phases = [
+              "intake",
+              "workspace",
+              "implementation",
+              "qa",
+              "review",
+              "ship",
+              "retro",
+            ];
+          }
+          sessionPath ??= path.join(root, ".pm/dev-sessions/example/session.json");
+          const state = path.join(root, ".pm/dev-sessions/example");
+          txPath = path.join(state, "ship/release-transaction.json");
+          gatesPath = path.join(state, "gates.json");
+          write(originRoot, path.relative(originRoot, sessionPath), canonical);
+          if (ui) {
+            const facts = ".pm/dev-sessions/example/intake-facts.json";
+            write(originRoot, facts, {
+              kind: "bug",
+              size: "M",
+              reference: canonical.task.reference,
+              risk: {
+                ...canonical.task.risk,
+                ui: 1,
+              },
+              ui_platform: "web",
+              acceptance_criteria: [],
+            });
+            sessionCommand(originRoot, "route", "--session", sessionPath, "--facts", facts);
+          }
+          if (split) {
+            const intake = JSON.parse(fs.readFileSync(sessionPath));
+            const active = recordPhase(root, intake, "intake", null, [
+              {
+                kind: "intake",
+                command: "route fixture issue",
+                exit_code: 0,
+                artifact: intake.task.reference,
+              },
+            ]);
+            assert.equal(active.phase, "workspace");
+            workspaceFixture = writeManagedFixtureWorkspace(
+              root,
+              originRoot,
+              active.slug,
+              codeDir,
+              digest
+            );
+            const ready = recordPhase(root, active, "workspace", null, [
+              { kind: "workspace", command: "git status --short", exit_code: 0, artifact: root },
+              {
+                kind: "workspace",
+                command: "verification-plan.js",
+                exit_code: 0,
+                artifact: workspaceFixture.plan,
+              },
+              {
+                kind: "test",
+                command: "baseline completed",
+                exit_code: 0,
+                artifact: workspaceFixture.receipt,
+              },
+            ]);
+            assert.equal(ready.phase, "implementation");
+          }
+          execFileSync(
+            process.execPath,
+            [
+              path.join(codeDir, "dev-session.js"),
+              "authorize",
+              "--session",
+              sessionPath,
+              "--grant",
+              "push_feature_branch",
+              "--reason",
+              "Explicit synthetic fixture authority",
+            ],
+            { cwd: root, stdio: "ignore" }
+          );
+          write(root, ".pm/dev-sessions/example/ship/delivery-contract.json", {
+            schema_version: 1,
+            run_id: canonical.run_id,
+            delivery_remote: "origin",
+            push_url_sha256: digest(remoteUrl),
+            github_owner: "example",
+            github_repository: "repo",
+            github_name_with_owner: "example/repo",
+            head_branch: "codex/example",
+            base_branch: "main",
+            authorization: { push_feature_branch: true, create_pr: false, merge: false },
+            recorded_at: new Date().toISOString(),
+          });
+          putScript(
+            origin,
+            "hooks/pre-receive",
+            `read before after ref
+        test -f "${path.dirname(txPath)}/native-push-1-1/verified.json"
+        grep -q "$after" "${path.dirname(txPath)}/native-push-1-1/verified.json"`
+          );
+          return root;
+        },
+        targetOptions(root) {
+          if (split) {
+            let state = JSON.parse(fs.readFileSync(sessionPath));
+            const commit = git(root, ["rev-parse", "HEAD"]).trim();
+            if (!missingTdd) {
+              state = recordPhase(root, state, "implementation", commit, [
+                { kind: "test", command: "fixture tdd", exit_code: 0, artifact: null },
+              ]);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "tdd");
+            } else {
+              // Intentionally incomplete routing/evidence for the minimum gate regression.
+              state.phase = "qa";
+              write(originRoot, path.relative(originRoot, sessionPath), state);
+            }
+            if (ui) {
+              assert.equal(state.phase, "design-critique");
+              const {
+                approval,
+                write: writeDirector,
+              } = require("./helpers/design-director-fixture");
+              designFixture = writeDirector(
+                root,
+                1,
+                approval({
+                  commit,
+                  session_run_id: state.run_id,
+                }),
+                state.slug
+              );
+              state = recordPhase(root, state, "design-critique", commit, [
+                {
+                  kind: "review",
+                  command: "design-director-check.js",
+                  exit_code: 0,
+                  artifact: designFixture.absolutePath,
+                },
+              ]);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "design-critique");
+            }
+            if (passedQa) {
+              qaFixture = writeManagedFixtureQa(state, commit, digest);
+              execFileSync(
+                process.execPath,
+                [
+                  path.join(codeDir, "qa-report-check.js"),
+                  "--session",
+                  sessionPath,
+                  "--report",
+                  qaFixture.reportPath,
+                  "--commit",
+                  commit,
+                ],
+                { cwd: root }
+              );
+              recordPhase(root, state, "qa", commit, [
+                {
+                  kind: "test",
+                  command: "node scripts/qa-report-check.js",
+                  exit_code: 0,
+                  artifact: qaFixture.reportPath,
+                },
+              ]);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "qa");
+            } else {
+              sessionCommand(
+                root,
+                "gate",
+                "--session",
+                sessionPath,
+                "--name",
+                "qa",
+                "--status",
+                "skipped",
+                "--reason",
+                "No UI impact in this backend-only synthetic fixture."
+              );
+            }
+            assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "review");
+            assert.equal(fs.existsSync(path.join(path.dirname(sessionPath), "gates.json")), false);
+            assert.equal(fs.existsSync(path.join(path.dirname(gatesPath), "session.json")), false);
+            if (!missingTdd)
+              assert.equal(
+                JSON.parse(fs.readFileSync(gatesPath)).gates.find((row) => row.name === "tdd")
+                  .artifact,
+                `${sessionPath}#evidence.implementation`
+              );
+          }
+          return {
+            mode: "full",
+            devSessionPath: sessionPath,
+            outPath: ".pm/dev-sessions/example/review/runs/review-test/round-1/target.json",
+          };
+        },
+      },
+    });
+    t.after(() => {
+      fs.rmSync(f.root, { recursive: true, force: true });
+      fs.rmSync(originRoot, { recursive: true, force: true });
+      fs.rmSync(bareRemote, { recursive: true, force: true });
+    });
+    const checked = checkReview({
+      root: f.root,
+      targetPath: f.targetPath,
+      resultPaths: f.resultPaths,
+      reportPath: f.reportPath,
+      writeReport: true,
+      verifyBrowser: false,
+    });
+    assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+    assert.equal(fs.existsSync(path.join(f.root, f.roundReportPath)), false);
+    const canonical = JSON.parse(fs.readFileSync(sessionPath));
+    const reviewDraft = path.join(f.root, ".pm/review-draft.json");
+    write(f.root, ".pm/review-draft.json", {
+      schema_version: 1,
+      run_id: canonical.run_id,
+      phase: "review",
+      attempt: 1,
+      status: "passed",
+      summary: "Passed structured source review of synthetic feature.",
+      commit: f.target.source.commit,
+      files_changed: [...extraPaths, "src/example.js"],
+      evidence: [
+        {
+          kind: "review",
+          command: "review-check.js --from-report",
+          exit_code: 0,
+          artifact: path.join(f.root, f.reportPath),
+        },
+      ],
+      blocker: null,
+      runtime,
+    });
+    // Test-only canonical setup: a prior routed QA artifact was recorded by its
+    // ordinary workflow, independent of the new Rails verification lane.
+    const qaPath =
+      qaFixture?.reportPath ??
+      (split ? gatesPath : path.join(path.dirname(sessionPath), "qa-fixture.json"));
+    if (!split)
+      fs.writeFileSync(
+        qaPath,
+        '{"outcome":"noop","reason":"No UI in the synthetic transaction"}\n'
+      );
+    const qa = fs.readFileSync(qaPath);
+    const initialized = createReleaseTransaction({
+      runId: canonical.run_id,
+      slug: "example",
+      repository: "example/repo",
+      deliveryRemote: "origin",
+      headBranch: "codex/example",
+      baseBranch: "main",
+      pushUrlSha256: digest(remoteUrl),
+      preparedCommit: f.target.source.commit,
+      releaseMode: "delivery-only",
+      manifestHashes: [],
+    });
+    write(
+      f.root,
+      path.relative(f.root, txPath),
+      bindReleaseEvidence(initialized, {
+        kind: "qa",
+        commit: f.target.source.commit,
+        artifact: passedQa ? qaPath : path.relative(f.root, qaPath),
+        sha256: digest(qa),
+      })
+    );
+    const run = path.join(sandbox, "launch.js");
+    fs.writeFileSync(
+      run,
+      'const os=require("node:os");const actual=os.userInfo;' +
+        "os.userInfo=()=>({...actual(),homedir:" +
+        JSON.stringify(sandbox) +
+        "});" +
+        "require(" +
+        JSON.stringify(path.join(codeDir, "managed-verified-push.js")) +
+        ").run(" +
+        JSON.stringify(sessionPath) +
+        "," +
+        JSON.stringify(reviewDraft) +
+        ').then(v=>{console.log(v);process.exitCode=["verified","already-verified"].includes(v)?0:1;},e=>{console.error(e);process.exitCode=1;});'
+    );
+    const cleanPath = sandbox + ":" + process.env.PATH;
+    const call = (extra = {}) =>
+      spawnSync(process.execPath, [run], {
+        cwd: f.root,
+        env: { PATH: cleanPath, HOME: home, USER: process.env.USER, ...extra },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+    if (originRfc) {
+      const relative = "pm/rfcs/example.json";
+      const file = path.join(originRoot, relative);
+      write(originRoot, relative, { schema_version: 3, slug: "example" });
+      canonical.task.rfc_sidecar = {
+        path: file,
+        sha256: digest(fs.readFileSync(file)),
+        schema_version: 3,
+        slug: "example",
+      };
+      write(originRoot, path.relative(originRoot, sessionPath), canonical);
+      const refused = call();
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /bound RFC.*use ordinary full verification/);
+      assert.equal(fs.existsSync(path.join(sandbox, "ran-rails")), false);
+      assert.equal(JSON.parse(fs.readFileSync(txPath)).effects.push, undefined);
+      assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+      assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "review");
+      return;
+    }
+    if (scenario === "recover-matched" || passedQa) {
+      // The local receiver accepts the ref, then this fixture makes the
+      // runner's independent final observation unavailable.
+      putScript(bareRemote, "hooks/post-receive", `touch "${sandbox}/unavailable"`);
+      const ambiguous = call();
+      assert.match(ambiguous.stdout, /observe-first/, ambiguous.stderr);
+      const state = () => JSON.parse(fs.readFileSync(txPath)).effects.push;
+      assert.equal(state().status, "attempting");
+      const approved = fs.readFileSync(sessionPath);
+      const revoked = JSON.parse(approved);
+      revoked.authority.push_feature_branch = false;
+      fs.writeFileSync(sessionPath, JSON.stringify(revoked));
+      fs.unlinkSync(path.join(sandbox, ".pm-managed-native/bridge.key"));
+      fs.unlinkSync(path.join(sandbox, "unavailable"));
+      const refuse = call();
+      assert.match(refuse.stdout, /observe-first/, refuse.stderr);
+      assert.equal(state().status, "attempting");
+      assert.match(
+        git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]),
+        new RegExp(f.target.source.commit)
+      );
+      // The synthetic fixture can restore the exact originally sealed bytes.
+      // Recovery of that exact attempt does not need hook enrollment.
+      fs.writeFileSync(sessionPath, approved);
+      if (passedQa) {
+        const sealed = JSON.parse(
+          fs.readFileSync(path.join(path.dirname(txPath), "native-push-1-1/verified.json"))
+        );
+        const output = fs.readFileSync(qaFixture.output);
+        assert.equal(sealed.checked.evidence[qaPath], digest(qa));
+        assert.equal(sealed.checked.evidence[qaFixture.output], digest(output));
+        assert.equal(
+          sealed.checked.evidence[workspaceFixture.plan],
+          digest(fs.readFileSync(workspaceFixture.plan))
+        );
+        const baseline = fs.readFileSync(workspaceFixture.output);
+        assert.equal(sealed.checked.evidence[workspaceFixture.output], digest(baseline));
+        if (ui)
+          assert.equal(
+            sealed.checked.evidence[designFixture.reportPath],
+            digest(fs.readFileSync(designFixture.absolutePath))
+          );
+        fs.appendFileSync(workspaceFixture.output, " ");
+        const baselineDrift = call();
+        assert.match(baselineDrift.stdout, /observe-first/, baselineDrift.stderr);
+        assert.equal(state().status, "attempting");
+        fs.writeFileSync(workspaceFixture.output, baseline);
+        fs.appendFileSync(qaFixture.output, " ");
+        const drift = call();
+        assert.match(drift.stdout, /observe-first/, drift.stderr);
+        assert.equal(state().status, "attempting");
+        fs.writeFileSync(qaFixture.output, output);
+      }
+      const recovered = call();
+      assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
+      assert.equal(state().status, "verified");
+      assert.equal(state().attempts.length, 1);
+      assert.equal(
+        fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+        "db:test:purge\ndb:prepare\ntest\n"
+      );
+      return;
+    }
+    if (!succeeded) {
+      const failed = call({ PM_FIXTURE_SCENARIO: scenario });
+      assert.notEqual(failed.status, 0, failed.stderr + "\n" + failed.stdout);
+      const attemptDir = path.join(path.dirname(txPath), "native-push-1-1");
+      const readPush = () => JSON.parse(fs.readFileSync(txPath)).effects.push;
+      const diverged = scenario === "recover-diverged";
+      if (scenario === "recover" || diverged) {
+        assert.match(failed.stdout, /observe-first/);
+        assert.equal(readPush().status, "attempting");
+        const revoked = JSON.parse(fs.readFileSync(sessionPath));
+        revoked.authority.push_feature_branch = false;
+        fs.writeFileSync(sessionPath, JSON.stringify(revoked));
+        fs.unlinkSync(path.join(sandbox, ".pm-managed-native/bridge.key"));
+        fs.unlinkSync(path.join(f.root, f.reportPath));
+        fs.unlinkSync(path.join(sandbox, "unavailable"));
+        if (diverged)
+          execFileSync("git", [
+            "--git-dir",
+            f.root + "-origin.git",
+            "update-ref",
+            "refs/heads/codex/example",
+            base,
+          ]);
+        const again = call({ PGHOST: "unusable.local" });
+        assert.match(again.stdout, diverged ? /blocked/ : /retry-safe/, again.stderr);
+      } else {
+        assert.match(failed.stdout, /retry-safe/, failed.stderr);
+      }
+      assert.equal(readPush().status, diverged ? "blocked" : "planned");
+      assert.equal(readPush().attempts.length, 1);
+      assert.equal(readPush().attempts[0].status, diverged ? "blocked" : "not-observed");
+      assert.equal(
+        git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]).trim(),
+        diverged ? `${base}\trefs/heads/codex/example` : ""
+      );
+      assert.equal(fs.existsSync(path.join(attemptDir, "verified.json")), false);
+      const reviewState = JSON.parse(fs.readFileSync(sessionPath));
+      assert.equal(reviewState.phase, missingTdd ? "ship" : "review");
+      if (scenario === "rails-failure" || scenario === "supplemental-failure") {
+        assert.equal(reviewState.attempts.at(-1).status, "failed", failed.stderr);
+        assert.ok(fs.existsSync(path.join(f.root, f.roundReportPath)));
+        assert.ok(fs.existsSync(path.join(attemptDir, "failed-review-result.json")));
+      }
+      if (scenario === "archive-error") assert.match(failed.stderr, /failed verification archival/);
+      assert.equal(
+        fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+        "db:test:purge\ndb:prepare\ntest\n"
+      );
+      return;
+    }
+    const forged = call({ PM_NATIVE_PUSH_COMMAND: "/usr/bin/true" });
+    assert.notEqual(forged.status, 0);
+    assert.match(forged.stderr, /unsupported native push environment/);
+    assert.equal(fs.existsSync(path.join(sandbox, "ran-rails")), false);
+    assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+    const hold = path.join(sandbox, "hold");
+    fs.writeFileSync(hold, "keep the original attempt alive");
+    const child = spawn(process.execPath, [run], {
+      cwd: f.root,
+      env: {
+        PATH: cleanPath,
+        HOME: home,
+        USER: process.env.USER,
+        PM_FIXTURE_SCENARIO: "quiet-success",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (data) => (stdout += data));
+    child.stderr.on("data", (data) => (stderr += data));
+    const done = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    try {
+      const limit = Date.now() + 30_000;
+      while (!fs.existsSync(path.join(sandbox, "ran-supplement")) && Date.now() < limit)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.ok(fs.existsSync(path.join(sandbox, "ran-supplement")), stderr);
+      const second = call();
+      assert.notEqual(second.status, 0);
+      assert.match(second.stderr, /native push invocation is still owned/);
+      assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+      assert.equal(JSON.parse(fs.readFileSync(txPath)).effects.push.status, "attempting");
+    } finally {
+      fs.rmSync(hold, { force: true });
+    }
+    const result = await done;
+    assert.equal(result.status, 0, result.stderr + "\n" + result.stdout);
+    const replay = call();
+    assert.equal(replay.status, 0, replay.stderr + "\n" + replay.stdout);
+    assert.match(replay.stdout, /already-verified/);
+    assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "ship");
+    const delivered = JSON.parse(fs.readFileSync(txPath));
+    assert.equal(delivered.effects.push.status, "verified");
+    assert.equal(delivered.effects.push.attempts.length, 1);
+    if (split) {
+      const seal = JSON.parse(
+        fs.readFileSync(path.join(f.root, delivered.evidence.verification.artifact))
+      );
+      assert.ok(seal.checked.evidence[f.targetPath], "source-local Review evidence must be sealed");
+      assert.equal(seal.checked.session, digest(fs.readFileSync(sessionPath)));
+      for (const file of [
+        workspaceFixture.plan,
+        workspaceFixture.output,
+        path.join(originRoot, workspaceFixture.receipt),
+      ])
+        assert.equal(seal.checked.evidence[file], digest(fs.readFileSync(file)));
+      assert.notEqual(delivered.evidence.qa.sha256, digest(qa), "QA skip must rebind final gates");
+      for (const kind of ["qa", "review", "verification"]) {
+        const artifact = delivered.evidence[kind];
+        assert.equal(
+          artifact.sha256,
+          digest(fs.readFileSync(path.join(f.root, artifact.artifact)))
+        );
+      }
+      assert.equal(fs.existsSync(path.join(path.dirname(sessionPath), "ship")), false);
+    }
+    assert.equal(
+      fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+      "db:test:purge\ndb:prepare\ntest\n"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(sandbox, "ran-supplement"), "utf8"),
+      "ordinary supplemental verification passed\n"
+    );
+  };
+}
+
+for (const scenario of [
+  "passing",
+  "split-canonical",
+  "split-passed-qa",
+  "split-ui-with-workspace",
+  "split-origin-rfc-falls-back",
+  "missing-minimum-tdd",
+  "rails-failure",
+  "supplemental-failure",
+  "recover",
+  "recover-diverged",
+  "recover-matched",
+  "archive-error",
+])
+  test(
+    `managed native verification records the ordinary Review result and checked transaction before update: ${scenario}`,
+    { skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2" },
+    managedNativeFixture(scenario)
+  );
