@@ -158,3 +158,47 @@ test("inline TDD locators bind only the canonical originating session and source
   gate(unrelated + "#evidence.implementation");
   assert.throws(() => captureChecked(input, () => true), /outside the checkout/);
 });
+
+test("workspace evidence uses only its registered origin namespace, and MCP evidence stays source-local", (t) => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-workspace-")));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const origin = path.join(scratch, "origin");
+  const root = path.join(scratch, "source");
+  const namespace = ".pm/dev-sessions/example";
+  const sessionPath = path.join(origin, namespace, "session.json");
+  const gatesPath = path.join(root, namespace, "gates.json");
+  const receipt = path.join(origin, namespace, "workspace/receipt.log");
+  const other = path.join(origin, ".pm/dev-sessions/other/workspace/receipt.log");
+  const mcpReport = path.join(root, namespace, "mcp-coverage.json");
+  const mcpOutput = path.join(root, namespace, "mcp-evidence/check.log");
+  for (const file of [sessionPath, gatesPath, receipt, other, mcpOutput])
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const file of [receipt, other, mcpReport, mcpOutput]) fs.writeFileSync(file, "fixture");
+  fs.writeFileSync(gatesPath, '{"gates":[]}\n');
+  const setReceipt = (artifact) =>
+    fs.writeFileSync(
+      sessionPath,
+      JSON.stringify({
+        source: { repo_root: origin, worktree: root },
+        slug: "example",
+        evidence: { workspace: { records: [{ artifact, exit_code: 0 }] } },
+      })
+    );
+  setReceipt(path.relative(origin, receipt));
+  const inputs = { root, sessionPath, gatesPath, results: [] };
+  const approved = captureChecked(inputs, () => true);
+  assert.equal(approved.evidence[receipt], digest("fixture"));
+  assert.equal(approved.evidence[path.relative(root, mcpReport)], digest("fixture"));
+  assert.equal(approved.evidence[path.relative(root, mcpOutput)], digest("fixture"));
+  for (const file of [receipt, mcpOutput]) {
+    fs.writeFileSync(file, "change!");
+    assert.equal(matchesSnapshot(inputs, approved), false);
+    fs.writeFileSync(file, "fixture");
+  }
+  setReceipt(other);
+  assert.throws(() => captureChecked(inputs, () => true), /outside the checkout/);
+  setReceipt(path.relative(origin, receipt));
+  fs.unlinkSync(receipt);
+  fs.symlinkSync(other, receipt);
+  assert.throws(() => captureChecked(inputs, () => true), /canonical workspace evidence.*symlinks/);
+});

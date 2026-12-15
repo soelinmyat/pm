@@ -6073,7 +6073,9 @@ function writeManagedFixtureQa(session, commit, digest) {
   const reportPath = expectedQaReportPath(session);
   const output = path.join(path.dirname(reportPath), "evidence", "run-1.json");
   const id = "qa-fixture-acceptance";
-  const command = "node --test acceptance.js";
+  const kind = session.task.risk.ui ? "browser" : "deterministic";
+  const command =
+    kind === "browser" ? "playwright test acceptance.js" : "node --test acceptance.js";
   const assertions = { passed: 12, total: 12 };
   const bytes = Buffer.from(
     JSON.stringify({
@@ -6081,7 +6083,7 @@ function writeManagedFixtureQa(session, commit, digest) {
       assurance: "workflow-attested-non-cryptographic",
       receipt_id: id,
       commit,
-      kind: "deterministic",
+      kind,
       command,
       exit_code: 0,
       assertions: Array.from({ length: 12 }, (_, i) => ({
@@ -6114,7 +6116,7 @@ function writeManagedFixtureQa(session, commit, digest) {
         {
           id,
           run: 1,
-          kind: "deterministic",
+          kind,
           commit,
           command,
           exit_code: 0,
@@ -6142,6 +6144,59 @@ function writeManagedFixtureQa(session, commit, digest) {
   return { reportPath, output };
 }
 
+function writeManagedFixtureWorkspace(root, origin, slug, codeDir, digest) {
+  const relative = `.pm/dev-sessions/${slug}/workspace`;
+  const command = [process.execPath, "-e", 'console.log("baseline passed")'];
+  const commandText = JSON.stringify(command);
+  const planFile = `${relative}/verification-plan.json`;
+  const receiptFile = `${relative}/verification-receipts.json`;
+  const outputFile = `${relative}/baseline.log`;
+  write(origin, `${relative}/verification-input.json`, {
+    stage: "baseline",
+    risk: "low",
+    executable_change: true,
+    repository_commands: [commandText],
+    focused_commands: [],
+    environment: { fixture: "synthetic local environment" },
+    dependencies: { fixture: "owning node only" },
+  });
+  const runPlanner = () => {
+    execFileSync(
+      process.execPath,
+      [
+        path.join(codeDir, "lib/verification-plan.js"),
+        "--root",
+        root,
+        "--evidence-root",
+        origin,
+        "--input",
+        `${relative}/verification-input.json`,
+        "--out",
+        planFile,
+      ],
+      { cwd: root }
+    );
+    return JSON.parse(fs.readFileSync(path.join(origin, planFile)));
+  };
+  const plan = runPlanner();
+  assert.equal(plan.checks[0].command, commandText);
+  const output = execFileSync(command[0], command.slice(1), { cwd: root });
+  fs.writeFileSync(path.join(origin, outputFile), output);
+  assert.equal(runPlanner().checks[0].key, plan.checks[0].key);
+  write(origin, receiptFile, [
+    {
+      key: plan.checks[0].key,
+      status: "passed",
+      artifact: { path: outputFile, sha256: digest(output).slice(7) },
+    },
+  ]);
+  return {
+    plan: path.join(origin, planFile),
+    receipt: receiptFile,
+    output: path.join(origin, outputFile),
+  };
+}
+
 function managedNativeFixture(scenario) {
   return async (t) => {
     const { RAILS, digest } = require("../scripts/lib/managed-native-contract");
@@ -6158,20 +6213,42 @@ function managedNativeFixture(scenario) {
       fs.writeFileSync(abs, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
     };
     const home = os.homedir();
-    const passedQa = scenario === "split-passed-qa";
+    const ui = scenario === "split-ui-with-workspace";
+    const passedQa = scenario === "split-passed-qa" || ui;
     const missingTdd = scenario === "missing-minimum-tdd";
-    const split = scenario === "split-canonical" || passedQa || missingTdd;
+    const originRfc = scenario === "split-origin-rfc-falls-back";
+    const split = scenario === "split-canonical" || passedQa || missingTdd || originRfc;
     const succeeded = scenario === "passing" || (split && !missingTdd);
     let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath, qaFixture;
+    let workspaceFixture, designFixture;
+    const extraPaths = ["apps/api/example.rb", ...(ui ? ["web/components/example.tsx"] : [])];
     const sessionCommand = (cwd, ...args) =>
       execFileSync(process.execPath, [path.join(codeDir, "dev-session.js"), ...args], {
         cwd,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
+    const recordPhase = (root, state, phase, commit, evidence) => {
+      const resultPath = `.pm/${phase}-fixture-phase.json`;
+      write(root, resultPath, {
+        schema_version: 1,
+        run_id: state.run_id,
+        phase,
+        attempt: state.phase_attempt,
+        status: "passed",
+        summary: `Synthetic ${phase} completed`,
+        commit,
+        files_changed: [],
+        blocker: null,
+        runtime,
+        evidence,
+      });
+      sessionCommand(root, "record", "--session", sessionPath, "--result", resultPath);
+      return JSON.parse(fs.readFileSync(sessionPath));
+    };
     const f = makeFixture({
       maxWorkers: 3,
-      additionalPaths: ["apps/api/example.rb"],
+      additionalPaths: extraPaths,
       nativeFixture: {
         install(root) {
           sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-e2e-")));
@@ -6282,7 +6359,7 @@ esac`
           const canonical = split
             ? JSON.parse(fs.readFileSync(sessionPath))
             : createSession({ slug: "example", sourceDir: root });
-          canonical.phase = split ? "qa" : "review";
+          canonical.phase = split ? "intake" : "review";
           canonical.source.default_branch = "main";
           assert.notEqual(canonical.source.base_commit, base);
           const later = git(root, [
@@ -6302,11 +6379,73 @@ esac`
             split && !missingTdd
               ? ["tdd", "qa", "review", "verification"]
               : ["review", "verification"];
+          if (split) {
+            canonical.task.reference = "fixture-issue";
+            canonical.routing.required_phases = [
+              "intake",
+              "workspace",
+              "implementation",
+              "qa",
+              "review",
+              "ship",
+              "retro",
+            ];
+          }
           sessionPath ??= path.join(root, ".pm/dev-sessions/example/session.json");
           const state = path.join(root, ".pm/dev-sessions/example");
           txPath = path.join(state, "ship/release-transaction.json");
           gatesPath = path.join(state, "gates.json");
           write(originRoot, path.relative(originRoot, sessionPath), canonical);
+          if (ui) {
+            const facts = ".pm/dev-sessions/example/intake-facts.json";
+            write(originRoot, facts, {
+              kind: "bug",
+              size: "M",
+              reference: canonical.task.reference,
+              risk: {
+                ...canonical.task.risk,
+                ui: 1,
+              },
+              ui_platform: "web",
+              acceptance_criteria: [],
+            });
+            sessionCommand(originRoot, "route", "--session", sessionPath, "--facts", facts);
+          }
+          if (split) {
+            const intake = JSON.parse(fs.readFileSync(sessionPath));
+            const active = recordPhase(root, intake, "intake", null, [
+              {
+                kind: "intake",
+                command: "route fixture issue",
+                exit_code: 0,
+                artifact: intake.task.reference,
+              },
+            ]);
+            assert.equal(active.phase, "workspace");
+            workspaceFixture = writeManagedFixtureWorkspace(
+              root,
+              originRoot,
+              active.slug,
+              codeDir,
+              digest
+            );
+            const ready = recordPhase(root, active, "workspace", null, [
+              { kind: "workspace", command: "git status --short", exit_code: 0, artifact: root },
+              {
+                kind: "workspace",
+                command: "verification-plan.js",
+                exit_code: 0,
+                artifact: workspaceFixture.plan,
+              },
+              {
+                kind: "test",
+                command: "baseline completed",
+                exit_code: 0,
+                artifact: workspaceFixture.receipt,
+              },
+            ]);
+            assert.equal(ready.phase, "implementation");
+          }
           execFileSync(
             process.execPath,
             [
@@ -6345,16 +6484,42 @@ esac`
         },
         targetOptions(root) {
           if (split) {
-            const state = JSON.parse(fs.readFileSync(sessionPath));
+            let state = JSON.parse(fs.readFileSync(sessionPath));
             const commit = git(root, ["rev-parse", "HEAD"]).trim();
             if (!missingTdd) {
-              state.evidence.implementation = {
-                commit,
-                records: [{ kind: "test", command: "fixture tdd", exit_code: 0, artifact: null }],
-                recorded_at: new Date().toISOString(),
-              };
-              write(originRoot, path.relative(originRoot, sessionPath), state);
+              state = recordPhase(root, state, "implementation", commit, [
+                { kind: "test", command: "fixture tdd", exit_code: 0, artifact: null },
+              ]);
               sessionCommand(root, "gate", "--session", sessionPath, "--name", "tdd");
+            } else {
+              // Intentionally incomplete routing/evidence for the minimum gate regression.
+              state.phase = "qa";
+              write(originRoot, path.relative(originRoot, sessionPath), state);
+            }
+            if (ui) {
+              assert.equal(state.phase, "design-critique");
+              const {
+                approval,
+                write: writeDirector,
+              } = require("./helpers/design-director-fixture");
+              designFixture = writeDirector(
+                root,
+                1,
+                approval({
+                  commit,
+                  session_run_id: state.run_id,
+                }),
+                state.slug
+              );
+              state = recordPhase(root, state, "design-critique", commit, [
+                {
+                  kind: "review",
+                  command: "design-director-check.js",
+                  exit_code: 0,
+                  artifact: designFixture.absolutePath,
+                },
+              ]);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "design-critique");
             }
             if (passedQa) {
               qaFixture = writeManagedFixtureQa(state, commit, digest);
@@ -6371,28 +6536,14 @@ esac`
                 ],
                 { cwd: root }
               );
-              const resultPath = ".pm/qa-fixture-phase.json";
-              write(root, resultPath, {
-                schema_version: 1,
-                run_id: state.run_id,
-                phase: "qa",
-                attempt: state.phase_attempt,
-                status: "passed",
-                summary: "Synthetic QA passed",
-                commit,
-                files_changed: [],
-                blocker: null,
-                runtime,
-                evidence: [
-                  {
-                    kind: "test",
-                    command: "node scripts/qa-report-check.js",
-                    exit_code: 0,
-                    artifact: qaFixture.reportPath,
-                  },
-                ],
-              });
-              sessionCommand(root, "record", "--session", sessionPath, "--result", resultPath);
+              recordPhase(root, state, "qa", commit, [
+                {
+                  kind: "test",
+                  command: "node scripts/qa-report-check.js",
+                  exit_code: 0,
+                  artifact: qaFixture.reportPath,
+                },
+              ]);
               sessionCommand(root, "gate", "--session", sessionPath, "--name", "qa");
             } else {
               sessionCommand(
@@ -6451,7 +6602,7 @@ esac`
       status: "passed",
       summary: "Passed structured source review of synthetic feature.",
       commit: f.target.source.commit,
-      files_changed: ["apps/api/example.rb", "src/example.js"],
+      files_changed: [...extraPaths, "src/example.js"],
       evidence: [
         {
           kind: "review",
@@ -6519,6 +6670,26 @@ esac`
         encoding: "utf8",
         timeout: 60_000,
       });
+    if (originRfc) {
+      const relative = "pm/rfcs/example.json";
+      const file = path.join(originRoot, relative);
+      write(originRoot, relative, { schema_version: 3, slug: "example" });
+      canonical.task.rfc_sidecar = {
+        path: file,
+        sha256: digest(fs.readFileSync(file)),
+        schema_version: 3,
+        slug: "example",
+      };
+      write(originRoot, path.relative(originRoot, sessionPath), canonical);
+      const refused = call();
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /bound RFC.*use ordinary full verification/);
+      assert.equal(fs.existsSync(path.join(sandbox, "ran-rails")), false);
+      assert.equal(JSON.parse(fs.readFileSync(txPath)).effects.push, undefined);
+      assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+      assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "review");
+      return;
+    }
     if (scenario === "recover-matched" || passedQa) {
       // The local receiver accepts the ref, then this fixture makes the
       // runner's independent final observation unavailable.
@@ -6550,6 +6721,22 @@ esac`
         const output = fs.readFileSync(qaFixture.output);
         assert.equal(sealed.checked.evidence[qaPath], digest(qa));
         assert.equal(sealed.checked.evidence[qaFixture.output], digest(output));
+        assert.equal(
+          sealed.checked.evidence[workspaceFixture.plan],
+          digest(fs.readFileSync(workspaceFixture.plan))
+        );
+        const baseline = fs.readFileSync(workspaceFixture.output);
+        assert.equal(sealed.checked.evidence[workspaceFixture.output], digest(baseline));
+        if (ui)
+          assert.equal(
+            sealed.checked.evidence[designFixture.reportPath],
+            digest(fs.readFileSync(designFixture.absolutePath))
+          );
+        fs.appendFileSync(workspaceFixture.output, " ");
+        const baselineDrift = call();
+        assert.match(baselineDrift.stdout, /observe-first/, baselineDrift.stderr);
+        assert.equal(state().status, "attempting");
+        fs.writeFileSync(workspaceFixture.output, baseline);
         fs.appendFileSync(qaFixture.output, " ");
         const drift = call();
         assert.match(drift.stdout, /observe-first/, drift.stderr);
@@ -6669,6 +6856,12 @@ esac`
       );
       assert.ok(seal.checked.evidence[f.targetPath], "source-local Review evidence must be sealed");
       assert.equal(seal.checked.session, digest(fs.readFileSync(sessionPath)));
+      for (const file of [
+        workspaceFixture.plan,
+        workspaceFixture.output,
+        path.join(originRoot, workspaceFixture.receipt),
+      ])
+        assert.equal(seal.checked.evidence[file], digest(fs.readFileSync(file)));
       assert.notEqual(delivered.evidence.qa.sha256, digest(qa), "QA skip must rebind final gates");
       for (const kind of ["qa", "review", "verification"]) {
         const artifact = delivered.evidence[kind];
@@ -6694,6 +6887,8 @@ for (const scenario of [
   "passing",
   "split-canonical",
   "split-passed-qa",
+  "split-ui-with-workspace",
+  "split-origin-rfc-falls-back",
   "missing-minimum-tdd",
   "rails-failure",
   "supplemental-failure",

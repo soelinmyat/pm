@@ -10,6 +10,8 @@ Default: keep the ordinary comprehensive path. This optional path is for an expl
 
 ## Run
 
+For an RFC-backed session, use ordinary full verification if the exact bound RFC sidecar is not a canonical regular file in the source worktree. This includes a sidecar that remains in the originating worktree of a split session. Do not copy or rebind it just to enter the managed route. The managed command refuses before creating a new push attempt or running tests; existing attempted effects must still be observed and reconciled normally. Originating-session Workspace and canonical QA evidence follow their usual locations.
+
 After final source Review passes on the prepared head and preceding routed gates and the canonical QA evidence are recorded, retain the normal Review phase-result envelope with its checked source Review record, actual reviewer runtime and no test receipts. Keep the session in Review for the first attempt. With the canonical authority, delivery contract and prepared transaction already established, run:
 
 ```sh

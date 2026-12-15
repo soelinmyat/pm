@@ -182,6 +182,20 @@ function ensureReviewCheckpoint(options, checked) {
   return { file, bytes: smallFile(file) };
 }
 
+function hasSourceLocalRfc(root, session) {
+  const rfc = session.task?.rfc_sidecar;
+  if (!rfc) return true;
+  try {
+    return (
+      rfc.path.startsWith(root + path.sep) &&
+      fs.realpathSync(rfc.path) === rfc.path &&
+      fs.lstatSync(rfc.path).isFile()
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   const root = fs.realpathSync(".");
   const env = { ...process.env };
@@ -405,6 +419,12 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     }
   }
 
+  // Observe previously attempted effects above regardless of present
+  // eligibility. A fresh managed attempt does not certify external RFCs.
+  assert(
+    hasSourceLocalRfc(root, canonical),
+    "bound RFC is not a canonical file in the source worktree; use ordinary full verification"
+  );
   assert(
     !Object.keys(env).some(
       (name) => env[name] && /^(?:LEFTHOOK_|PM_NATIVE_PUSH_|SKIP_CODEX_REVIEW$)/.test(name)

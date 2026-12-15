@@ -62,6 +62,15 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
     manifest = JSON.parse(gates);
   if (consume) consume({ canonical, manifest });
   const files = new Set();
+  // The runner has resolved this session through registered Git worktrees.
+  // Admit only this session's documented origin-local workspace artifacts.
+  const origin = canonical.source?.repo_root;
+  const workspaceDir =
+    origin &&
+    canonical.source.worktree === root &&
+    sessionPath === path.join(origin, ".pm/dev-sessions", canonical.slug, "session.json")
+      ? path.join(path.dirname(sessionPath), "workspace")
+      : null;
   const qaReport = canonicalQaReport(canonical, sessionPath);
   const qaEvidenceDir = qaReport && path.join(path.dirname(qaReport), "evidence");
   const splitQa =
@@ -73,12 +82,17 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
         row.status === "passed" &&
         resolveArtifactPath(row.artifact, root) === qaReport
     );
-  function add(file, fromQa = false) {
+  function add(file, scope = "source") {
     if (!file) return;
     const abs = path.resolve(root, file);
     if (
       !abs.startsWith(root + path.sep) &&
-      !(splitQa && fromQa && (abs === qaReport || abs.startsWith(qaEvidenceDir + path.sep)))
+      !(
+        splitQa &&
+        scope === "qa" &&
+        (abs === qaReport || abs.startsWith(qaEvidenceDir + path.sep))
+      ) &&
+      !(workspaceDir && scope === "workspace" && abs.startsWith(workspaceDir + path.sep))
     )
       throw Error("managed evidence is outside the checkout");
     files.add(abs);
@@ -122,11 +136,11 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
     verifiedBackings.add(path.join(path.dirname(pointer), bundle.target));
   }
 
-  function tree(p, fromQa = false) {
+  function tree(p, scope = "source") {
     if (++visited > 4096) throw Error("managed evidence entry budget exceeded");
     const s = fs.lstatSync(p);
     if (s.isSymbolicLink()) {
-      if (fromQa) throw Error("canonical QA evidence cannot contain symlinks");
+      if (scope !== "source") throw Error(`canonical ${scope} evidence cannot contain symlinks`);
       captureBundle(p);
       return;
     }
@@ -134,39 +148,64 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
       if (verifiedBackings.has(p)) return;
       const children = fs.readdirSync(p, { withFileTypes: true });
       for (const n of children.filter((entry) => entry.isSymbolicLink()))
-        tree(path.join(p, n.name), fromQa);
+        tree(path.join(p, n.name), scope);
       for (const n of children.filter((entry) => !entry.isSymbolicLink()))
-        tree(path.join(p, n.name), fromQa);
-    } else add(p, fromQa);
+        tree(path.join(p, n.name), scope);
+    } else add(p, scope);
   }
   for (const record of manifest.gates) {
     if (record.status !== "passed") continue;
     const artifact = resolveArtifactPath(record.artifact, root);
     // The originating session bytes already bind its inline TDD evidence.
-    if (artifact !== sessionPath) add(artifact, record.name === "qa" && artifact === qaReport);
+    if (artifact !== sessionPath) add(artifact, record.name === "qa" ? "qa" : "source");
     add(resolveArtifactPath(record.render_manifest, root));
   }
-  for (const [phase, evidence] of Object.entries(canonical.evidence || {}))
-    for (const record of [...(evidence.records || []), ...(evidence.verification_records || [])])
-      if (record.exit_code === 0)
-        add(record.artifact, phase === "qa" && record.artifact === qaReport);
-  if (splitQa) {
-    if (fs.realpathSync(qaEvidenceDir) !== qaEvidenceDir)
-      throw Error("canonical QA evidence directory cannot contain symlinks");
-    tree(qaEvidenceDir, true);
+  for (const [phase, evidence] of Object.entries(canonical.evidence || {})) {
+    for (const record of [...(evidence.records || []), ...(evidence.verification_records || [])]) {
+      if (record.exit_code !== 0 || !record.artifact) continue;
+      let artifact = record.artifact;
+      // These two evidence forms are identities already pinned by session
+      // bytes (and the source worktree is checked by the push boundary).
+      if (phase === "intake" && record.kind === "intake" && artifact === canonical.task?.reference)
+        continue;
+      if (phase === "workspace" && record.kind === "workspace" && artifact === root) continue;
+      const workspace = phase === "workspace" && workspaceDir;
+      if (workspace && !path.isAbsolute(artifact)) {
+        // Baseline verification receipt paths are relative to the planner's
+        // originating-project evidence root, not the feature worktree.
+        const inOrigin = path.resolve(origin, artifact);
+        if (inOrigin.startsWith(workspaceDir + path.sep)) artifact = inOrigin;
+      }
+      const scope = workspace
+        ? "workspace"
+        : phase === "qa" && artifact === qaReport
+          ? "qa"
+          : "source";
+      add(artifact, scope);
+    }
   }
-  add(canonical.task?.rfc_sidecar?.path);
-  add(review);
-  for (const sub of ["review", "qa", "design-critique"]) {
-    const p = path.join(path.dirname(gatesPath), sub);
+  function optionalTree(directory, scope = "source") {
+    if (!directory) return;
     try {
-      fs.lstatSync(p);
+      fs.lstatSync(directory);
     } catch (error) {
-      if (error.code === "ENOENT") continue;
+      if (error.code === "ENOENT") return;
       throw error;
     }
-    tree(p);
+    if (fs.realpathSync(directory) !== directory)
+      throw Error(`canonical ${scope} evidence directory cannot contain symlinks`);
+    tree(directory, scope);
   }
+  if (splitQa) optionalTree(qaEvidenceDir, "qa");
+  optionalTree(workspaceDir, "workspace");
+  add(canonical.task?.rfc_sidecar?.path);
+  add(review);
+  const artifactsDir = path.dirname(gatesPath);
+  for (const sub of ["review", "qa", "design-critique"]) optionalTree(path.join(artifactsDir, sub));
+  // The ordinary verification gate also reads MCP coverage and its retained
+  // evidence from the source worktree when the protected policy requires it.
+  optionalTree(path.join(artifactsDir, "mcp-coverage.json"), "MCP");
+  optionalTree(path.join(artifactsDir, "mcp-evidence"), "MCP");
   for (const item of results) add(item.artifact);
   const evidence = Object.fromEntries(
     [...files]
