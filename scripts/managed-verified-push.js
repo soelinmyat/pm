@@ -77,10 +77,16 @@ function testProcess(root, env, argv, artifact, scope) {
     p.once("error", reject);
     p.once("close", (status, signal) => {
       try {
+        const exitCode = overflow || signal ? 1 : (status ?? 1);
+        if (size === 0) {
+          consume(
+            Buffer.from(`[PM native verification: no child output; exit code ${exitCode}]\n`)
+          );
+        }
         fs.fsyncSync(file);
         fs.closeSync(file);
         resolve({
-          exit_code: overflow || signal || !size ? 1 : (status ?? 1),
+          exit_code: exitCode,
           artifact,
           command: JSON.stringify(argv),
           sha256: "sha256:" + hash.digest("hex"),

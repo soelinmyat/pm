@@ -6130,7 +6130,7 @@ fi`
           putScript(
             root,
             "bin/supplement",
-            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; echo passed; test "${"$"}{PM_FIXTURE_SCENARIO:-}" != supplemental-failure`
+            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; if test "${"$"}{PM_FIXTURE_SCENARIO:-}" != quiet-success; then echo passed; fi; test "${"$"}{PM_FIXTURE_SCENARIO:-}" != supplemental-failure`
           );
           fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
           for (const file of ["database.yml", "boot.rb"])
@@ -6427,7 +6427,12 @@ esac`
     fs.writeFileSync(hold, "keep the original attempt alive");
     const child = spawn(process.execPath, [run], {
       cwd: f.root,
-      env: { PATH: cleanPath, HOME: home, USER: process.env.USER },
+      env: {
+        PATH: cleanPath,
+        HOME: home,
+        USER: process.env.USER,
+        PM_FIXTURE_SCENARIO: "quiet-success",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "",
