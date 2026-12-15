@@ -10,10 +10,19 @@ const { acquireOwnedLock, readLockOwner } = require("./lib/owned-lock");
 const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
 const { acquireSessionLock } = require("./dev-session");
 const { hasCurrentUiSkip, resolveSessionLayout } = require("./lib/dev-gate-writer");
-const { checkGateManifest, resolveEnforcementContext } = require("./dev-gate-check");
+const {
+  checkGateManifest,
+  resolveArtifactPath,
+  resolveEnforcementContext,
+} = require("./dev-gate-check");
 const { validateSession } = require("./lib/dev-session-schema");
 const { bindReleaseEvidence, releaseReadiness } = require("./lib/release-transaction-schema");
-const { captureChecked, matchesSnapshot } = require("./lib/managed-native-proof");
+const {
+  canonicalQaReport,
+  captureChecked,
+  matchesSnapshot,
+} = require("./lib/managed-native-proof");
+const { readCanonicalQaReport } = require("./lib/qa-report-schema");
 const { runCommand } = require("./release-transaction");
 const { localBridgeKey } = require("./lib/managed-native-bridge");
 const { runManagedNativePush } = require("./lib/managed-native-push");
@@ -235,18 +244,23 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     commit: target.head,
   };
   const qa = transaction.evidence?.qa;
-  function evidenceFile(evidence) {
-    const file = path.resolve(root, evidence.artifact);
+  const qaReport = canonicalQaReport(canonical, loaded.path);
+  function evidenceDigest(kind, record) {
+    const file = path.resolve(root, record.artifact);
+    if (kind === "qa" && file === qaReport) {
+      assert(fs.realpathSync(file) === file, "noncanonical QA report path");
+      return digest(readCanonicalQaReport(file));
+    }
     assert(file.startsWith(root + path.sep), "release evidence is outside the source worktree");
-    return file;
+    return digest(smallFile(file));
   }
-  const qaUsesManifest = qa && path.resolve(root, qa.artifact) === gates;
+  const qaFile = qa && path.resolve(root, qa.artifact);
+  const qaUsesManifest = qaFile === gates;
+  const qaUsesReport = !!qaReport && qaFile === qaReport;
   function retainedEvidenceCurrent(active) {
     return ["review", "qa"].every((kind) => {
       const record = active.evidence[kind];
-      return (
-        record?.commit === target.head && record.sha256 === digest(smallFile(evidenceFile(record)))
-      );
+      return record?.commit === target.head && record.sha256 === evidenceDigest(kind, record);
     });
   }
   const invokeGate = ({ canonical: session, manifest }) => {
@@ -260,12 +274,16 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       remote: target.remote,
     });
     const routed = session.routing.required_gates;
+    const qaRow = manifest.gates?.find((row) => row?.name === "qa");
+    if (qaUsesManifest && qaRow?.status !== "skipped") return false;
     if (
-      qaUsesManifest &&
-      !manifest.gates?.some((row) => row.name === "qa" && row.status === "skipped")
+      qaUsesReport &&
+      (!routed.includes("qa") ||
+        qaRow?.status !== "passed" ||
+        resolveArtifactPath(qaRow.artifact, root) !== qaReport)
     )
       return false;
-    return checkGateManifest(manifest, {
+    const opts = {
       ...context,
       currentCommit: target.head,
       manifestPath: gates,
@@ -275,9 +293,16 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       requireSessionBinding: true,
       reviewEvidenceMode: "enforce",
       requiredAuthorities: ["push_feature_branch"],
-      // Validate the skip without dropping any of the ordinary routed gates.
-      ...(qaUsesManifest && routed.length ? { requiredGates: [...routed, "qa"] } : {}),
-    }).ok;
+    };
+    // Explicit selections are for scoped gate writes; only the ordinary
+    // invocation enforces the session's mandatory risk-based minimum.
+    return (
+      checkGateManifest(manifest, opts).ok &&
+      (!qaUsesManifest ||
+        !routed.length ||
+        routed.includes("qa") ||
+        checkGateManifest(manifest, { ...opts, requiredGates: [...routed, "qa"] }).ok)
+    );
   };
   let started = transaction;
   let attempt, journal, sealPath;
@@ -434,7 +459,7 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   assert(
     qaUsesManifest
       ? hasCurrentUiSkip(canonical, "qa", target.head)
-      : qa.sha256 === digest(smallFile(evidenceFile(qa))),
+      : qa.sha256 === evidenceDigest("qa", qa),
     "QA evidence is stale"
   );
   assert(

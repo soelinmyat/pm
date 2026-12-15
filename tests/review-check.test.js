@@ -6068,6 +6068,80 @@ test("a sentence with an abbreviation still counts as one question", (t) => {
   assert.match(checked.report.next_action, /v1\.16 drop the table/);
 });
 
+function writeManagedFixtureQa(session, commit, digest) {
+  const { CATEGORIES, expectedQaReportPath } = require("../scripts/lib/qa-report-schema");
+  const reportPath = expectedQaReportPath(session);
+  const output = path.join(path.dirname(reportPath), "evidence", "run-1.json");
+  const id = "qa-fixture-acceptance";
+  const command = "node --test acceptance.js";
+  const assertions = { passed: 12, total: 12 };
+  const bytes = Buffer.from(
+    JSON.stringify({
+      schema_version: 1,
+      assurance: "workflow-attested-non-cryptographic",
+      receipt_id: id,
+      commit,
+      kind: "deterministic",
+      command,
+      exit_code: 0,
+      assertions: Array.from({ length: 12 }, (_, i) => ({
+        id: `acceptance-${i + 1}`,
+        status: "passed",
+        probe: `acceptance assertion ${i + 1}`,
+        observed: "expected state",
+        expected: "expected state",
+        finding_ids: [],
+      })),
+    })
+  );
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, bytes);
+  fs.writeFileSync(
+    reportPath,
+    JSON.stringify({
+      schema_version: 2,
+      commit,
+      verdict: "pass",
+      health_score: 100,
+      tier: "full",
+      platform: "web",
+      assertions,
+      finding_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+      findings: [],
+      category_breakdown: Array.from(CATEGORIES, (category) => ({ category, score: 100 })),
+      coverage: { acceptance_criteria: [], critical_states: [] },
+      receipts: [
+        {
+          id,
+          run: 1,
+          kind: "deterministic",
+          commit,
+          command,
+          exit_code: 0,
+          assertions,
+          output: { path: output, sha256: digest(bytes).slice(7), bytes: bytes.length },
+          screenshot_ids: [],
+        },
+      ],
+      screenshots: [],
+      runs: [
+        {
+          run: 1,
+          kind: "initial",
+          commit,
+          checked_at: new Date().toISOString(),
+          verdict: "pass",
+          health_score: 100,
+          assertions,
+          finding_ids: [],
+          receipt_ids: [id],
+        },
+      ],
+    })
+  );
+  return { reportPath, output };
+}
+
 function managedNativeFixture(scenario) {
   return async (t) => {
     const { RAILS, digest } = require("../scripts/lib/managed-native-contract");
@@ -6084,9 +6158,11 @@ function managedNativeFixture(scenario) {
       fs.writeFileSync(abs, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
     };
     const home = os.homedir();
-    const split = scenario === "split-canonical";
-    const succeeded = scenario === "passing" || split;
-    let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath;
+    const passedQa = scenario === "split-passed-qa";
+    const missingTdd = scenario === "missing-minimum-tdd";
+    const split = scenario === "split-canonical" || passedQa || missingTdd;
+    const succeeded = scenario === "passing" || (split && !missingTdd);
+    let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath, qaFixture;
     const sessionCommand = (cwd, ...args) =>
       execFileSync(process.execPath, [path.join(codeDir, "dev-session.js"), ...args], {
         cwd,
@@ -6222,9 +6298,10 @@ esac`
           base = later;
           canonical.task.risk.behavioral = split ? 1 : 0;
           if (!split) canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
-          canonical.routing.required_gates = split
-            ? ["tdd", "qa", "review", "verification"]
-            : ["review", "verification"];
+          canonical.routing.required_gates =
+            split && !missingTdd
+              ? ["tdd", "qa", "review", "verification"]
+              : ["review", "verification"];
           sessionPath ??= path.join(root, ".pm/dev-sessions/example/session.json");
           const state = path.join(root, ".pm/dev-sessions/example");
           txPath = path.join(state, "ship/release-transaction.json");
@@ -6269,33 +6346,77 @@ esac`
         targetOptions(root) {
           if (split) {
             const state = JSON.parse(fs.readFileSync(sessionPath));
-            state.evidence.implementation = {
-              commit: git(root, ["rev-parse", "HEAD"]).trim(),
-              records: [{ kind: "test", command: "fixture tdd", exit_code: 0, artifact: null }],
-              recorded_at: new Date().toISOString(),
-            };
-            write(originRoot, path.relative(originRoot, sessionPath), state);
-            sessionCommand(root, "gate", "--session", sessionPath, "--name", "tdd");
-            sessionCommand(
-              root,
-              "gate",
-              "--session",
-              sessionPath,
-              "--name",
-              "qa",
-              "--status",
-              "skipped",
-              "--reason",
-              "No UI impact in this backend-only synthetic fixture."
-            );
+            const commit = git(root, ["rev-parse", "HEAD"]).trim();
+            if (!missingTdd) {
+              state.evidence.implementation = {
+                commit,
+                records: [{ kind: "test", command: "fixture tdd", exit_code: 0, artifact: null }],
+                recorded_at: new Date().toISOString(),
+              };
+              write(originRoot, path.relative(originRoot, sessionPath), state);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "tdd");
+            }
+            if (passedQa) {
+              qaFixture = writeManagedFixtureQa(state, commit, digest);
+              execFileSync(
+                process.execPath,
+                [
+                  path.join(codeDir, "qa-report-check.js"),
+                  "--session",
+                  sessionPath,
+                  "--report",
+                  qaFixture.reportPath,
+                  "--commit",
+                  commit,
+                ],
+                { cwd: root }
+              );
+              const resultPath = ".pm/qa-fixture-phase.json";
+              write(root, resultPath, {
+                schema_version: 1,
+                run_id: state.run_id,
+                phase: "qa",
+                attempt: state.phase_attempt,
+                status: "passed",
+                summary: "Synthetic QA passed",
+                commit,
+                files_changed: [],
+                blocker: null,
+                runtime,
+                evidence: [
+                  {
+                    kind: "test",
+                    command: "node scripts/qa-report-check.js",
+                    exit_code: 0,
+                    artifact: qaFixture.reportPath,
+                  },
+                ],
+              });
+              sessionCommand(root, "record", "--session", sessionPath, "--result", resultPath);
+              sessionCommand(root, "gate", "--session", sessionPath, "--name", "qa");
+            } else {
+              sessionCommand(
+                root,
+                "gate",
+                "--session",
+                sessionPath,
+                "--name",
+                "qa",
+                "--status",
+                "skipped",
+                "--reason",
+                "No UI impact in this backend-only synthetic fixture."
+              );
+            }
             assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "review");
             assert.equal(fs.existsSync(path.join(path.dirname(sessionPath), "gates.json")), false);
             assert.equal(fs.existsSync(path.join(path.dirname(gatesPath), "session.json")), false);
-            assert.equal(
-              JSON.parse(fs.readFileSync(gatesPath)).gates.find((row) => row.name === "tdd")
-                .artifact,
-              `${sessionPath}#evidence.implementation`
-            );
+            if (!missingTdd)
+              assert.equal(
+                JSON.parse(fs.readFileSync(gatesPath)).gates.find((row) => row.name === "tdd")
+                  .artifact,
+                `${sessionPath}#evidence.implementation`
+              );
           }
           return {
             mode: "full",
@@ -6344,7 +6465,9 @@ esac`
     });
     // Test-only canonical setup: a prior routed QA artifact was recorded by its
     // ordinary workflow, independent of the new Rails verification lane.
-    const qaPath = split ? gatesPath : path.join(path.dirname(sessionPath), "qa-fixture.json");
+    const qaPath =
+      qaFixture?.reportPath ??
+      (split ? gatesPath : path.join(path.dirname(sessionPath), "qa-fixture.json"));
     if (!split)
       fs.writeFileSync(
         qaPath,
@@ -6369,7 +6492,7 @@ esac`
       bindReleaseEvidence(initialized, {
         kind: "qa",
         commit: f.target.source.commit,
-        artifact: path.relative(f.root, qaPath),
+        artifact: passedQa ? qaPath : path.relative(f.root, qaPath),
         sha256: digest(qa),
       })
     );
@@ -6396,10 +6519,10 @@ esac`
         encoding: "utf8",
         timeout: 60_000,
       });
-    if (scenario === "recover-matched") {
+    if (scenario === "recover-matched" || passedQa) {
       // The local receiver accepts the ref, then this fixture makes the
       // runner's independent final observation unavailable.
-      putScript(f.root + "-origin.git", "hooks/post-receive", `touch "${sandbox}/unavailable"`);
+      putScript(bareRemote, "hooks/post-receive", `touch "${sandbox}/unavailable"`);
       const ambiguous = call();
       assert.match(ambiguous.stdout, /observe-first/, ambiguous.stderr);
       const state = () => JSON.parse(fs.readFileSync(txPath)).effects.push;
@@ -6420,6 +6543,19 @@ esac`
       // The synthetic fixture can restore the exact originally sealed bytes.
       // Recovery of that exact attempt does not need hook enrollment.
       fs.writeFileSync(sessionPath, approved);
+      if (passedQa) {
+        const sealed = JSON.parse(
+          fs.readFileSync(path.join(path.dirname(txPath), "native-push-1-1/verified.json"))
+        );
+        const output = fs.readFileSync(qaFixture.output);
+        assert.equal(sealed.checked.evidence[qaPath], digest(qa));
+        assert.equal(sealed.checked.evidence[qaFixture.output], digest(output));
+        fs.appendFileSync(qaFixture.output, " ");
+        const drift = call();
+        assert.match(drift.stdout, /observe-first/, drift.stderr);
+        assert.equal(state().status, "attempting");
+        fs.writeFileSync(qaFixture.output, output);
+      }
       const recovered = call();
       assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
       assert.equal(state().status, "verified");
@@ -6467,7 +6603,7 @@ esac`
       );
       assert.equal(fs.existsSync(path.join(attemptDir, "verified.json")), false);
       const reviewState = JSON.parse(fs.readFileSync(sessionPath));
-      assert.equal(reviewState.phase, "review");
+      assert.equal(reviewState.phase, missingTdd ? "ship" : "review");
       if (scenario === "rails-failure" || scenario === "supplemental-failure") {
         assert.equal(reviewState.attempts.at(-1).status, "failed", failed.stderr);
         assert.ok(fs.existsSync(path.join(f.root, f.roundReportPath)));
@@ -6557,6 +6693,8 @@ esac`
 for (const scenario of [
   "passing",
   "split-canonical",
+  "split-passed-qa",
+  "missing-minimum-tdd",
   "rails-failure",
   "supplemental-failure",
   "recover",

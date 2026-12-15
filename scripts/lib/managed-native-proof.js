@@ -8,6 +8,13 @@ const { readProjectInput } = require("./safe-project-output");
 const { isManagedCaptureMemberPath } = require("./design-critique-capture-path");
 const { stableStringify } = require("./workflow-runtime/records");
 const { resolveArtifactPath } = require("../dev-gate-check");
+const { expectedQaReportPath } = require("./qa-report-schema");
+
+function canonicalQaReport(session, sessionPath) {
+  if (!session.source?.repo_root) return null;
+  const expected = expectedQaReportPath(session);
+  return expected === path.join(path.dirname(sessionPath), "qa/report.json") ? expected : null;
+}
 
 const LIMIT = 64 * 1024 * 1024;
 const TOTAL_LIMIT = 256 * 1024 * 1024;
@@ -55,10 +62,25 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
     manifest = JSON.parse(gates);
   if (consume) consume({ canonical, manifest });
   const files = new Set();
-  function add(file) {
+  const qaReport = canonicalQaReport(canonical, sessionPath);
+  const qaEvidenceDir = qaReport && path.join(path.dirname(qaReport), "evidence");
+  const splitQa =
+    !!qaReport &&
+    !qaReport.startsWith(root + path.sep) &&
+    manifest.gates.some(
+      (row) =>
+        row.name === "qa" &&
+        row.status === "passed" &&
+        resolveArtifactPath(row.artifact, root) === qaReport
+    );
+  function add(file, fromQa = false) {
     if (!file) return;
     const abs = path.resolve(root, file);
-    if (!abs.startsWith(root + path.sep)) throw Error("managed evidence is outside the checkout");
+    if (
+      !abs.startsWith(root + path.sep) &&
+      !(splitQa && fromQa && (abs === qaReport || abs.startsWith(qaEvidenceDir + path.sep)))
+    )
+      throw Error("managed evidence is outside the checkout");
     files.add(abs);
     if (files.size > 2048) throw Error("managed evidence path budget exceeded");
   }
@@ -100,10 +122,11 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
     verifiedBackings.add(path.join(path.dirname(pointer), bundle.target));
   }
 
-  function tree(p) {
+  function tree(p, fromQa = false) {
     if (++visited > 4096) throw Error("managed evidence entry budget exceeded");
     const s = fs.lstatSync(p);
     if (s.isSymbolicLink()) {
+      if (fromQa) throw Error("canonical QA evidence cannot contain symlinks");
       captureBundle(p);
       return;
     }
@@ -111,22 +134,27 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
       if (verifiedBackings.has(p)) return;
       const children = fs.readdirSync(p, { withFileTypes: true });
       for (const n of children.filter((entry) => entry.isSymbolicLink()))
-        tree(path.join(p, n.name));
+        tree(path.join(p, n.name), fromQa);
       for (const n of children.filter((entry) => !entry.isSymbolicLink()))
-        tree(path.join(p, n.name));
-    } else add(p);
+        tree(path.join(p, n.name), fromQa);
+    } else add(p, fromQa);
   }
   for (const record of manifest.gates) {
     if (record.status !== "passed") continue;
     const artifact = resolveArtifactPath(record.artifact, root);
-    // The originating session is the only origin-worktree artifact and
-    // its exact bytes are already bound above, including inline evidence.
-    if (artifact !== sessionPath) add(artifact);
+    // The originating session bytes already bind its inline TDD evidence.
+    if (artifact !== sessionPath) add(artifact, record.name === "qa" && artifact === qaReport);
     add(resolveArtifactPath(record.render_manifest, root));
   }
-  for (const evidence of Object.values(canonical.evidence || {}))
+  for (const [phase, evidence] of Object.entries(canonical.evidence || {}))
     for (const record of [...(evidence.records || []), ...(evidence.verification_records || [])])
-      if (record.exit_code === 0) add(record.artifact);
+      if (record.exit_code === 0)
+        add(record.artifact, phase === "qa" && record.artifact === qaReport);
+  if (splitQa) {
+    if (fs.realpathSync(qaEvidenceDir) !== qaEvidenceDir)
+      throw Error("canonical QA evidence directory cannot contain symlinks");
+    tree(qaEvidenceDir, true);
+  }
   add(canonical.task?.rfc_sidecar?.path);
   add(review);
   for (const sub of ["review", "qa", "design-critique"]) {
@@ -143,7 +171,10 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
   const evidence = Object.fromEntries(
     [...files]
       .sort()
-      .map((file) => [path.relative(root, file), published.get(file) ?? evidenceHash(file, budget)])
+      .map((file) => [
+        file.startsWith(root + path.sep) ? path.relative(root, file) : file,
+        published.get(file) ?? evidenceHash(file, budget),
+      ])
   );
   for (const item of results)
     if (evidence[path.relative(root, item.artifact)] !== item.sha256)
@@ -170,4 +201,4 @@ function matchesSnapshot(inputs, expected) {
     return false;
   }
 }
-module.exports = { snapshot, captureChecked, matchesSnapshot };
+module.exports = { canonicalQaReport, snapshot, captureChecked, matchesSnapshot };
