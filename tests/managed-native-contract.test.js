@@ -77,3 +77,36 @@ test("a socket returning an unauthenticated success cannot satisfy the fixed bri
     true
   );
 });
+
+test("managed push inputs use bounded stable descriptors, not a second pathname read", (t) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const { smallFile } = require("../scripts/lib/managed-native-contract");
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-descriptor-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const input = path.join(root, "contract.json");
+  fs.writeFileSync(input, "canonical");
+  assert.equal(smallFile(input).toString(), "canonical");
+  const originalRead = fs.readSync;
+  let changed = false;
+  try {
+    fs.readSync = function changeAfterRead(...args) {
+      const n = Reflect.apply(originalRead, fs, args);
+      if (n > 0 && !changed) {
+        changed = true;
+        fs.appendFileSync(input, " drift");
+      }
+      return n;
+    };
+    assert.throws(() => smallFile(input), /input changed during bounded read/);
+    assert.equal(changed, true);
+  } finally {
+    fs.readSync = originalRead;
+  }
+  fs.writeFileSync(input, Buffer.alloc(1024 * 1024 + 1));
+  assert.throws(() => smallFile(input), /bounded regular file/);
+  const alias = path.join(root, "alias");
+  fs.symlinkSync(input, alias);
+  assert.throws(() => smallFile(alias), /unsafe managed push input/);
+});

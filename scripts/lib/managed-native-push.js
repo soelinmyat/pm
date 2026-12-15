@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { isGitObjectId, zeroObjectIdLike } = require("./git-object-id");
 
 const { signature, authenticateRequest } = require("./managed-native-bridge");
@@ -105,6 +106,7 @@ async function runManagedNativePush({
   const running = new Set();
   const scope = createProcessScope(cleanupGraceMs);
   let expired = false,
+    deadlineAt = Infinity,
     timer,
     finishCancellation;
   const cancelled = new Promise((resolve) => {
@@ -114,17 +116,22 @@ async function runManagedNativePush({
     expired = true;
     finishCancellation({ code: null, signal: "cancelled" });
   }
+  function deadlineOpen() {
+    if (!expired && performance.now() >= deadlineAt) cancel();
+    return !expired;
+  }
   const interrupts = ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const signal of interrupts) process.once(signal, cancel);
   async function dispatch(message) {
-    if (expired || !message) return { ok: false };
+    if (!deadlineOpen() || !message) return { ok: false };
     if (message.token === driverToken && message.event === "start" && phase === "waiting") {
       phase = "starting";
       if (
         !exactUpdate(target, message.argv, message.refs) ||
         !driverCurrent() ||
         !hookCurrent() ||
-        !(await boundary())
+        !(await boundary()) ||
+        !deadlineOpen()
       )
         return { ok: false };
       phase = "running";
@@ -143,7 +150,7 @@ async function runManagedNativePush({
       // Actual child exit and transcript are produced by the coordinator.
       rails = await runRails(scope);
       phase = rails?.exit_code === 0 ? "tested" : "failed";
-      const ok = phase === "tested";
+      const ok = phase === "tested" && deadlineOpen();
       return { ok, auth: signature(bridgeKey, "result", laneToken, message.nonce, ok) };
     }
     if (
@@ -162,8 +169,9 @@ async function runManagedNativePush({
         (await boundary({ finalized: true })) &&
         driverCurrent() &&
         !violated &&
-        !expired &&
-        (await seal())
+        deadlineOpen() &&
+        (await seal()) &&
+        deadlineOpen()
       ) {
         phase = "certified";
         sealed = true;
@@ -190,7 +198,7 @@ async function runManagedNativePush({
         return client.end('{"ok":false}');
       }
       const task = Promise.resolve(dispatch(submitted)).then(
-        (result) => client.end(JSON.stringify(expired ? { ok: false } : result)),
+        (result) => client.end(JSON.stringify(deadlineOpen() ? result : { ok: false })),
         () => client.end('{"ok":false}')
       );
       running.add(task);
@@ -221,6 +229,7 @@ async function runManagedNativePush({
     await listen(server, socket);
     if (!driverCurrent()) throw new Error("managed push driver was replaced");
     const child = { ...env, PM_NATIVE_PUSH_SOCKET: socket, PM_NATIVE_PUSH_DRIVER: driverToken };
+    deadlineAt = performance.now() + deadlineMs;
     timer = setTimeout(cancel, deadlineMs);
     const observed = await Promise.race([
       cancelled,

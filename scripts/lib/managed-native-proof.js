@@ -4,9 +4,12 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { smallFile, digest } = require("./managed-native-contract");
+const { readProjectInput } = require("./safe-project-output");
+const { isManagedCaptureMemberPath } = require("./design-critique-capture-path");
 const { stableStringify } = require("./workflow-runtime/records");
 
 const LIMIT = 64 * 1024 * 1024;
+const TOTAL_LIMIT = 256 * 1024 * 1024;
 function evidenceHash(file, budget) {
   const fd = fs.openSync(
     file,
@@ -17,7 +20,7 @@ function evidenceHash(file, budget) {
     if (
       !stat.isFile() ||
       stat.size > LIMIT ||
-      (budget.bytes += stat.size) > 256 * 1024 * 1024 ||
+      (budget.bytes += stat.size) > TOTAL_LIMIT ||
       fs.realpathSync(file) !== file
     )
       throw Error("unsafe managed evidence");
@@ -59,11 +62,57 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
     if (files.size > 2048) throw Error("managed evidence path budget exceeded");
   }
   let visited = 0;
+  const budget = { bytes: 0 };
+  const published = new Map();
+  const verifiedBackings = new Set();
+
+  function captureBundle(pointer) {
+    const marker = path
+      .relative(root, path.join(pointer, "capture.json"))
+      .split(path.sep)
+      .join("/");
+    if (!isManagedCaptureMemberPath(marker))
+      throw new Error("project path contains symlink outside supported managed captures");
+    const { managedDirectory: bundle } = readProjectInput(root, marker, LIMIT, {
+      allowManagedDirectoryPointers: true,
+      requireStablePath: true,
+    });
+    if (!bundle || bundle.commitFile !== "capture.json")
+      throw new Error("project path contains symlink without a managed capture inventory");
+    // The project-input reader checks the branded pointer, exact immutable
+    // manifest and *all* payload hashes. Bind them by their public paths.
+    add(pointer);
+    published.set(pointer, digest(bundle.pointerIdentity));
+    for (const member of bundle.files) {
+      const file = path.join(pointer, member.name);
+      if (
+        !isManagedCaptureMemberPath(path.relative(root, file)) ||
+        member.size > LIMIT ||
+        (budget.bytes += member.size) > TOTAL_LIMIT
+      )
+        throw new Error("managed capture member is unsupported or exceeds the evidence budget");
+      add(file);
+      published.set(file, member.sha256);
+    }
+    // Do not count the same authenticated bytes twice via their physical
+    // siblings. Unmatched bundle-like directories remain ordinary evidence.
+    verifiedBackings.add(path.join(path.dirname(pointer), bundle.target));
+  }
+
   function tree(p) {
     if (++visited > 4096) throw Error("managed evidence entry budget exceeded");
     const s = fs.lstatSync(p);
+    if (s.isSymbolicLink()) {
+      captureBundle(p);
+      return;
+    }
     if (s.isDirectory()) {
-      for (const n of fs.readdirSync(p)) tree(path.join(p, n));
+      if (verifiedBackings.has(p)) return;
+      const children = fs.readdirSync(p, { withFileTypes: true });
+      for (const n of children.filter((entry) => entry.isSymbolicLink()))
+        tree(path.join(p, n.name));
+      for (const n of children.filter((entry) => !entry.isSymbolicLink()))
+        tree(path.join(p, n.name));
     } else add(p);
   }
   for (const record of manifest.gates) {
@@ -78,12 +127,19 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
   add(review);
   for (const sub of ["review", "qa", "design-critique"]) {
     const p = path.join(path.dirname(sessionPath), sub);
-    if (fs.existsSync(p)) tree(p);
+    try {
+      fs.lstatSync(p);
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    tree(p);
   }
   for (const item of results) add(item.artifact);
-  const budget = { bytes: 0 };
   const evidence = Object.fromEntries(
-    [...files].sort().map((file) => [path.relative(root, file), evidenceHash(file, budget)])
+    [...files]
+      .sort()
+      .map((file) => [path.relative(root, file), published.get(file) ?? evidenceHash(file, budget)])
   );
   for (const item of results)
     if (evidence[path.relative(root, item.artifact)] !== item.sha256)

@@ -130,7 +130,7 @@ test "$MODE" != server-reject`
       target,
       hook,
       bridgeKey,
-      deadlineMs: mode === "deadline" ? 2500 : undefined,
+      deadlineMs: mode === "deadline" ? 2500 : mode === "certification-deadline" ? 5000 : undefined,
       hookCurrent: () => {
         try {
           return original.equals(fs.readFileSync(hook));
@@ -175,7 +175,15 @@ test "$MODE" != server-reject`
       finalize: async (rails) => {
         if (mode === "gate-failure" || rails.exit_code !== 0 || rails.artifact !== log)
           return false;
+        if (mode === "certification-deadline") {
+          write(path.join(dir, "entered-certification"), "yes");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5500);
+        }
         write(seal, head);
+        return true;
+      },
+      seal: () => {
+        if (mode === "certification-deadline") write(path.join(dir, "seal-after-deadline"), "yes");
         return true;
       },
     },
@@ -200,6 +208,7 @@ for (const mode of [
   "ambiguous",
   "forged-bridge",
   "deadline",
+  "certification-deadline",
 ]) {
   test(`managed native push: ${mode}`, { skip: !haveLefthook }, async (t) => {
     const f = fixture(t, mode);
@@ -216,6 +225,13 @@ for (const mode of [
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     }
 
+    if (mode === "certification-deadline") {
+      assert.equal(
+        fs.readFileSync(path.join(path.dirname(f.log), "entered-certification"), "utf8"),
+        "yes"
+      );
+      assert.equal(fs.existsSync(path.join(path.dirname(f.log), "seal-after-deadline")), false);
+    }
     if (mode === "passing" || mode === "ambiguous") {
       assert.equal(observed.code, mode === "ambiguous" ? 74 : 0);
       assert.equal(observed.sealed, true);

@@ -838,6 +838,15 @@ function readProjectInputOnce(
             managedDirectory: {
               target: initial.managed.targetBasename,
               commitFile: initial.managed.commitFile,
+              // Exclude ordinary ancestors: unrelated sibling writes do not
+              // change the identity of the published pointer or its manifest.
+              pointerIdentity: stablePathIdentity({
+                logicalComponents: initial.logicalComponents.filter(
+                  (component) => component.kind === "managed-pointer"
+                ),
+                physicalComponents: [],
+                managed: initial.managed,
+              }),
               files: initial.managed.files,
             },
           }

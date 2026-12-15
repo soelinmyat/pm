@@ -46,3 +46,82 @@ test("the ordinary check's session, gate and retained test bytes cannot be laund
     fs.writeFileSync(file, original);
   }
 });
+
+test("seal binds the real native capture pointer, inventory, and all published payloads", (t) => {
+  const { writeProjectDirectoryAtomic } = require("../scripts/lib/project-atomic-write");
+  const { snapshot } = require("../scripts/lib/managed-native-proof");
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-capture-proof-")));
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-capture-outside-")));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+  const sessionRoot = ".pm/dev-sessions/example";
+  const dir = path.join(root, sessionRoot);
+  const capture = `${sessionRoot}/design-critique/runs/dc_example/round-1/round-1/capture-primary-desktop-r1`;
+  const data = [
+    ["capture.png", Buffer.from([1, 2, 3])],
+    ["capture.json", '{"kind":"native test capture"}\n'],
+    ["dom-audit-raw.json", '{"audit":"clean"}\n'],
+    ["network-ledger.json", "[]\n"],
+  ];
+  const publish = () =>
+    writeProjectDirectoryAtomic(root, capture, data, {
+      commitFile: "capture.json",
+      directoryMode: 0o700,
+      fileMode: 0o600,
+    });
+  publish();
+  const pointer = path.join(root, capture);
+  const real = fs.realpathSync(pointer);
+  assert.equal(fs.lstatSync(pointer).isSymbolicLink(), true);
+  const sessionPath = path.join(dir, "session.json");
+  const gatesPath = path.join(dir, "gates.json");
+  const review = path.join(dir, "report.json");
+  fs.writeFileSync(sessionPath, '{"evidence":{}}\n');
+  fs.writeFileSync(
+    gatesPath,
+    JSON.stringify({
+      gates: [{ status: "passed", artifact: `${capture}/capture.json` }],
+    })
+  );
+  fs.writeFileSync(review, "source Review");
+  const input = { root, sessionPath, gatesPath, review, results: [] };
+  const ordinary = path.join(dir, "design-critique", "ordinary");
+  fs.symlinkSync(real, ordinary, "dir");
+  assert.throws(() => snapshot(input), /symlink outside supported managed captures/);
+  fs.unlinkSync(ordinary);
+  const approved = captureChecked(input, () => true);
+  assert.ok(approved);
+  assert.equal(
+    Object.hasOwn(approved.evidence, path.relative(root, path.join(real, "capture.png"))),
+    false
+  );
+  for (const [filename, bytes] of data) {
+    assert.equal(approved.evidence[`${capture}/${filename}`], digest(bytes));
+  }
+  // Even recreating the link to the same bundle must not certify the old pointer.
+  const target = fs.readlinkSync(pointer);
+  fs.unlinkSync(pointer);
+  fs.symlinkSync(target, pointer, "dir");
+  assert.equal(fs.realpathSync(pointer), real);
+  assert.equal(matchesSnapshot(input, approved), false);
+  const recreated = snapshot(input);
+  // A new atomic publication with byte-identical contents is distinct too.
+  fs.unlinkSync(pointer);
+  publish();
+  assert.notEqual(fs.realpathSync(pointer), real);
+  assert.equal(matchesSnapshot(input, recreated), false);
+  const replaced = snapshot(input);
+  fs.writeFileSync(path.join(pointer, "capture.png"), Buffer.from([3, 2, 1]));
+  assert.equal(matchesSnapshot(input, replaced), false);
+  assert.throws(() => snapshot(input), /managed project directory.*inventory/);
+  // A normal outside redirect at an otherwise allowed capture path is never a bundle.
+  fs.unlinkSync(pointer);
+  fs.writeFileSync(path.join(outside, "capture.json"), "external file");
+  fs.symlinkSync(outside, pointer, "dir");
+  assert.throws(() => snapshot(input), /project path contains symlink/);
+  fs.unlinkSync(pointer);
+  fs.symlinkSync("does-not-exist", pointer, "dir");
+  assert.throws(() => snapshot(input), /project path contains symlink/);
+});

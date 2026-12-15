@@ -5,6 +5,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { isGitObjectId } = require("./git-object-id");
+const { readBoundedFile } = require("./safe-json-file");
 
 const RAILS = Object.freeze([
   "bin/with-api-db-lock",
@@ -29,10 +30,10 @@ function digest(bytes) {
 }
 
 function smallFile(file) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > RUN_LIMIT || fs.realpathSync(file) !== file)
-    throw new Error("unsafe managed push input");
-  return fs.readFileSync(file);
+  if (fs.realpathSync(file) !== file) throw new Error("unsafe managed push input");
+  const bytes = readBoundedFile(file, RUN_LIMIT);
+  if (fs.realpathSync(file) !== file) throw new Error("unsafe managed push input path changed");
+  return bytes;
 }
 
 function gitCommand(git, root, env, args) {
