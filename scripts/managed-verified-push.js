@@ -26,6 +26,9 @@ const {
   resolveExecutable,
   smallFile,
 } = require("./lib/managed-native-contract");
+const { checkReview, expandFromReport } = require("./review-check");
+const { renderReviewReport } = require("./review-report");
+const { isGitObjectId } = require("./lib/git-object-id");
 const { writeJsonAtomic } = require("./lib/atomic-file");
 
 const MAX_LOG = 64 * 1024 * 1024;
@@ -89,15 +92,13 @@ function testProcess(root, env, argv, artifact, scope) {
   });
 }
 
-function matchSnapshot(session, snapshot, transaction, root, url) {
+function matchDestination(session, snapshot, transaction, root, url) {
   const source = transaction.source;
   return (
     snapshot?.schema_version === 1 &&
     snapshot.run_id === session.run_id &&
     session.run_id === transaction.run_id &&
     session.slug === transaction.slug &&
-    session.status === "active" &&
-    ["review", "ship"].includes(session.phase) &&
     session.source.worktree === root &&
     session.source.delivery_remote === source.delivery_remote &&
     session.source.default_branch === source.base_branch &&
@@ -108,7 +109,15 @@ function matchSnapshot(session, snapshot, transaction, root, url) {
     snapshot.base_branch === source.base_branch &&
     snapshot.github_name_with_owner === source.repository &&
     normalizedGitHubRepository(url) === source.repository &&
-    digest(url) === source.push_url_sha256 &&
+    digest(url) === source.push_url_sha256
+  );
+}
+
+function matchSnapshot(session, snapshot, transaction, root, url) {
+  return (
+    matchDestination(session, snapshot, transaction, root, url) &&
+    session.status === "active" &&
+    ["review", "ship"].includes(session.phase) &&
     session.authority?.push_feature_branch === true &&
     session.authority_log?.some((entry) => entry.actions?.includes("push_feature_branch")) &&
     snapshot.authorization?.push_feature_branch === true
@@ -134,6 +143,29 @@ function gateArgs(gates, target) {
   ];
 }
 
+function ensureReviewCheckpoint(options, checked) {
+  const reportPath = path.posix.join(path.posix.dirname(options.targetPath), "report.json");
+  const humanReportPath = options.humanReportPath
+    ? path.posix.join(path.posix.dirname(reportPath), "report.html")
+    : undefined;
+  const checkpoint = { ...options, reportPath, humanReportPath, fromReport: false };
+  const file = path.join(options.root, reportPath);
+  if (!fs.existsSync(file)) {
+    const written = checkReview({ ...checkpoint, writeReport: true });
+    assert(written.ok, "could not publish the immutable source Review checkpoint");
+  }
+  if (humanReportPath && !fs.existsSync(path.join(options.root, humanReportPath))) {
+    renderReviewReport({ root: options.root, reportPath, outputPath: humanReportPath });
+  }
+  const verified = checkReview(checkpoint);
+  const identity = (report) => ({ ...report, checked_at: null, human_report: null });
+  assert(
+    verified.ok && same(identity(verified.report), identity(checked.report)),
+    "immutable source Review checkpoint differs from the passing canonical report"
+  );
+  return { file, bytes: smallFile(file) };
+}
+
 async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   const root = fs.realpathSync(".");
   const env = { ...process.env };
@@ -143,42 +175,12 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     !Object.keys(env).some(
       (name) =>
         env[name] &&
-        (/^(?:GIT_CONFIG_|GIT_DIR$|GIT_WORK_TREE$|GIT_INDEX_FILE$|LEFTHOOK_|DYLD_|LD_|PM_NATIVE_PUSH_|NODE_OPTIONS$|NODE_PATH$|SKIP_CODEX_REVIEW$)/.test(
+        /^(?:GIT_CONFIG_|GIT_DIR$|GIT_WORK_TREE$|GIT_INDEX_FILE$|DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$)/.test(
           name
-        ) ||
-          /(?:DATABASE|POSTGRES)_URL$/.test(name))
+        )
     ),
     "unsupported native push environment"
   );
-  if (env.PGHOST)
-    assert(["localhost", "127.0.0.1", "::1"].includes(env.PGHOST), "local test database required");
-  for (const name of [
-    "PGHOSTADDR",
-    "PGSERVICE",
-    "PGSERVICEFILE",
-    "BUNDLE_GEMFILE",
-    "WORKTREE_TEST_DB_SUFFIX",
-    "PGDATABASE",
-    "PGOPTIONS",
-    "CLEANLOG_API_DB_LOCK_DIR",
-    "RUBYOPT",
-    "RUBYLIB",
-    "BASH_ENV",
-  ])
-    assert(!env[name], "native push refuses database/tool overrides");
-  for (const dir of [root, path.join(root, "apps/api")]) {
-    assert(
-      !fs
-        .readdirSync(dir)
-        .some(
-          (name) =>
-            /^\.env(?:\.|$)/.test(name) &&
-            ![".env.example", ".env.sample", ".env.template"].includes(name)
-        ),
-      "native push refuses dotenv overrides"
-    );
-  }
-
   const loaded = loadDevSession(root, { sessionPath });
   const readSession = () => loadDevSession(root, { sessionPath: loaded.path }).value;
   const canonical = loaded.value,
@@ -198,18 +200,6 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   }
   const transaction = readTx(),
     source = transaction.source;
-  assert(
-    canonical.candidate?.route === "comprehensive",
-    "managed push does not change candidate routing"
-  );
-  assert(
-    canonical.routing.review_mode === "full" &&
-      !canonical.routing?.qa_restarts &&
-      !canonical.routing?.qa_recovery &&
-      !transaction.evidence?.candidate &&
-      transaction.evidence?.qa?.commit === transaction.release?.prepared_commit,
-    "managed push needs the ordinary full review route"
-  );
   assert(source.base_branch === "main", "unsupported protected branch");
   const git = resolveExecutable("git", env);
   const g = (args) => gitCommand(git, root, env, args).toString("utf8").trim();
@@ -223,45 +213,11 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   };
   const ref = "refs/heads/" + target.branch,
     baseRef = "refs/heads/main";
-  const getTip = (which) => remoteTip(git, root, env, target.remote, which);
-  const base = canonical.source.base_commit;
+  const getTip = (which) => remoteTip(git, root, env, target.url, which);
+  const delivery = read(snapshotPath);
   assert(
-    matchSnapshot(canonical, read(snapshotPath), transaction, root, url),
-    "current push authorization does not match delivery contract"
-  );
-  assert(
-    g(["remote", "get-url", "--all", "--", target.remote]) === url,
-    "different or multiple remote URLs"
-  );
-  assert(getTip(baseRef) === base, "reviewed protected base is not current");
-  const bridgeKey = localBridgeKey();
-  const plan = enroll({ git, root, env, base, head: target.head });
-  const reviewBytes = smallFile(sourceReview);
-  const draft = read(path.resolve(reviewDraftPath));
-  assert(
-    draft.run_id === canonical.run_id &&
-      draft.phase === "review" &&
-      draft.commit === target.head &&
-      draft.status === "passed" &&
-      draft.attempt ===
-        (canonical.phase === "review"
-          ? canonical.phase_attempt
-          : canonical.attempts.filter((item) => item.phase === "review").at(-1)?.attempt) &&
-      Array.isArray(draft.evidence) &&
-      draft.evidence.length === 1 &&
-      draft.evidence[0].kind === "review" &&
-      draft.evidence[0].exit_code === 0 &&
-      path.resolve(draft.evidence[0].artifact || "") === sourceReview,
-    "provide the checked ordinary source Review result, without any test receipts"
-  );
-  assert(
-    pm(
-      root,
-      "review-check.js",
-      ["--from-report", "--report", path.relative(root, sourceReview)],
-      env
-    ),
-    "ordinary source Review is not passing"
+    matchDestination(canonical, delivery, transaction, root, url),
+    "push observation does not match the frozen delivery destination"
   );
   const release = (args) => runCommand({ transaction: transactionPath, ...args }, { cwd: root });
   const targetDoc = path.join(dir, "ship/native-push-target.json");
@@ -272,16 +228,6 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     branch: target.branch,
     commit: target.head,
   };
-  if (!transaction.effects.push) {
-    writeJsonAtomic(targetDoc, pushTarget, { directoryMode: 0o700, fileMode: 0o600 });
-    release({ command: "plan", effect: "push", target_file: targetDoc });
-  }
-  const existing = readTx().effects.push;
-  assert(
-    same(existing.target, pushTarget),
-    "native push target differs from the frozen journal target"
-  );
-  target.previous = getTip(ref);
   const invokeGate = ({ canonical: session, manifest }) => {
     if (validateSession(session).length) return false;
     const context = resolveEnforcementContext({
@@ -304,17 +250,13 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       requiredAuthorities: ["push_feature_branch"],
     }).ok;
   };
-  const begun = release({
-    command: "begin",
-    effect: "push",
-    actor: "root",
-    session: loaded.path,
-    managed_lease_token: lease.token,
-  });
-  const started = readTx();
-  const attempt = started.effects.push.attempts.at(-1)?.number;
-  const journal = path.join(dir, "ship", `native-push-${started.generation}-${attempt}`);
-  const sealPath = path.join(journal, "verified.json");
+  let started = transaction;
+  let attempt, journal, sealPath;
+  function assignAttempt() {
+    attempt = started.effects.push.attempts.at(-1)?.number;
+    journal = path.join(dir, "ship", `native-push-${started.generation}-${attempt}`);
+    sealPath = path.join(journal, "verified.json");
+  }
 
   function finish(outcome, observed, reason) {
     const observation_file = path.join(journal, "remote-observation.json");
@@ -373,28 +315,162 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       releaseSession();
     }
   }
-  if (begun.decision === "already-verified")
-    return target.previous === target.head ? "already-verified" : "blocked";
-  if (begun.decision === "observe-first") {
-    if (target.previous === target.head) return finishMatched(target.previous);
-    // We own the exclusive invocation lease. It is never auto-reclaimed
-    // after a dead owner because Git or descendants might outlive it.
-    // A normally reaped prior invocation can be observed, not retried here.
-    let frozen;
-    try {
-      frozen = read(path.join(journal, "identity.json"));
-    } catch {
-      return "observe-first";
+  if (transaction.effects.push) {
+    const existing = transaction.effects.push;
+    assert(
+      same(existing.target, pushTarget),
+      "native push target differs from the frozen journal target"
+    );
+    if (existing.status === "verified")
+      return getTip(ref) === target.head ? "already-verified" : "blocked";
+    if (existing.status === "attempting") {
+      assignAttempt();
+      // Observe only the exact frozen destination under the owned lease.
+      // Authorizations, hook enrollment and base freshness are not required
+      // to learn whether an earlier effect happened.
+      let frozen, observed;
+      try {
+        frozen = read(path.join(journal, "identity.json"));
+        observed = getTip(ref);
+      } catch {
+        return "observe-first";
+      }
+      if (
+        frozen.run_id !== canonical.run_id ||
+        frozen.head !== target.head ||
+        frozen.generation !== started.generation ||
+        frozen.attempt !== attempt ||
+        (frozen.previous !== null && !isGitObjectId(frozen.previous))
+      )
+        return "observe-first";
+      if (observed === target.head) return finishMatched(observed);
+      if (frozen.previous === observed)
+        return finish("absent", observed, "native push was not applied");
+      return finish("conflict", observed, "destination diverged during native push");
     }
-    if (frozen.previous === target.previous)
-      return finish("absent", target.previous, "native push was not applied");
-    return finish("conflict", target.previous, "destination diverged during native push");
   }
-  if (begun.decision !== "execute") return begun.decision;
+
+  assert(
+    !Object.keys(env).some(
+      (name) => env[name] && /^(?:LEFTHOOK_|PM_NATIVE_PUSH_|SKIP_CODEX_REVIEW$)/.test(name)
+    ),
+    "unsupported native push environment"
+  );
+  assert(
+    !Object.keys(env).some((name) => env[name] && /(?:DATABASE|POSTGRES)_URL$/.test(name)),
+    "native push refuses database URL overrides"
+  );
+  if (env.PGHOST)
+    assert(["localhost", "127.0.0.1", "::1"].includes(env.PGHOST), "local test database required");
+  for (const name of [
+    "PGHOSTADDR",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "BUNDLE_GEMFILE",
+    "WORKTREE_TEST_DB_SUFFIX",
+    "PGDATABASE",
+    "PGOPTIONS",
+    "CLEANLOG_API_DB_LOCK_DIR",
+    "RUBYOPT",
+    "RUBYLIB",
+    "BASH_ENV",
+  ])
+    assert(!env[name], "native push refuses database/tool overrides");
+  for (const dir of [root, path.join(root, "apps/api")]) {
+    assert(
+      !fs
+        .readdirSync(dir)
+        .some(
+          (name) =>
+            /^\.env(?:\.|$)/.test(name) &&
+            ![".env.example", ".env.sample", ".env.template"].includes(name)
+        ),
+      "native push refuses dotenv overrides"
+    );
+  }
+
+  assert(
+    canonical.candidate?.route === "comprehensive",
+    "managed push does not change candidate routing"
+  );
+  assert(
+    canonical.routing.review_mode === "full" &&
+      !canonical.routing?.qa_restarts &&
+      !canonical.routing?.qa_recovery &&
+      !transaction.evidence?.candidate &&
+      transaction.evidence?.qa?.commit === transaction.release?.prepared_commit,
+    "managed push needs the ordinary full review route"
+  );
+  assert(
+    matchSnapshot(canonical, read(snapshotPath), transaction, root, url),
+    "current push authorization does not match delivery contract"
+  );
+  assert(
+    g(["remote", "get-url", "--all", "--", target.remote]) === url,
+    "different or multiple remote URLs"
+  );
+  const reviewBytes = smallFile(sourceReview);
+  const draft = read(path.resolve(reviewDraftPath));
+  assert(
+    draft.run_id === canonical.run_id &&
+      draft.phase === "review" &&
+      draft.commit === target.head &&
+      draft.status === "passed" &&
+      draft.attempt ===
+        (canonical.phase === "review"
+          ? canonical.phase_attempt
+          : canonical.attempts.filter((item) => item.phase === "review").at(-1)?.attempt) &&
+      Array.isArray(draft.evidence) &&
+      draft.evidence.length === 1 &&
+      draft.evidence[0].kind === "review" &&
+      draft.evidence[0].exit_code === 0 &&
+      path.resolve(draft.evidence[0].artifact || "") === sourceReview,
+    "provide the checked ordinary source Review result, without any test receipts"
+  );
+  const reviewOptions = expandFromReport({
+    root,
+    reportPath: path.relative(root, sourceReview),
+    fromReport: true,
+  });
+  const checked = checkReview(reviewOptions);
+  assert(
+    checked.ok &&
+      checked.report.outcome === "passed" &&
+      smallFile(sourceReview).equals(reviewBytes),
+    "ordinary source Review is not passing"
+  );
+  const reviewed = checked.report.source;
+  const base = reviewed.base_commit;
+  assert(
+    isGitObjectId(base) &&
+      reviewed.commit === target.head &&
+      reviewed.base_ref === `${target.remote}/${target.defaultBranch}` &&
+      reviewed.remote_push_url_sha256 === digest(url).slice(7) &&
+      getTip(baseRef) === base,
+    "reviewed protected base or delivery identity is not current"
+  );
+  const bridgeKey = localBridgeKey();
+  const plan = enroll({ git, root, env, base, head: target.head });
+  const checkpoint = ensureReviewCheckpoint(reviewOptions, checked);
+  if (!transaction.effects.push) {
+    writeJsonAtomic(targetDoc, pushTarget, { directoryMode: 0o700, fileMode: 0o600 });
+    release({ command: "plan", effect: "push", target_file: targetDoc });
+  }
+  target.previous = getTip(ref);
   assert(
     target.previous !== target.head,
     "remote already has this head; fresh push proof cannot be established"
   );
+  const begun = release({
+    command: "begin",
+    effect: "push",
+    actor: "root",
+    session: loaded.path,
+    managed_lease_token: lease.token,
+  });
+  if (begun.decision !== "execute") return begun.decision;
+  started = readTx();
+  assignAttempt();
   fs.mkdirSync(journal, { mode: 0o700 });
   writeJsonAtomic(
     path.join(journal, "identity.json"),
@@ -592,10 +668,12 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     },
   });
   const failure = failedTest || (actual.rails?.exit_code > 0 ? actual.rails : null);
-  if (failure && canonical.phase === "review" && boundary()) {
-    const retained = read(sourceReview);
-    const checkpoint = path.resolve(root, path.dirname(retained.target.path), "report.json");
-    if (smallFile(checkpoint).equals(reviewBytes)) {
+  try {
+    if (failure && canonical.phase === "review" && boundary()) {
+      assert(
+        smallFile(checkpoint.file).equals(checkpoint.bytes),
+        "immutable source Review checkpoint changed after native launch"
+      );
       const report = path.join(journal, "failed-review-result.json");
       writeJsonAtomic(
         report,
@@ -603,12 +681,19 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
           ...draft,
           status: "failed",
           summary: "Fresh managed verification failed.",
-          evidence: [{ ...draft.evidence[0], artifact: checkpoint }, asTest(failure)],
+          evidence: [{ ...draft.evidence[0], artifact: checkpoint.file }, asTest(failure)],
         },
         { directoryMode: 0o700, fileMode: 0o600 }
       );
-      pm(root, "dev-session.js", ["record", "--session", loaded.path, "--result", report], env);
+      assert(
+        pm(root, "dev-session.js", ["record", "--session", loaded.path, "--result", report], env),
+        "ordinary Dev failed verification record was refused"
+      );
     }
+  } catch (error) {
+    // Failure evidence cannot confer publication or hide the result of an
+    // already attempted external effect. Always go on to observe the ref.
+    console.error("managed-verified-push: failed verification archival:", error.message);
   }
   let observed;
   try {

@@ -6068,12 +6068,8 @@ test("a sentence with an abbreviation still counts as one question", (t) => {
   assert.match(checked.report.next_action, /v1\.16 drop the table/);
 });
 
-test(
-  "managed native verification records the ordinary Review result and checked transaction before update",
-  {
-    skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2",
-  },
-  async (t) => {
+function managedNativeFixture(scenario) {
+  return async (t) => {
     const { RAILS, digest } = require("../scripts/lib/managed-native-contract");
     const {
       createReleaseTransaction,
@@ -6119,11 +6115,22 @@ test(
             `exec "${process.execPath}" "${laneDriver}"`
           );
           putScript(root, "bin/with-api-db-lock", 'exec "$@"');
-          putScript(root, "apps/api/bin/rails", `printf '%s\\n' "$*" >> "${sandbox}/ran-rails"`);
+          putScript(
+            root,
+            "apps/api/bin/rails",
+            `printf '%s\\n' "$*" >> "${sandbox}/ran-rails"
+if [ "$1" = test ]; then
+  case "${"$"}{PM_FIXTURE_SCENARIO:-}" in
+    rails-failure) echo synthetic-rails-failure; exit 19;;
+    recover*) touch "${sandbox}/unavailable"; echo synthetic-recovery-failure; exit 19;;
+    archive-error) rm -f ".pm/dev-sessions/example/review/runs/review-test/round-1/report.json" "../../.pm/dev-sessions/example/review/runs/review-test/round-1/report.json"; echo synthetic-archive-failure; exit 19;;
+  esac
+fi`
+          );
           putScript(
             root,
             "bin/supplement",
-            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; echo passed`
+            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; echo passed; test "${"$"}{PM_FIXTURE_SCENARIO:-}" != supplemental-failure`
           );
           fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
           for (const file of ["database.yml", "boot.rb"])
@@ -6162,7 +6169,7 @@ test(
             "ssh-fixture",
             `shift
 case "$1" in
-  git-upload-pack*) exec git-upload-pack "${root}-origin.git";;
+  git-upload-pack*) test ! -f "${sandbox}/unavailable" || exit 76; exec git-upload-pack "${root}-origin.git";;
   git-receive-pack*) exec git-receive-pack "${root}-origin.git";;
   *) exit 89;;
 esac`
@@ -6175,11 +6182,23 @@ esac`
           git(root, ["config", "core.sshCommand", path.join(sandbox, "ssh-fixture")]);
           git(root, ["config", "ssh.variant", "simple"]);
           git(root, ["switch", "-qc", "codex/example"]);
+          git(root, ["commit", "--allow-empty", "-qm", "feature already started before Dev"]);
           execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
           const canonical = createSession({ slug: "example", sourceDir: root });
           canonical.phase = "review";
           canonical.source.default_branch = "main";
-          canonical.source.base_commit = base;
+          assert.notEqual(canonical.source.base_commit, base);
+          const later = git(root, [
+            "commit-tree",
+            `${base}^{tree}`,
+            "-p",
+            base,
+            "-m",
+            "protected main advanced during Dev",
+          ]).trim();
+          execFileSync("git", ["--git-dir", origin, "fetch", "-q", root, later]);
+          execFileSync("git", ["--git-dir", origin, "update-ref", "refs/heads/main", later, base]);
+          base = later;
           canonical.task.risk.behavioral = 0;
           canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
           canonical.routing.required_gates = ["review", "verification"];
@@ -6243,7 +6262,7 @@ esac`
       verifyBrowser: false,
     });
     assert.equal(checked.ok, true, JSON.stringify(checked.issues));
-    fs.copyFileSync(path.join(f.root, f.reportPath), path.join(f.root, f.roundReportPath));
+    assert.equal(fs.existsSync(path.join(f.root, f.roundReportPath)), false);
     const canonical = JSON.parse(fs.readFileSync(sessionPath));
     const reviewDraft = path.join(f.root, ".pm/review-draft.json");
     write(f.root, ".pm/review-draft.json", {
@@ -6315,6 +6334,90 @@ esac`
         encoding: "utf8",
         timeout: 60_000,
       });
+    if (scenario === "recover-matched") {
+      // The local receiver accepts the ref, then this fixture makes the
+      // runner's independent final observation unavailable.
+      putScript(f.root + "-origin.git", "hooks/post-receive", `touch "${sandbox}/unavailable"`);
+      const ambiguous = call();
+      assert.match(ambiguous.stdout, /observe-first/, ambiguous.stderr);
+      const state = () => JSON.parse(fs.readFileSync(txPath)).effects.push;
+      assert.equal(state().status, "attempting");
+      const approved = fs.readFileSync(sessionPath);
+      const revoked = JSON.parse(approved);
+      revoked.authority.push_feature_branch = false;
+      fs.writeFileSync(sessionPath, JSON.stringify(revoked));
+      fs.unlinkSync(path.join(sandbox, ".pm-managed-native/bridge.key"));
+      fs.unlinkSync(path.join(sandbox, "unavailable"));
+      const refuse = call();
+      assert.match(refuse.stdout, /observe-first/, refuse.stderr);
+      assert.equal(state().status, "attempting");
+      assert.match(
+        git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]),
+        new RegExp(f.target.source.commit)
+      );
+      // The synthetic fixture can restore the exact originally sealed bytes.
+      // Recovery of that exact attempt does not need hook enrollment.
+      fs.writeFileSync(sessionPath, approved);
+      const recovered = call();
+      assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
+      assert.equal(state().status, "verified");
+      assert.equal(state().attempts.length, 1);
+      assert.equal(
+        fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+        "db:test:purge\ndb:prepare\ntest\n"
+      );
+      return;
+    }
+    if (scenario !== "passing") {
+      const failed = call({ PM_FIXTURE_SCENARIO: scenario });
+      assert.notEqual(failed.status, 0, failed.stderr + "\n" + failed.stdout);
+      const attemptDir = path.join(path.dirname(txPath), "native-push-1-1");
+      const readPush = () => JSON.parse(fs.readFileSync(txPath)).effects.push;
+      const diverged = scenario === "recover-diverged";
+      if (scenario === "recover" || diverged) {
+        assert.match(failed.stdout, /observe-first/);
+        assert.equal(readPush().status, "attempting");
+        const revoked = JSON.parse(fs.readFileSync(sessionPath));
+        revoked.authority.push_feature_branch = false;
+        fs.writeFileSync(sessionPath, JSON.stringify(revoked));
+        fs.unlinkSync(path.join(sandbox, ".pm-managed-native/bridge.key"));
+        fs.unlinkSync(path.join(f.root, f.reportPath));
+        fs.unlinkSync(path.join(sandbox, "unavailable"));
+        if (diverged)
+          execFileSync("git", [
+            "--git-dir",
+            f.root + "-origin.git",
+            "update-ref",
+            "refs/heads/codex/example",
+            base,
+          ]);
+        const again = call({ PGHOST: "unusable.local" });
+        assert.match(again.stdout, diverged ? /blocked/ : /retry-safe/, again.stderr);
+      } else {
+        assert.match(failed.stdout, /retry-safe/, failed.stderr);
+      }
+      assert.equal(readPush().status, diverged ? "blocked" : "planned");
+      assert.equal(readPush().attempts.length, 1);
+      assert.equal(readPush().attempts[0].status, diverged ? "blocked" : "not-observed");
+      assert.equal(
+        git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]).trim(),
+        diverged ? `${base}\trefs/heads/codex/example` : ""
+      );
+      assert.equal(fs.existsSync(path.join(attemptDir, "verified.json")), false);
+      const reviewState = JSON.parse(fs.readFileSync(sessionPath));
+      assert.equal(reviewState.phase, "review");
+      if (scenario === "rails-failure" || scenario === "supplemental-failure") {
+        assert.equal(reviewState.attempts.at(-1).status, "failed", failed.stderr);
+        assert.ok(fs.existsSync(path.join(f.root, f.roundReportPath)));
+        assert.ok(fs.existsSync(path.join(attemptDir, "failed-review-result.json")));
+      }
+      if (scenario === "archive-error") assert.match(failed.stderr, /failed verification archival/);
+      assert.equal(
+        fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+        "db:test:purge\ndb:prepare\ntest\n"
+      );
+      return;
+    }
     const forged = call({ PM_NATIVE_PUSH_COMMAND: "/usr/bin/true" });
     assert.notEqual(forged.status, 0);
     assert.match(forged.stderr, /unsupported native push environment/);
@@ -6365,5 +6468,20 @@ esac`
       fs.readFileSync(path.join(sandbox, "ran-supplement"), "utf8"),
       "ordinary supplemental verification passed\n"
     );
-  }
-);
+  };
+}
+
+for (const scenario of [
+  "passing",
+  "rails-failure",
+  "supplemental-failure",
+  "recover",
+  "recover-diverged",
+  "recover-matched",
+  "archive-error",
+])
+  test(
+    `managed native verification records the ordinary Review result and checked transaction before update: ${scenario}`,
+    { skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2" },
+    managedNativeFixture(scenario)
+  );
