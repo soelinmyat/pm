@@ -18,6 +18,8 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/ship/references/review-candidate-contract.md`
 
 ### Select the delivery route before publication
 
+For **protected, already enrolled managed native Rails verification** only, follow `skills/ship/references/managed-native-verification.md`. Establish the ordinary comprehensive delivery contract and prepared transaction and record all prerequisite gates and canonical QA evidence. Check the complete source Review on the prepared commit, but leave the Dev phase in Review and retain its phase-result evidence without test receipts. The managed push command completes the same full gate checks inside native pre-push before allowing any remote ref update. Do not enter the draft candidate route or plan a separate manual push. If not enrolled, use the ordinary routes below unchanged.
+
 Before release preparation or any external effect, validate the canonical Dev session and current repository delivery plan. Use `selectPublicationRoute` from `scripts/review-convergence.js`. The optimized route requires all three current facts: the Dev classifier selected `review-candidate`, protected machine-readable policy explicitly grants candidate-publication permission for the exact skipped-command set, and the repository adapter proves exact coverage for commands, hook inputs, destination, refs, tool/environment, and configuration identity.
 
 If any fact is absent, candidate-authored, ambiguous, or stale, select **existing comprehensive Ship before candidate publication**. Do not open an early draft and do not add a later second certification. Continue with the comprehensive path below unchanged and report the unavailable optimization.

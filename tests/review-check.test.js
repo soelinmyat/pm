@@ -4019,8 +4019,10 @@ function makeFixture({
   remote = "origin",
   includePluginConfig = true,
   additionalPaths = [],
+  nativeFixture = null,
 }) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-review-check-"));
+  const pathRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pm-review-check-"));
+  const root = nativeFixture ? fs.realpathSync(pathRoot) : pathRoot;
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.mkdirSync(path.join(root, "skills/dev/references"), { recursive: true });
   fs.writeFileSync(path.join(root, ".gitignore"), ".pm/\n");
@@ -4061,6 +4063,7 @@ function makeFixture({
     fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     fs.writeFileSync(path.join(root, relative), "module.exports = { value: 1 };\n");
   }
+  nativeFixture?.install(root);
   git(root, ["init", "-q", "-b", "main"]);
   git(root, ["config", "user.email", "test@example.com"]);
   git(root, ["config", "user.name", "Test"]);
@@ -4073,6 +4076,7 @@ function makeFixture({
   git(root, ["remote", "add", "origin", origin]);
   git(root, ["push", "-q", "origin", `${base}:refs/heads/main`]);
   if (remote !== "origin") git(root, ["remote", "add", remote, origin]);
+  nativeFixture?.prepare(root, origin, base);
   fs.writeFileSync(
     path.join(root, "src/example.js"),
     removeLine
@@ -4100,6 +4104,7 @@ function makeFixture({
     profile: "codex-workhorse",
     runId: "review-test",
     remote,
+    ...nativeFixture?.targetOptions(root),
   });
   const evidenceRoot = runScoped
     ? ".pm/dev-sessions/example/review/runs/review-test"
@@ -6062,3 +6067,275 @@ test("a sentence with an abbreviation still counts as one question", (t) => {
   assert.equal(checked.ok, true, JSON.stringify(checked.issues));
   assert.match(checked.report.next_action, /v1\.16 drop the table/);
 });
+
+test(
+  "managed native verification records the ordinary Review result and checked transaction before update",
+  {
+    skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2",
+  },
+  async (t) => {
+    const { RAILS, digest } = require("../scripts/lib/managed-native-contract");
+    const {
+      createReleaseTransaction,
+      bindReleaseEvidence,
+    } = require("../scripts/lib/release-transaction-schema");
+    const remoteUrl = "ssh://git@github.com/example/repo.git";
+    const runtime = { provider: "codex", model: "test-model", reasoning: "high" };
+    const codeDir = path.resolve(__dirname, "../scripts");
+    const putScript = (root, name, body) => {
+      const abs = path.join(root, name);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
+    };
+    const home = os.homedir();
+    let base, sessionPath, txPath, sandbox;
+    const f = makeFixture({
+      maxWorkers: 3,
+      additionalPaths: ["apps/api/example.rb"],
+      nativeFixture: {
+        install(root) {
+          sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-e2e-"));
+          t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+          fs.mkdirSync(path.join(sandbox, ".pm-managed-native"), { mode: 0o700 });
+          fs.writeFileSync(
+            path.join(sandbox, ".pm-managed-native/bridge.key"),
+            Buffer.alloc(32, 17),
+            { mode: 0o600 }
+          );
+          const laneDriver = path.join(sandbox, "bridge.js");
+          fs.writeFileSync(
+            laneDriver,
+            "const {request}=require(" +
+              JSON.stringify(path.join(codeDir, "lib/managed-native-push-driver.js")) +
+              ");" +
+              "const {runLane}=require(" +
+              JSON.stringify(path.join(codeDir, "lib/managed-native-bridge.js")) +
+              ");" +
+              "runLane(request,process.env,Buffer.alloc(32,17)).then(ok=>{process.exitCode=ok?0:1});"
+          );
+          putScript(
+            root,
+            "bin/pm-managed-rails-test",
+            `exec "${process.execPath}" "${laneDriver}"`
+          );
+          putScript(root, "bin/with-api-db-lock", 'exec "$@"');
+          putScript(root, "apps/api/bin/rails", `printf '%s\\n' "$*" >> "${sandbox}/ran-rails"`);
+          putScript(
+            root,
+            "bin/supplement",
+            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; echo passed`
+          );
+          fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
+          for (const file of ["database.yml", "boot.rb"])
+            fs.writeFileSync(path.join(root, "apps/api/config", file), "synthetic");
+          fs.writeFileSync(
+            path.join(root, "lefthook.yml"),
+            `pre-push:
+  piped: true
+  commands:
+    rails-test:
+      priority: 30
+      glob: "{apps/api/**,.github/workflows/web.yml}"
+      run: bin/pm-managed-rails-test
+    other:
+      priority: 31
+      run: echo other-normal-job
+`
+          );
+          fs.writeFileSync(
+            path.join(root, ".gitignore"),
+            ".pm/*\n!.pm/repository-delivery-policy.json\n"
+          );
+          fs.mkdirSync(path.join(root, ".pm"), { recursive: true });
+          write(root, ".pm/repository-delivery-policy.json", {
+            schema_version: 1,
+            managed_native_push: {
+              adapter: "lefthook-2.2.2-managed-native-v1",
+              complete_verification: "native-hook-and-protected-supplement-v1",
+              ordinary_api_verification_sha256: digest(JSON.stringify(RAILS)),
+              supplemental_test_scripts: ["bin/supplement"],
+            },
+          });
+          // Only invokes an on-disk fixture, never the real ssh client or GitHub.
+          putScript(
+            sandbox,
+            "ssh-fixture",
+            `shift
+case "$1" in
+  git-upload-pack*) exec git-upload-pack "${root}-origin.git";;
+  git-receive-pack*) exec git-receive-pack "${root}-origin.git";;
+  *) exit 89;;
+esac`
+          );
+          putScript(sandbox, "bundle", "echo ordinary-request-specs");
+        },
+        prepare(root, origin, observedBase) {
+          base = observedBase;
+          git(root, ["remote", "set-url", "origin", remoteUrl]);
+          git(root, ["config", "core.sshCommand", path.join(sandbox, "ssh-fixture")]);
+          git(root, ["config", "ssh.variant", "simple"]);
+          git(root, ["switch", "-qc", "codex/example"]);
+          execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
+          const canonical = createSession({ slug: "example", sourceDir: root });
+          canonical.phase = "review";
+          canonical.source.default_branch = "main";
+          canonical.source.base_commit = base;
+          canonical.task.risk.behavioral = 0;
+          canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
+          canonical.routing.required_gates = ["review", "verification"];
+          sessionPath = path.join(root, ".pm/dev-sessions/example/session.json");
+          txPath = path.join(path.dirname(sessionPath), "ship/release-transaction.json");
+          write(root, path.relative(root, sessionPath), canonical);
+          execFileSync(
+            process.execPath,
+            [
+              path.join(codeDir, "dev-session.js"),
+              "authorize",
+              "--session",
+              sessionPath,
+              "--grant",
+              "push_feature_branch",
+              "--reason",
+              "Explicit synthetic fixture authority",
+            ],
+            { cwd: root, stdio: "ignore" }
+          );
+          write(root, ".pm/dev-sessions/example/ship/delivery-contract.json", {
+            schema_version: 1,
+            run_id: canonical.run_id,
+            delivery_remote: "origin",
+            push_url_sha256: digest(remoteUrl),
+            github_owner: "example",
+            github_repository: "repo",
+            github_name_with_owner: "example/repo",
+            head_branch: "codex/example",
+            base_branch: "main",
+            authorization: { push_feature_branch: true, create_pr: false, merge: false },
+            recorded_at: new Date().toISOString(),
+          });
+          putScript(
+            origin,
+            "hooks/pre-receive",
+            `read before after ref
+        test -f "${path.dirname(txPath)}/native-push-1-1/verified.json"
+        grep -q "$after" "${path.dirname(txPath)}/native-push-1-1/verified.json"`
+          );
+        },
+        targetOptions(root) {
+          return {
+            mode: "full",
+            devSessionPath: path.relative(root, sessionPath),
+            outPath: ".pm/dev-sessions/example/review/runs/review-test/round-1/target.json",
+          };
+        },
+      },
+    });
+    t.after(() => {
+      fs.rmSync(f.root, { recursive: true, force: true });
+      fs.rmSync(f.root + "-origin.git", { recursive: true, force: true });
+    });
+    const checked = checkReview({
+      root: f.root,
+      targetPath: f.targetPath,
+      resultPaths: f.resultPaths,
+      reportPath: f.reportPath,
+      writeReport: true,
+      verifyBrowser: false,
+    });
+    assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+    fs.copyFileSync(path.join(f.root, f.reportPath), path.join(f.root, f.roundReportPath));
+    const canonical = JSON.parse(fs.readFileSync(sessionPath));
+    const reviewDraft = path.join(f.root, ".pm/review-draft.json");
+    write(f.root, ".pm/review-draft.json", {
+      schema_version: 1,
+      run_id: canonical.run_id,
+      phase: "review",
+      attempt: 1,
+      status: "passed",
+      summary: "Passed structured source review of synthetic feature.",
+      commit: f.target.source.commit,
+      files_changed: ["apps/api/example.rb", "src/example.js"],
+      evidence: [
+        {
+          kind: "review",
+          command: "review-check.js --from-report",
+          exit_code: 0,
+          artifact: path.join(f.root, f.reportPath),
+        },
+      ],
+      blocker: null,
+      runtime,
+    });
+    // Test-only canonical setup: a prior routed QA artifact was recorded by its
+    // ordinary workflow, independent of the new Rails verification lane.
+    const qa = Buffer.from('{"outcome":"noop","reason":"No UI in the synthetic transaction"}\n');
+    fs.writeFileSync(path.join(path.dirname(sessionPath), "qa-fixture.json"), qa);
+    const initialized = createReleaseTransaction({
+      runId: canonical.run_id,
+      slug: "example",
+      repository: "example/repo",
+      deliveryRemote: "origin",
+      headBranch: "codex/example",
+      baseBranch: "main",
+      pushUrlSha256: digest(remoteUrl),
+      preparedCommit: f.target.source.commit,
+      releaseMode: "delivery-only",
+      manifestHashes: [],
+    });
+    write(
+      f.root,
+      path.relative(f.root, txPath),
+      bindReleaseEvidence(initialized, {
+        kind: "qa",
+        commit: f.target.source.commit,
+        artifact: ".pm/dev-sessions/example/qa-fixture.json",
+        sha256: digest(qa),
+      })
+    );
+    const run = path.join(sandbox, "launch.js");
+    fs.writeFileSync(
+      run,
+      'const os=require("node:os");const actual=os.userInfo;' +
+        "os.userInfo=()=>({...actual(),homedir:" +
+        JSON.stringify(sandbox) +
+        "});" +
+        "require(" +
+        JSON.stringify(path.join(codeDir, "managed-verified-push.js")) +
+        ").run(" +
+        JSON.stringify(sessionPath) +
+        "," +
+        JSON.stringify(reviewDraft) +
+        ').then(v=>{console.log(v);process.exitCode=["verified","already-verified"].includes(v)?0:1;},e=>{console.error(e);process.exitCode=1;});'
+    );
+    const cleanPath = sandbox + ":" + process.env.PATH;
+    const call = (extra = {}) =>
+      spawnSync(process.execPath, [run], {
+        cwd: f.root,
+        env: { PATH: cleanPath, HOME: home, USER: process.env.USER, ...extra },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+    const forged = call({ PM_NATIVE_PUSH_COMMAND: "/usr/bin/true" });
+    assert.notEqual(forged.status, 0);
+    assert.match(forged.stderr, /unsupported native push environment/);
+    assert.equal(fs.existsSync(path.join(sandbox, "ran-rails")), false);
+    assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+    const result = call();
+    assert.equal(result.status, 0, result.stderr + "\n" + result.stdout);
+    const replay = call();
+    assert.equal(replay.status, 0, replay.stderr + "\n" + replay.stdout);
+    assert.match(replay.stdout, /already-verified/);
+    assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "ship");
+    const delivered = JSON.parse(fs.readFileSync(txPath));
+    assert.equal(delivered.effects.push.status, "verified");
+    assert.equal(delivered.effects.push.attempts.length, 1);
+    assert.equal(
+      fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
+      "db:test:purge\ndb:prepare\ntest\n"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(sandbox, "ran-supplement"), "utf8"),
+      "ordinary supplemental verification passed\n"
+    );
+  }
+);

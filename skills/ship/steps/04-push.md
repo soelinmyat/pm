@@ -46,6 +46,10 @@ Read AGENTS.md for any pre-push hook setup commands the project requires. Common
 
 Run any documented setup commands before pushing.
 
+### Optional managed native verification
+
+For the protected enrolled Rails mode only, use the managed command documented in `skills/ship/references/managed-native-verification.md`, not a manual Git push. It journals the authorized attempt, then writes and checks all ordinary gates inside the native hook before Git can update the branch. Manage physical publication and ambiguous attempts through that command. Do not use this mode for the draft candidate route. The ordinary path below is unchanged.
+
 ### Dev gate checker
 
 Before running `git push`, ensure canonical `.pm/dev-sessions/{slug}/gates.json` has a current `verification` row. If it is missing or stale, run the full project test suite fresh using the command from AGENTS.md or the dev session's `## Project Context`, read the output, and run a passing check for the frozen Review report with the exact `review-delta.js check --root "$PWD" --review-dir ".pm/dev-sessions/{slug}/review" --base ...` command from `03-review.md`, including its fetched live authoritative base. Verification evidence lives in the review phase, so write both records to a phase-keyed evidence file and run `dev-session recertify --phases review` with it: the fresh suite as a `test` record and the check as a `review` record. Then run `node "$PM_PLUGIN_ROOT/scripts/dev-session.js" gate --session <absolute session.json>` with `--name review`, then `--name verification`. If the check fails, rerun `pm:review` instead. Never hand-edit `gates.json`.
