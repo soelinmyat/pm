@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6123,7 +6123,7 @@ test(
           putScript(
             root,
             "bin/supplement",
-            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; echo passed`
+            `echo "ordinary supplemental verification passed" >> "${sandbox}/ran-supplement"; while test -f "${sandbox}/hold"; do sleep 0.05; done; echo passed`
           );
           fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
           for (const file of ["database.yml", "boot.rb"])
@@ -6320,7 +6320,35 @@ esac`
     assert.match(forged.stderr, /unsupported native push environment/);
     assert.equal(fs.existsSync(path.join(sandbox, "ran-rails")), false);
     assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
-    const result = call();
+    const hold = path.join(sandbox, "hold");
+    fs.writeFileSync(hold, "keep the original attempt alive");
+    const child = spawn(process.execPath, [run], {
+      cwd: f.root,
+      env: { PATH: cleanPath, HOME: home, USER: process.env.USER },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (data) => (stdout += data));
+    child.stderr.on("data", (data) => (stderr += data));
+    const done = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    try {
+      const limit = Date.now() + 30_000;
+      while (!fs.existsSync(path.join(sandbox, "ran-supplement")) && Date.now() < limit)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.ok(fs.existsSync(path.join(sandbox, "ran-supplement")), stderr);
+      const second = call();
+      assert.notEqual(second.status, 0);
+      assert.match(second.stderr, /native push invocation is still owned/);
+      assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+      assert.equal(JSON.parse(fs.readFileSync(txPath)).effects.push.status, "attempting");
+    } finally {
+      fs.rmSync(hold, { force: true });
+    }
+    const result = await done;
     assert.equal(result.status, 0, result.stderr + "\n" + result.stdout);
     const replay = call();
     assert.equal(replay.status, 0, replay.stderr + "\n" + replay.stdout);

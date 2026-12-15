@@ -1,0 +1,113 @@
+"use strict";
+
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { smallFile, digest } = require("./managed-native-contract");
+const { stableStringify } = require("./workflow-runtime/records");
+
+const LIMIT = 64 * 1024 * 1024;
+function evidenceHash(file, budget) {
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+  );
+  try {
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size > LIMIT ||
+      (budget.bytes += stat.size) > 256 * 1024 * 1024 ||
+      fs.realpathSync(file) !== file
+    )
+      throw Error("unsafe managed evidence");
+    const hash = createHash("sha256"),
+      buffer = Buffer.alloc(65536);
+    let size = 0,
+      n;
+    while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0) {
+      size += n;
+      if (size > LIMIT) throw Error("managed evidence grew");
+      hash.update(buffer.subarray(0, n));
+    }
+    const end = fs.fstatSync(fd);
+    if (
+      stat.size !== size ||
+      end.size !== size ||
+      end.mtimeMs !== stat.mtimeMs ||
+      end.ctimeMs !== stat.ctimeMs
+    )
+      throw Error("managed evidence changed");
+    return "sha256:" + hash.digest("hex");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
+  const session = smallFile(sessionPath),
+    gates = smallFile(gatesPath);
+  const canonical = JSON.parse(session),
+    manifest = JSON.parse(gates);
+  if (consume) consume({ canonical, manifest });
+  const files = new Set();
+  function add(file) {
+    if (!file) return;
+    const abs = path.resolve(root, file);
+    if (!abs.startsWith(root + path.sep)) throw Error("managed evidence is outside the checkout");
+    files.add(abs);
+    if (files.size > 2048) throw Error("managed evidence path budget exceeded");
+  }
+  let visited = 0;
+  function tree(p) {
+    if (++visited > 4096) throw Error("managed evidence entry budget exceeded");
+    const s = fs.lstatSync(p);
+    if (s.isDirectory()) {
+      for (const n of fs.readdirSync(p)) tree(path.join(p, n));
+    } else add(p);
+  }
+  for (const record of manifest.gates) {
+    if (record.status !== "passed") continue;
+    add(record.artifact);
+    add(record.render_manifest);
+  }
+  for (const evidence of Object.values(canonical.evidence || {}))
+    for (const record of [...(evidence.records || []), ...(evidence.verification_records || [])])
+      if (record.exit_code === 0) add(record.artifact);
+  add(canonical.task?.rfc_sidecar?.path);
+  add(review);
+  for (const sub of ["review", "qa", "design-critique"]) {
+    const p = path.join(path.dirname(sessionPath), sub);
+    if (fs.existsSync(p)) tree(p);
+  }
+  for (const item of results) add(item.artifact);
+  const budget = { bytes: 0 };
+  const evidence = Object.fromEntries(
+    [...files].sort().map((file) => [path.relative(root, file), evidenceHash(file, budget)])
+  );
+  for (const item of results)
+    if (evidence[path.relative(root, item.artifact)] !== item.sha256)
+      throw Error("actual test transcript changed");
+  return { session: digest(session), gates: digest(gates), evidence };
+}
+
+// The checker consumes these canonical files while ordinary writers are locked.
+// Capture both edges so content changed during validation cannot be selected
+// as the proof of a different check.
+function captureChecked(inputs, check) {
+  let consumed;
+  const start = snapshot(inputs, (bytes) => {
+    consumed = bytes;
+  });
+  if (!check(consumed)) return null;
+  return matchesSnapshot(inputs, start) ? start : null;
+}
+
+function matchesSnapshot(inputs, expected) {
+  try {
+    return stableStringify(snapshot(inputs)) === stableStringify(expected);
+  } catch {
+    return false;
+  }
+}
+module.exports = { snapshot, captureChecked, matchesSnapshot };

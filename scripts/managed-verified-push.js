@@ -6,6 +6,13 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { loadDevSession } = require("./lib/dev-session-location");
+const { acquireOwnedLock, readLockOwner } = require("./lib/owned-lock");
+const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
+const { acquireSessionLock } = require("./dev-session");
+const { checkGateManifest, resolveEnforcementContext } = require("./dev-gate-check");
+const { validateSession } = require("./lib/dev-session-schema");
+const { bindReleaseEvidence, releaseReadiness } = require("./lib/release-transaction-schema");
+const { captureChecked, matchesSnapshot } = require("./lib/managed-native-proof");
 const { runCommand } = require("./release-transaction");
 const { localBridgeKey } = require("./lib/managed-native-bridge");
 const { runManagedNativePush } = require("./lib/managed-native-push");
@@ -41,13 +48,13 @@ function pm(root, tool, argv, env) {
   return result.status === 0;
 }
 
-function testProcess(root, env, argv, artifact) {
+function testProcess(root, env, argv, artifact, scope) {
   return new Promise((resolve, reject) => {
     const file = fs.openSync(artifact, "wx", 0o600);
     const hash = createHash("sha256");
     let size = 0,
       overflow = false;
-    const p = spawn(argv[0], argv.slice(1), {
+    const p = (scope ? scope.spawn : spawn)(argv[0], argv.slice(1), {
       cwd: root,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -127,7 +134,7 @@ function gateArgs(gates, target) {
   ];
 }
 
-async function run(sessionPath, reviewDraftPath) {
+async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   const root = fs.realpathSync(".");
   const env = { ...process.env };
   // Do not use an untrusted command-local Git override or allow Rails to
@@ -181,6 +188,14 @@ async function run(sessionPath, reviewDraftPath) {
   const gates = path.join(dir, "gates.json"),
     sourceReview = path.join(dir, "review/report.json");
   const readTx = () => read(transactionPath);
+  function canonicalLocks(fn) {
+    const unlockSession = acquireSessionLock(loaded.path);
+    try {
+      return withReleaseTransactionLock(transactionPath, fn);
+    } finally {
+      unlockSession();
+    }
+  }
   const transaction = readTx(),
     source = transaction.source;
   assert(
@@ -251,6 +266,7 @@ async function run(sessionPath, reviewDraftPath) {
   const release = (args) => runCommand({ transaction: transactionPath, ...args }, { cwd: root });
   const targetDoc = path.join(dir, "ship/native-push-target.json");
   const pushTarget = {
+    managed_native: true,
     remote: target.remote,
     repository: source.repository,
     branch: target.branch,
@@ -266,8 +282,35 @@ async function run(sessionPath, reviewDraftPath) {
     "native push target differs from the frozen journal target"
   );
   target.previous = getTip(ref);
-  const invokeGate = () => pm(root, "dev-gate-check.js", gateArgs(gates, target), env);
-  const begun = release({ command: "begin", effect: "push", actor: "root", session: loaded.path });
+  const invokeGate = ({ canonical: session, manifest }) => {
+    if (validateSession(session).length) return false;
+    const context = resolveEnforcementContext({
+      cwd: root,
+      session,
+      enforce: true,
+      currentCommit: target.head,
+      currentBranch: target.branch,
+      remote: target.remote,
+    });
+    return checkGateManifest(manifest, {
+      ...context,
+      currentCommit: target.head,
+      manifestPath: gates,
+      artifactRoot: root,
+      runId: session.run_id,
+      canonicalSession: session,
+      requireSessionBinding: true,
+      reviewEvidenceMode: "enforce",
+      requiredAuthorities: ["push_feature_branch"],
+    }).ok;
+  };
+  const begun = release({
+    command: "begin",
+    effect: "push",
+    actor: "root",
+    session: loaded.path,
+    managed_lease_token: lease.token,
+  });
   const started = readTx();
   const attempt = started.effects.push.attempts.at(-1)?.number;
   const journal = path.join(dir, "ship", `native-push-${started.generation}-${attempt}`);
@@ -286,36 +329,57 @@ async function run(sessionPath, reviewDraftPath) {
       effect: "push",
       outcome,
       observation_file,
+      expected_generation: started.generation,
+      expected_attempt: attempt,
+      managed_lease_token: lease.token,
       ...(outcome === "matched" ? { receipt_file } : { reason }),
     }).decision;
   }
-  function sealMatches() {
+  const proofInput = (results) => ({
+    root,
+    sessionPath: loaded.path,
+    gatesPath: gates,
+    review: sourceReview,
+    results,
+  });
+  function sealMatchesUnderSessionLock() {
     try {
-      const latest = readTx();
-      const evidence = latest.evidence.verification;
-      const seal = read(sealPath);
-      return (
-        evidence.commit === target.head &&
-        evidence.artifact === path.relative(root, sealPath) &&
-        evidence.sha256 === digest(smallFile(sealPath)) &&
-        seal.run_id === canonical.run_id &&
-        seal.generation === started.generation &&
-        seal.attempt === attempt &&
-        seal.head === target.head &&
-        seal.gates === digest(smallFile(gates)) &&
-        invokeGate()
-      );
+      return withReleaseTransactionLock(transactionPath, () => {
+        const active = readTx(),
+          evidence = active.evidence.verification;
+        const seal = read(sealPath);
+        return (
+          evidence.commit === target.head &&
+          evidence.artifact === path.relative(root, sealPath) &&
+          evidence.sha256 === digest(smallFile(sealPath)) &&
+          seal.completed === true &&
+          seal.run_id === canonical.run_id &&
+          seal.generation === started.generation &&
+          seal.attempt === attempt &&
+          seal.head === target.head &&
+          matchesSnapshot(proofInput(seal.results), seal.checked) &&
+          same(captureChecked(proofInput(seal.results), invokeGate), seal.checked)
+        );
+      });
     } catch {
       return false;
+    }
+  }
+  function finishMatched(observed) {
+    const releaseSession = acquireSessionLock(loaded.path);
+    try {
+      return sealMatchesUnderSessionLock() ? finish("matched", observed) : "observe-first";
+    } finally {
+      releaseSession();
     }
   }
   if (begun.decision === "already-verified")
     return target.previous === target.head ? "already-verified" : "blocked";
   if (begun.decision === "observe-first") {
-    if (target.previous === target.head)
-      return sealMatches() ? finish("matched", target.previous) : "observe-first";
-    // A successful observation of the old ref is sufficient to release an
-    // interrupted attempt; do not launch another Git process in this turn.
+    if (target.previous === target.head) return finishMatched(target.previous);
+    // We own the exclusive invocation lease. It is never auto-reclaimed
+    // after a dead owner because Git or descendants might outlive it.
+    // A normally reaped prior invocation can be observed, not retried here.
     let frozen;
     try {
       frozen = read(path.join(journal, "identity.json"));
@@ -340,6 +404,8 @@ async function run(sessionPath, reviewDraftPath) {
       base,
       generation: started.generation,
       attempt,
+      run_id: canonical.run_id,
+      lease_token: lease.token,
     },
     { directoryMode: 0o700, fileMode: 0o600 }
   );
@@ -361,6 +427,7 @@ async function run(sessionPath, reviewDraftPath) {
   };
   function boundary(opts = {}) {
     return (
+      readLockOwner(lease.path).token === lease.token &&
       localBridgeKey().equals(bridgeKey) &&
       currentSession(opts) &&
       smallFile(sourceReview).equals(reviewBytes) &&
@@ -383,16 +450,21 @@ async function run(sessionPath, reviewDraftPath) {
     exit_code,
     artifact,
   });
-  const chooseResults = async (rails) => {
+  let failedTest;
+  const chooseResults = async (rails, scope) => {
     const results = [rails];
     for (const [index, script] of plan.plan.supplemental_test_scripts.entries()) {
       const result = await testProcess(
         root,
         testEnv,
         [path.join(root, script)],
-        path.join(journal, `supplement-${index}.log`)
+        path.join(journal, `supplement-${index}.log`),
+        scope
       );
-      if (result.exit_code !== 0) return null;
+      if (result.exit_code !== 0) {
+        failedTest = result;
+        return null;
+      }
       results.push(result);
     }
     return results;
@@ -406,7 +478,7 @@ async function run(sessionPath, reviewDraftPath) {
       sha256: digest(smallFile(artifact)),
     });
 
-  let finalResults;
+  let finalResults, checkedSnapshot;
   const actual = await runManagedNativePush({
     root,
     git,
@@ -414,11 +486,12 @@ async function run(sessionPath, reviewDraftPath) {
     target,
     bridgeKey,
     hook: plan.hook,
+    manager: plan.manager,
     hookCurrent: plan.current,
     boundary,
-    runRails: () => testProcess(root, testEnv, RAILS, path.join(journal, "rails.log")),
-    async finalize(rails) {
-      const results = await chooseResults(rails);
+    runRails: (scope) => testProcess(root, testEnv, RAILS, path.join(journal, "rails.log"), scope),
+    async finalize(rails, scope) {
+      const results = await chooseResults(rails, scope);
       if (!results || !boundary() || !plan.current()) return false;
       const resultPath = path.join(journal, "review-result.json");
       writeJsonAtomic(
@@ -466,49 +539,111 @@ async function run(sessionPath, reviewDraftPath) {
       for (const name of ["review", "verification"])
         if (!pm(root, "dev-session.js", ["gate", "--session", loaded.path, "--name", name], env))
           return false;
-      if (!invokeGate() || !currentSession({ finalized: true })) return false;
       bind("review", sourceReview);
       finalResults = results;
-      return true;
+      checkedSnapshot = canonicalLocks(() => {
+        if (!currentSession({ finalized: true })) return null;
+        return captureChecked(proofInput(results), invokeGate);
+      });
+      return !!checkedSnapshot;
     },
     async seal() {
-      if (!finalResults) return false;
-      writeJsonAtomic(
-        sealPath,
-        {
+      if (!checkedSnapshot || !finalResults) return false;
+      return canonicalLocks(() => {
+        const active = readTx(),
+          inputs = proofInput(finalResults);
+        if (
+          !plan.current() ||
+          !boundary({ finalized: true }) ||
+          !matchesSnapshot(inputs, checkedSnapshot)
+        )
+          return false;
+        const proof = {
           run_id: canonical.run_id,
           generation: started.generation,
           attempt,
           head: target.head,
           base,
-          gates: digest(smallFile(gates)),
+          completed: true,
+          checked: checkedSnapshot,
           results: finalResults,
+        };
+        // The completed proof is published LAST. If validation, journal
+        // binding or atomic write throws, recovery has no eligible seal.
+        const proofBytes = Buffer.from(JSON.stringify(proof, null, 2) + "\n");
+        const next = bindReleaseEvidence(active, {
+          kind: "verification",
+          commit: target.head,
+          artifact: path.relative(root, sealPath),
+          sha256: digest(proofBytes),
+        });
+        if (!releaseReadiness(next).ok || !matchesSnapshot(inputs, checkedSnapshot)) return false;
+        writeJsonAtomic(transactionPath, next, { directoryMode: 0o700, fileMode: 0o600 });
+        try {
+          if (!boundary({ finalized: true }) || !matchesSnapshot(inputs, checkedSnapshot))
+            return false;
+          writeJsonAtomic(sealPath, proof, { directoryMode: 0o700, fileMode: 0o600 });
+          return true;
+        } catch (error) {
+          fs.rmSync(sealPath, { force: true });
+          throw error;
+        }
+      });
+    },
+  });
+  const failure = failedTest || (actual.rails?.exit_code > 0 ? actual.rails : null);
+  if (failure && canonical.phase === "review" && boundary()) {
+    const retained = read(sourceReview);
+    const checkpoint = path.resolve(root, path.dirname(retained.target.path), "report.json");
+    if (smallFile(checkpoint).equals(reviewBytes)) {
+      const report = path.join(journal, "failed-review-result.json");
+      writeJsonAtomic(
+        report,
+        {
+          ...draft,
+          status: "failed",
+          summary: "Fresh managed verification failed.",
+          evidence: [{ ...draft.evidence[0], artifact: checkpoint }, asTest(failure)],
         },
         { directoryMode: 0o700, fileMode: 0o600 }
       );
-      bind("verification", sealPath);
-      if (
-        release({ command: "status" }).ready === true &&
-        plan.current() &&
-        boundary({ finalized: true })
-      )
-        return true;
-      // Existing evidence remains audit data, not a remotely reconcilable seal.
-      fs.unlinkSync(sealPath);
-      return false;
-    },
-  });
+      pm(root, "dev-session.js", ["record", "--session", loaded.path, "--result", report], env);
+    }
+  }
   let observed;
   try {
     observed = getTip(ref);
   } catch {
     return "observe-first";
   }
-  if (observed === target.head)
-    return actual.sealed && sealMatches() ? finish("matched", observed) : "observe-first";
+  if (observed === target.head) return actual.sealed ? finishMatched(observed) : "observe-first";
   if (observed === target.previous)
     return finish("absent", observed, "native push was not applied");
   return finish("conflict", observed, "destination diverged");
+}
+
+async function run(sessionPath, reviewDraftPath) {
+  const active = loadDevSession(fs.realpathSync("."), { sessionPath });
+  const leasePath = path.join(path.dirname(active.path), "ship/native-push.owner.lock");
+  assert(
+    fs.realpathSync(path.dirname(leasePath)) === path.dirname(leasePath),
+    "managed invocation lease requires the canonical private transaction directory"
+  );
+  const unlock = acquireOwnedLock(leasePath, {
+    attempts: 1,
+    reclaimAbandoned: false,
+    timeoutMessage: "native push invocation is still owned; do not reconcile as absent",
+  });
+  let retain = false;
+  try {
+    const token = readLockOwner(leasePath).token;
+    return await invokeManaged(active.path, reviewDraftPath, { path: leasePath, token });
+  } catch (error) {
+    retain = error.retainManagedLease === true;
+    throw error;
+  } finally {
+    if (!retain) unlock();
+  }
 }
 
 if (require.main === module) {

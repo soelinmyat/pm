@@ -135,7 +135,10 @@ function enroll({ git, root, env, base, head }) {
     throw new Error("custom native hook is not enrolled");
   const binary = resolveExecutable("lefthook", env);
   const hookBytes = smallFile(hook);
-  if (!hookBytes.toString("utf8").split("\n").includes('call_lefthook run "pre-push" "$@"'))
+  if (
+    !hookBytes.toString("utf8").split("\n").includes('call_lefthook run "pre-push" "$@"') ||
+    !hookBytes.toString("utf8").includes('"$LEFTHOOK_BIN" "$@"')
+  )
     throw new Error("ordinary generated Lefthook pre-push is unavailable");
   fs.accessSync(hook, fs.constants.X_OK);
   const tool = spawnSync(binary, ["version"], { cwd: root, env, timeout: 5000, encoding: "utf8" });
@@ -203,7 +206,7 @@ function enroll({ git, root, env, base, head }) {
     }
   }
   if (!current()) throw new Error("native hook or protected ordinary verification recipe changed");
-  return { hook, current, plan };
+  return { hook, current, plan, manager: binary };
 }
 
 module.exports = {

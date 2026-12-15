@@ -77,6 +77,7 @@ async function runDriver(argv, env) {
   delete child.GIT_CONFIG_PARAMETERS;
   delete child.PM_NATIVE_PUSH_DRIVER;
   child.PM_NATIVE_PUSH_LANE = prepared.laneToken;
+  if (prepared.manager) child.LEFTHOOK_BIN = prepared.manager;
   // Lefthook's auto-install changes generated hooks only. The protected
   // manager still executes all the same jobs, in the same order.
   child.LEFTHOOK_NO_AUTO_INSTALL = "1";

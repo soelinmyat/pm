@@ -1,6 +1,6 @@
 "use strict";
 
-const { spawn } = require("node:child_process");
+const { createProcessScope } = require("./managed-native-processes");
 const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -41,9 +41,9 @@ function listen(server, socket) {
   });
 }
 
-function runChild(file, argv, env, root) {
+function runChild(scope, file, argv, env, root) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, argv, { env, cwd: root, stdio: "inherit", shell: false });
+    const child = scope.spawn(file, argv, { env, cwd: root, stdio: "inherit", shell: false });
     child.on("error", reject);
     child.on("close", (code, signal) => resolve({ code, signal }));
   });
@@ -59,11 +59,14 @@ async function runManagedNativePush({
   target,
   hook,
   hookCurrent,
+  manager,
   boundary,
   runRails,
   finalize,
   seal = () => true,
   bridgeKey,
+  deadlineMs = 3 * 60 * 60 * 1000,
+  cleanupGraceMs = 1500,
 }) {
   if (
     !Buffer.isBuffer(bridgeKey) ||
@@ -99,7 +102,22 @@ async function runManagedNativePush({
     sealed = false,
     violated = false;
   const connections = new Set();
+  const running = new Set();
+  const scope = createProcessScope(cleanupGraceMs);
+  let expired = false,
+    timer,
+    finishCancellation;
+  const cancelled = new Promise((resolve) => {
+    finishCancellation = resolve;
+  });
+  function cancel() {
+    expired = true;
+    finishCancellation({ code: null, signal: "cancelled" });
+  }
+  const interrupts = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of interrupts) process.once(signal, cancel);
   async function dispatch(message) {
+    if (expired || !message) return { ok: false };
     if (message.token === driverToken && message.event === "start" && phase === "waiting") {
       phase = "starting";
       if (
@@ -110,7 +128,7 @@ async function runManagedNativePush({
       )
         return { ok: false };
       phase = "running";
-      return { ok: true, hook, laneToken };
+      return { ok: true, hook, laneToken, manager };
     }
     if (
       message.event === "rails" &&
@@ -123,7 +141,7 @@ async function runManagedNativePush({
       }
       phase = "executing";
       // Actual child exit and transcript are produced by the coordinator.
-      rails = await runRails();
+      rails = await runRails(scope);
       phase = rails?.exit_code === 0 ? "tested" : "failed";
       const ok = phase === "tested";
       return { ok, auth: signature(bridgeKey, "result", laneToken, message.nonce, ok) };
@@ -139,11 +157,12 @@ async function runManagedNativePush({
       if (
         hookCurrent() &&
         (await boundary()) &&
-        (await finalize(rails)) &&
+        (await finalize(rails, scope)) &&
         hookCurrent() &&
         (await boundary({ finalized: true })) &&
         driverCurrent() &&
         !violated &&
+        !expired &&
         (await seal())
       ) {
         phase = "certified";
@@ -170,13 +189,15 @@ async function runManagedNativePush({
       } catch {
         return client.end('{"ok":false}');
       }
-      Promise.resolve(dispatch(submitted)).then(
-        (result) => client.end(JSON.stringify(result)),
+      const task = Promise.resolve(dispatch(submitted)).then(
+        (result) => client.end(JSON.stringify(expired ? { ok: false } : result)),
         () => client.end('{"ok":false}')
       );
+      running.add(task);
+      task.finally(() => running.delete(task));
     });
   });
-  let driverIdentity;
+  let driverIdentity, result, problem;
   function driverCurrent() {
     try {
       const observed = fs.lstatSync(launcher);
@@ -200,26 +221,49 @@ async function runManagedNativePush({
     await listen(server, socket);
     if (!driverCurrent()) throw new Error("managed push driver was replaced");
     const child = { ...env, PM_NATIVE_PUSH_SOCKET: socket, PM_NATIVE_PUSH_DRIVER: driverToken };
-    const observed = await runChild(
-      git,
-      [
-        "-c",
-        "core.hooksPath=" + hookDir,
-        "push",
-        "--porcelain",
-        "--",
-        target.remote,
-        `HEAD:refs/heads/${target.branch}`,
-      ],
-      child,
-      root
-    );
-    return { ...observed, phase, sealed, rails };
+    timer = setTimeout(cancel, deadlineMs);
+    const observed = await Promise.race([
+      cancelled,
+      runChild(
+        scope,
+        git,
+        [
+          "-c",
+          "core.hooksPath=" + hookDir,
+          "push",
+          "--porcelain",
+          "--",
+          target.remote,
+          `HEAD:refs/heads/${target.branch}`,
+        ],
+        child,
+        root
+      ),
+    ]);
+    result = { ...observed, phase, sealed: sealed && !expired, rails };
+  } catch (error) {
+    problem = error;
   } finally {
+    expired = true;
+    clearTimeout(timer);
+    for (const signal of interrupts) process.removeListener(signal, cancel);
     for (const client of connections) client.destroy();
-    if (server.listening) await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      await scope.stop();
+      await Promise.allSettled([...running]);
+    } catch (error) {
+      error.retainManagedLease = true;
+      problem = error;
+    }
+    try {
+      if (server.listening) await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      if (!problem) problem = error;
+    }
   }
+  if (problem) throw problem;
+  return result;
 }
 
 module.exports = { exactUpdate, runManagedNativePush };

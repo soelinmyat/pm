@@ -130,6 +130,7 @@ test "$MODE" != server-reject`
       target,
       hook,
       bridgeKey,
+      deadlineMs: mode === "deadline" ? 2500 : undefined,
       hookCurrent: () => {
         try {
           return original.equals(fs.readFileSync(hook));
@@ -144,7 +145,7 @@ test "$MODE" != server-reject`
         git("--git-dir=" + url, "rev-parse", "refs/heads/main") === base &&
         remoteBranch() === null &&
         (!finalized || fs.existsSync(seal)),
-      runRails: async () => {
+      runRails: async (scope) => {
         const result = spawnSync(
           "/bin/sh",
           [
@@ -153,6 +154,16 @@ test "$MODE" != server-reject`
           ],
           { cwd: root, env, stdio: "ignore" }
         );
+        if (mode === "deadline") {
+          const child = scope.spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {
+            cwd: root,
+            env,
+            stdio: "ignore",
+          });
+          write(path.join(dir, "owned-pid"), String(child.pid));
+          await new Promise((resolve) => child.once("close", resolve));
+          return { exit_code: 1, artifact: log };
+        }
         if (mode === "base-drift")
           git("--git-dir=" + url, "update-ref", "refs/heads/main", advanced, base);
         if (mode === "head-drift") git("commit", "--allow-empty", "-qm", "changed candidate");
@@ -188,6 +199,7 @@ for (const mode of [
   "repeated-lane",
   "ambiguous",
   "forged-bridge",
+  "deadline",
 ]) {
   test(`managed native push: ${mode}`, { skip: !haveLefthook }, async (t) => {
     const f = fixture(t, mode);
@@ -198,6 +210,12 @@ for (const mode of [
       return;
     }
     const observed = await runManagedNativePush(f.options);
+    if (mode === "deadline") {
+      const pid = Number(fs.readFileSync(path.join(path.dirname(f.log), "owned-pid")));
+      assert.equal(observed.signal, "cancelled");
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    }
+
     if (mode === "passing" || mode === "ambiguous") {
       assert.equal(observed.code, mode === "ambiguous" ? 74 : 0);
       assert.equal(observed.sealed, true);
