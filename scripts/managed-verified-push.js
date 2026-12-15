@@ -9,6 +9,7 @@ const { loadDevSession } = require("./lib/dev-session-location");
 const { acquireOwnedLock, readLockOwner } = require("./lib/owned-lock");
 const { withReleaseTransactionLock } = require("./lib/release-transaction-lock");
 const { acquireSessionLock } = require("./dev-session");
+const { hasCurrentUiSkip, resolveSessionLayout } = require("./lib/dev-gate-writer");
 const { checkGateManifest, resolveEnforcementContext } = require("./dev-gate-check");
 const { validateSession } = require("./lib/dev-session-schema");
 const { bindReleaseEvidence, releaseReadiness } = require("./lib/release-transaction-schema");
@@ -189,12 +190,11 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
   );
   const loaded = loadDevSession(root, { sessionPath });
   const readSession = () => loadDevSession(root, { sessionPath: loaded.path }).value;
-  const canonical = loaded.value,
-    dir = path.dirname(loaded.path);
+  const canonical = loaded.value;
+  const { sessionDir: dir, manifestPath: gates } = resolveSessionLayout(loaded.path, canonical);
   const transactionPath = path.join(dir, "ship/release-transaction.json");
   const snapshotPath = path.join(dir, "ship/delivery-contract.json");
-  const gates = path.join(dir, "gates.json"),
-    sourceReview = path.join(dir, "review/report.json");
+  const sourceReview = path.join(dir, "review/report.json");
   const readTx = () => read(transactionPath);
   function canonicalLocks(fn) {
     const unlockSession = acquireSessionLock(loaded.path);
@@ -234,6 +234,21 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
     branch: target.branch,
     commit: target.head,
   };
+  const qa = transaction.evidence?.qa;
+  function evidenceFile(evidence) {
+    const file = path.resolve(root, evidence.artifact);
+    assert(file.startsWith(root + path.sep), "release evidence is outside the source worktree");
+    return file;
+  }
+  const qaUsesManifest = qa && path.resolve(root, qa.artifact) === gates;
+  function retainedEvidenceCurrent(active) {
+    return ["review", "qa"].every((kind) => {
+      const record = active.evidence[kind];
+      return (
+        record?.commit === target.head && record.sha256 === digest(smallFile(evidenceFile(record)))
+      );
+    });
+  }
   const invokeGate = ({ canonical: session, manifest }) => {
     if (validateSession(session).length) return false;
     const context = resolveEnforcementContext({
@@ -244,6 +259,12 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       currentBranch: target.branch,
       remote: target.remote,
     });
+    const routed = session.routing.required_gates;
+    if (
+      qaUsesManifest &&
+      !manifest.gates?.some((row) => row.name === "qa" && row.status === "skipped")
+    )
+      return false;
     return checkGateManifest(manifest, {
       ...context,
       currentCommit: target.head,
@@ -254,6 +275,8 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       requireSessionBinding: true,
       reviewEvidenceMode: "enforce",
       requiredAuthorities: ["push_feature_branch"],
+      // Validate the skip without dropping any of the ordinary routed gates.
+      ...(qaUsesManifest && routed.length ? { requiredGates: [...routed, "qa"] } : {}),
     }).ok;
   };
   let started = transaction;
@@ -305,6 +328,7 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
           seal.generation === started.generation &&
           seal.attempt === attempt &&
           seal.head === target.head &&
+          retainedEvidenceCurrent(active) &&
           matchesSnapshot(proofInput(seal.results), seal.checked) &&
           same(captureChecked(proofInput(seal.results), invokeGate), seal.checked)
         );
@@ -406,6 +430,12 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
       !transaction.evidence?.candidate &&
       transaction.evidence?.qa?.commit === transaction.release?.prepared_commit,
     "managed push needs the ordinary full review route"
+  );
+  assert(
+    qaUsesManifest
+      ? hasCurrentUiSkip(canonical, "qa", target.head)
+      : qa.sha256 === digest(smallFile(evidenceFile(qa))),
+    "QA evidence is stale"
   );
   assert(
     matchSnapshot(canonical, read(snapshotPath), transaction, root, url),
@@ -637,6 +667,7 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
         if (
           !plan.current() ||
           !boundary({ finalized: true }) ||
+          !same(active.evidence.qa, qa) ||
           !matchesSnapshot(inputs, checkedSnapshot)
         )
           return false;
@@ -653,17 +684,31 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
         // The completed proof is published LAST. If validation, journal
         // binding or atomic write throws, recovery has no eligible seal.
         const proofBytes = Buffer.from(JSON.stringify(proof, null, 2) + "\n");
-        const next = bindReleaseEvidence(active, {
+        // Only the checked canonical skip manifest is mutable in place:
+        // final gate publication updated it. Passed QA artifacts stay immutable.
+        const qaBound = qaUsesManifest
+          ? bindReleaseEvidence(active, {
+              kind: "qa",
+              commit: target.head,
+              artifact: qa.artifact,
+              sha256: checkedSnapshot.gates,
+            })
+          : active;
+        const next = bindReleaseEvidence(qaBound, {
           kind: "verification",
           commit: target.head,
           artifact: path.relative(root, sealPath),
           sha256: digest(proofBytes),
         });
-        if (!releaseReadiness(next).ok || !matchesSnapshot(inputs, checkedSnapshot)) return false;
-        writeJsonAtomic(transactionPath, next, { directoryMode: 0o700, fileMode: 0o600 });
+        if (!releaseReadiness(next).ok) return false;
         try {
-          if (!boundary({ finalized: true }) || !matchesSnapshot(inputs, checkedSnapshot))
+          if (
+            !boundary({ finalized: true }) ||
+            !matchesSnapshot(inputs, checkedSnapshot) ||
+            !retainedEvidenceCurrent(next)
+          )
             return false;
+          writeJsonAtomic(transactionPath, next, { directoryMode: 0o700, fileMode: 0o600 });
           writeJsonAtomic(sealPath, proof, { directoryMode: 0o700, fileMode: 0o600 });
           return true;
         } catch (error) {
@@ -715,7 +760,8 @@ async function invokeManaged(sessionPath, reviewDraftPath, lease) {
 
 async function run(sessionPath, reviewDraftPath) {
   const active = loadDevSession(fs.realpathSync("."), { sessionPath });
-  const leasePath = path.join(path.dirname(active.path), "ship/native-push.owner.lock");
+  const { sessionDir } = resolveSessionLayout(active.path, active.value);
+  const leasePath = path.join(sessionDir, "ship/native-push.owner.lock");
   assert(
     fs.realpathSync(path.dirname(leasePath)) === path.dirname(leasePath),
     "managed invocation lease requires the canonical private transaction directory"

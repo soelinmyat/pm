@@ -125,3 +125,36 @@ test("seal binds the real native capture pointer, inventory, and all published p
   fs.symlinkSync("does-not-exist", pointer, "dir");
   assert.throws(() => snapshot(input), /project path contains symlink/);
 });
+
+test("inline TDD locators bind only the canonical originating session and source-local evidence", (t) => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-layout-")));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const root = path.join(scratch, "feature");
+  const dir = ".pm/dev-sessions/example";
+  const originDir = path.join(scratch, "original", dir);
+  const sessionPath = path.join(originDir, "session.json");
+  const gatesPath = path.join(root, dir, "gates.json");
+  const review = path.join(root, dir, "review/report.json");
+  const otherSourceEvidence = path.join(root, dir, "review/target.json");
+  const unrelated = path.join(originDir, "unrelated.json");
+  fs.mkdirSync(originDir, { recursive: true });
+  fs.mkdirSync(path.dirname(review), { recursive: true });
+  fs.writeFileSync(sessionPath, '{"evidence":{"implementation":{}}}\n');
+  fs.writeFileSync(review, "source report");
+  fs.writeFileSync(otherSourceEvidence, "source Review target");
+  fs.writeFileSync(unrelated, "unrelated");
+  const gate = (artifact) =>
+    fs.writeFileSync(gatesPath, JSON.stringify({ gates: [{ status: "passed", artifact }] }));
+  gate(sessionPath + "#evidence.implementation");
+  const input = { root, sessionPath, gatesPath, review, results: [] };
+  const checked = captureChecked(input, () => true);
+  assert.equal(checked.session, digest(fs.readFileSync(sessionPath)));
+  assert.equal(
+    checked.evidence[path.relative(root, otherSourceEvidence)],
+    digest("source Review target")
+  );
+  fs.appendFileSync(sessionPath, " ");
+  assert.equal(matchesSnapshot(input, checked), false);
+  gate(unrelated + "#evidence.implementation");
+  assert.throws(() => captureChecked(input, () => true), /outside the checkout/);
+});

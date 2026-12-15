@@ -611,4 +611,4 @@ function hasCurrentUiSkip(session, name, head) {
   }
 }
 
-module.exports = { planGateWrite, defaultDeps, hasCurrentUiSkip };
+module.exports = { planGateWrite, defaultDeps, hasCurrentUiSkip, resolveSessionLayout };

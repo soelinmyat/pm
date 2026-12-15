@@ -4022,7 +4022,7 @@ function makeFixture({
   nativeFixture = null,
 }) {
   const pathRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pm-review-check-"));
-  const root = nativeFixture ? fs.realpathSync(pathRoot) : pathRoot;
+  let root = nativeFixture ? fs.realpathSync(pathRoot) : pathRoot;
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.mkdirSync(path.join(root, "skills/dev/references"), { recursive: true });
   fs.writeFileSync(path.join(root, ".gitignore"), ".pm/\n");
@@ -4076,7 +4076,7 @@ function makeFixture({
   git(root, ["remote", "add", "origin", origin]);
   git(root, ["push", "-q", "origin", `${base}:refs/heads/main`]);
   if (remote !== "origin") git(root, ["remote", "add", remote, origin]);
-  nativeFixture?.prepare(root, origin, base);
+  root = nativeFixture?.prepare(root, origin, base) || root;
   fs.writeFileSync(
     path.join(root, "src/example.js"),
     removeLine
@@ -6084,13 +6084,21 @@ function managedNativeFixture(scenario) {
       fs.writeFileSync(abs, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
     };
     const home = os.homedir();
-    let base, sessionPath, txPath, sandbox;
+    const split = scenario === "split-canonical";
+    const succeeded = scenario === "passing" || split;
+    let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath;
+    const sessionCommand = (cwd, ...args) =>
+      execFileSync(process.execPath, [path.join(codeDir, "dev-session.js"), ...args], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
     const f = makeFixture({
       maxWorkers: 3,
       additionalPaths: ["apps/api/example.rb"],
       nativeFixture: {
         install(root) {
-          sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-e2e-"));
+          sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-native-e2e-")));
           t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
           fs.mkdirSync(path.join(sandbox, ".pm-managed-native"), { mode: 0o700 });
           fs.writeFileSync(
@@ -6177,15 +6185,28 @@ esac`
           putScript(sandbox, "bundle", "echo ordinary-request-specs");
         },
         prepare(root, origin, observedBase) {
+          originRoot = root;
+          bareRemote = origin;
           base = observedBase;
           git(root, ["remote", "set-url", "origin", remoteUrl]);
           git(root, ["config", "core.sshCommand", path.join(sandbox, "ssh-fixture")]);
           git(root, ["config", "ssh.variant", "simple"]);
-          git(root, ["switch", "-qc", "codex/example"]);
+          if (!split) git(root, ["switch", "-qc", "codex/example"]);
           git(root, ["commit", "--allow-empty", "-qm", "feature already started before Dev"]);
           execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
-          const canonical = createSession({ slug: "example", sourceDir: root });
-          canonical.phase = "review";
+          if (split) {
+            sessionPath = JSON.parse(
+              sessionCommand(root, "init", "--slug", "example", "--source-dir", root, "--json")
+            ).session_path;
+            root = path.join(sandbox, "feature");
+            git(originRoot, ["worktree", "add", "-qb", "codex/example", root]);
+            execFileSync("lefthook", ["install", "pre-push"], { cwd: root, stdio: "ignore" });
+            sessionCommand(originRoot, "workspace", "--session", sessionPath, "--worktree", root);
+          }
+          const canonical = split
+            ? JSON.parse(fs.readFileSync(sessionPath))
+            : createSession({ slug: "example", sourceDir: root });
+          canonical.phase = split ? "qa" : "review";
           canonical.source.default_branch = "main";
           assert.notEqual(canonical.source.base_commit, base);
           const later = git(root, [
@@ -6199,12 +6220,16 @@ esac`
           execFileSync("git", ["--git-dir", origin, "fetch", "-q", root, later]);
           execFileSync("git", ["--git-dir", origin, "update-ref", "refs/heads/main", later, base]);
           base = later;
-          canonical.task.risk.behavioral = 0;
-          canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
-          canonical.routing.required_gates = ["review", "verification"];
-          sessionPath = path.join(root, ".pm/dev-sessions/example/session.json");
-          txPath = path.join(path.dirname(sessionPath), "ship/release-transaction.json");
-          write(root, path.relative(root, sessionPath), canonical);
+          canonical.task.risk.behavioral = split ? 1 : 0;
+          if (!split) canonical.task.non_behavioral_reason = "Synthetic protocol fixture";
+          canonical.routing.required_gates = split
+            ? ["tdd", "qa", "review", "verification"]
+            : ["review", "verification"];
+          sessionPath ??= path.join(root, ".pm/dev-sessions/example/session.json");
+          const state = path.join(root, ".pm/dev-sessions/example");
+          txPath = path.join(state, "ship/release-transaction.json");
+          gatesPath = path.join(state, "gates.json");
+          write(originRoot, path.relative(originRoot, sessionPath), canonical);
           execFileSync(
             process.execPath,
             [
@@ -6239,11 +6264,42 @@ esac`
         test -f "${path.dirname(txPath)}/native-push-1-1/verified.json"
         grep -q "$after" "${path.dirname(txPath)}/native-push-1-1/verified.json"`
           );
+          return root;
         },
         targetOptions(root) {
+          if (split) {
+            const state = JSON.parse(fs.readFileSync(sessionPath));
+            state.evidence.implementation = {
+              commit: git(root, ["rev-parse", "HEAD"]).trim(),
+              records: [{ kind: "test", command: "fixture tdd", exit_code: 0, artifact: null }],
+              recorded_at: new Date().toISOString(),
+            };
+            write(originRoot, path.relative(originRoot, sessionPath), state);
+            sessionCommand(root, "gate", "--session", sessionPath, "--name", "tdd");
+            sessionCommand(
+              root,
+              "gate",
+              "--session",
+              sessionPath,
+              "--name",
+              "qa",
+              "--status",
+              "skipped",
+              "--reason",
+              "No UI impact in this backend-only synthetic fixture."
+            );
+            assert.equal(JSON.parse(fs.readFileSync(sessionPath)).phase, "review");
+            assert.equal(fs.existsSync(path.join(path.dirname(sessionPath), "gates.json")), false);
+            assert.equal(fs.existsSync(path.join(path.dirname(gatesPath), "session.json")), false);
+            assert.equal(
+              JSON.parse(fs.readFileSync(gatesPath)).gates.find((row) => row.name === "tdd")
+                .artifact,
+              `${sessionPath}#evidence.implementation`
+            );
+          }
           return {
             mode: "full",
-            devSessionPath: path.relative(root, sessionPath),
+            devSessionPath: sessionPath,
             outPath: ".pm/dev-sessions/example/review/runs/review-test/round-1/target.json",
           };
         },
@@ -6251,7 +6307,8 @@ esac`
     });
     t.after(() => {
       fs.rmSync(f.root, { recursive: true, force: true });
-      fs.rmSync(f.root + "-origin.git", { recursive: true, force: true });
+      fs.rmSync(originRoot, { recursive: true, force: true });
+      fs.rmSync(bareRemote, { recursive: true, force: true });
     });
     const checked = checkReview({
       root: f.root,
@@ -6287,8 +6344,13 @@ esac`
     });
     // Test-only canonical setup: a prior routed QA artifact was recorded by its
     // ordinary workflow, independent of the new Rails verification lane.
-    const qa = Buffer.from('{"outcome":"noop","reason":"No UI in the synthetic transaction"}\n');
-    fs.writeFileSync(path.join(path.dirname(sessionPath), "qa-fixture.json"), qa);
+    const qaPath = split ? gatesPath : path.join(path.dirname(sessionPath), "qa-fixture.json");
+    if (!split)
+      fs.writeFileSync(
+        qaPath,
+        '{"outcome":"noop","reason":"No UI in the synthetic transaction"}\n'
+      );
+    const qa = fs.readFileSync(qaPath);
     const initialized = createReleaseTransaction({
       runId: canonical.run_id,
       slug: "example",
@@ -6307,7 +6369,7 @@ esac`
       bindReleaseEvidence(initialized, {
         kind: "qa",
         commit: f.target.source.commit,
-        artifact: ".pm/dev-sessions/example/qa-fixture.json",
+        artifact: path.relative(f.root, qaPath),
         sha256: digest(qa),
       })
     );
@@ -6368,7 +6430,7 @@ esac`
       );
       return;
     }
-    if (scenario !== "passing") {
+    if (!succeeded) {
       const failed = call({ PM_FIXTURE_SCENARIO: scenario });
       assert.notEqual(failed.status, 0, failed.stderr + "\n" + failed.stdout);
       const attemptDir = path.join(path.dirname(txPath), "native-push-1-1");
@@ -6465,6 +6527,22 @@ esac`
     const delivered = JSON.parse(fs.readFileSync(txPath));
     assert.equal(delivered.effects.push.status, "verified");
     assert.equal(delivered.effects.push.attempts.length, 1);
+    if (split) {
+      const seal = JSON.parse(
+        fs.readFileSync(path.join(f.root, delivered.evidence.verification.artifact))
+      );
+      assert.ok(seal.checked.evidence[f.targetPath], "source-local Review evidence must be sealed");
+      assert.equal(seal.checked.session, digest(fs.readFileSync(sessionPath)));
+      assert.notEqual(delivered.evidence.qa.sha256, digest(qa), "QA skip must rebind final gates");
+      for (const kind of ["qa", "review", "verification"]) {
+        const artifact = delivered.evidence[kind];
+        assert.equal(
+          artifact.sha256,
+          digest(fs.readFileSync(path.join(f.root, artifact.artifact)))
+        );
+      }
+      assert.equal(fs.existsSync(path.join(path.dirname(sessionPath), "ship")), false);
+    }
     assert.equal(
       fs.readFileSync(path.join(sandbox, "ran-rails"), "utf8"),
       "db:test:purge\ndb:prepare\ntest\n"
@@ -6478,6 +6556,7 @@ esac`
 
 for (const scenario of [
   "passing",
+  "split-canonical",
   "rails-failure",
   "supplemental-failure",
   "recover",

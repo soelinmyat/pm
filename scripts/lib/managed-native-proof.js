@@ -7,6 +7,7 @@ const { smallFile, digest } = require("./managed-native-contract");
 const { readProjectInput } = require("./safe-project-output");
 const { isManagedCaptureMemberPath } = require("./design-critique-capture-path");
 const { stableStringify } = require("./workflow-runtime/records");
+const { resolveArtifactPath } = require("../dev-gate-check");
 
 const LIMIT = 64 * 1024 * 1024;
 const TOTAL_LIMIT = 256 * 1024 * 1024;
@@ -117,8 +118,11 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
   }
   for (const record of manifest.gates) {
     if (record.status !== "passed") continue;
-    add(record.artifact);
-    add(record.render_manifest);
+    const artifact = resolveArtifactPath(record.artifact, root);
+    // The originating session is the only origin-worktree artifact and
+    // its exact bytes are already bound above, including inline evidence.
+    if (artifact !== sessionPath) add(artifact);
+    add(resolveArtifactPath(record.render_manifest, root));
   }
   for (const evidence of Object.values(canonical.evidence || {}))
     for (const record of [...(evidence.records || []), ...(evidence.verification_records || [])])
@@ -126,7 +130,7 @@ function snapshot({ root, sessionPath, gatesPath, review, results }, consume) {
   add(canonical.task?.rfc_sidecar?.path);
   add(review);
   for (const sub of ["review", "qa", "design-critique"]) {
-    const p = path.join(path.dirname(sessionPath), sub);
+    const p = path.join(path.dirname(gatesPath), sub);
     try {
       fs.lstatSync(p);
     } catch (error) {
