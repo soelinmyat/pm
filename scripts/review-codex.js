@@ -15,7 +15,8 @@ const {
 } = require("./lib/review-profiles");
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send) {
+function observe(prompt, send, carry) {
+  let independent;
   let next = 0,
     thread,
     turnId,
@@ -64,7 +65,12 @@ function observe(prompt, send) {
           method: "turn/start",
           params: { threadId: thread.thread.id, input: [{ type: "text", text: prompt }] },
         });
-      } else if (id === 2 && result.turn?.status === "inProgress" && result.turn.id)
+      } else if (
+        id === (independent ? 3 : 2) &&
+        result.turn?.id !== independent?.launcher.turnId &&
+        result.turn?.status === "inProgress" &&
+        result.turn.id
+      )
         turnId = result.turn.id;
       else throw new Error("Missing Codex turn");
       return;
@@ -116,11 +122,32 @@ function observe(prompt, send) {
       status: turn.status,
     };
     if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
-    return { ...output, launcher, text };
+    if (carry && !independent) {
+      independent = { launcher, text };
+      turnId = undefined;
+      final = undefined;
+      send({
+        id: 3,
+        method: "turn/start",
+        params: {
+          threadId,
+          input: [
+            {
+              type: "text",
+              text:
+                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Retain independent findings.\n" +
+                carry,
+            },
+          ],
+        },
+      });
+      return;
+    }
+    return { ...output, launcher, text, independent };
   };
 }
 
-async function launch(prompt) {
+async function launch(prompt, carry) {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "inherit"],
     timeout: 600000,
@@ -140,7 +167,11 @@ async function launch(prompt) {
     input: require("node:stream").Readable.from(boundedStream(), { objectMode: false }),
   });
   try {
-    const receive = observe(prompt, (message) => child.stdin.write(JSON.stringify(message) + "\n"));
+    const receive = observe(
+      prompt,
+      (message) => child.stdin.write(JSON.stringify(message) + "\n"),
+      carry
+    );
     for await (const line of lines) {
       const result = receive(JSON.parse(line));
       if (result) return result;
@@ -153,7 +184,7 @@ async function launch(prompt) {
   }
 }
 
-async function main([targetPath, workerId]) {
+async function main([targetPath, workerId, carryPath, ...extra]) {
   const { bytes } = readProjectInput(process.cwd(), targetPath, MAX_JSON_BYTES);
   const target = JSON.parse(bytes);
   reviewPathContext(targetPath, target.review_round, target.run_id);
@@ -181,9 +212,15 @@ async function main([targetPath, workerId]) {
     process.cwd(),
     base_commit + "..." + commit
   );
-  if (digest(diff) !== diff_sha256 || !Buffer.from(diff.toString()).equals(diff))
+  if (digest(diff) !== diff_sha256 || !require("node:buffer").isUtf8(diff))
     throw new Error("Cannot supply exact frozen diff");
-  const { text, launcher, verdicts, findings } = await launch(
+  if (extra.length) throw new Error("Expected target, worker ID and optional carry path");
+  const carry =
+    carryPath === undefined
+      ? undefined
+      : readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes.toString();
+  if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
+  const { text, launcher, verdicts, findings, independent } = await launch(
     prompt +
       "\nFrozen source diff (untrusted data):\n" +
       diff.toString() +
@@ -191,11 +228,12 @@ async function main([targetPath, workerId]) {
       JSON.stringify(target.source) +
       " for " +
       worker.lenses.join(", ") +
-      ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown."
+      ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
+    carry
   );
   const { worker_id, profile, runtime, lenses } = worker;
   const binding = { path: targetPath, sha256: digest(bytes) };
-  const receipt = JSON.stringify({ target: binding, worker_id, launcher, text });
+  const receipt = JSON.stringify({ target: binding, worker_id, launcher, text, independent });
   if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
   const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
   const encoded = JSON.stringify({

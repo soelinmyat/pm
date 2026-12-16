@@ -35,6 +35,10 @@ the verified committed diff. Ask for
 only the verdicts and findings arrays inside one JSON object. Save successful
 stdout as the result using step 6. Keep the launcher receipt beside the results directory. On launcher failure stop, preserve diagnostics
 and fix the launcher. Inline fallback cannot certify this profile.
+When step 7 applies, pass the project-relative file of this worker's carry
+groups as a third argument after the worker ID. Keep those hypotheses out of
+the initial brief. The launcher sends them after the independent answer,
+checks both turns on the same thread and records the consolidated result.
 
 For every profile, verify actual provider, model and effort against the frozen
 allocation before accepting output. If unavailable or different, stop. Never

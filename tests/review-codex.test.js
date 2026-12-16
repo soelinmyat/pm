@@ -52,3 +52,44 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
   ])
     assert.throws(() => run(change));
 });
+
+test("carried hypotheses reach only a separate follow-up on the same thread", () => {
+  const sent = [];
+  const receive = observe("independent", (message) => sent.push(message), "carry this");
+  receive({ id: 0, result: {} });
+  receive({
+    id: 1,
+    result: {
+      thread: { id: "t" },
+      model: "gpt-6.3-astra",
+      modelProvider: "openai",
+      reasoningEffort: "medium",
+      sandbox: { type: "readOnly", networkAccess: false },
+      approvalPolicy: "never",
+    },
+  });
+  assert.equal(sent.at(-1).params.input[0].text, "independent");
+  function complete(id, turnId) {
+    receive({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+    return receive({
+      method: "turn/completed",
+      params: {
+        threadId: "t",
+        turn: {
+          id: turnId,
+          status: "completed",
+          error: null,
+          items: [
+            { type: "agentMessage", phase: "final_answer", text: '{"verdicts":[],"findings":[]}' },
+          ],
+        },
+      },
+    });
+  }
+  assert.equal(complete(2, "a"), undefined);
+  assert.equal(sent.at(-1).params.threadId, "t");
+  assert.match(sent.at(-1).params.input[0].text, /carry this/);
+  const result = complete(3, "b");
+  assert.equal(result.launcher.turnId, "b");
+  assert.equal(result.independent.launcher.turnId, "a");
+});

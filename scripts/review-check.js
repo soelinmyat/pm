@@ -1042,7 +1042,12 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!charge(receipt.path)) return;
     const file = readJson(root, receipt.path, "launcher", issues);
     if (!file) throw new Error("Missing launcher evidence");
-    closed(file.value, ["target", "worker_id", "launcher", "text"], "launcher observation", issues);
+    closed(
+      file.value,
+      ["target", "worker_id", "launcher", "text", "independent"],
+      "launcher observation",
+      issues
+    );
     validateBinding(receipt, file, "launcher", issues);
     const { target: binding, worker_id, launcher, text } = file.value;
     validateBinding(binding, targetFile, "launcher.target", issues);
@@ -1056,6 +1061,18 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       throw new Error("Reused launcher thread or turn");
     turns.add(launcher.turnId);
     threads.add(launcher.threadId);
+    if (Object.hasOwn(file.value, "independent")) {
+      const first = file.value.independent;
+      closed(first, ["launcher", "text"], "launcher independent pass", issues);
+      if (
+        !validLauncher(first?.launcher) ||
+        first.launcher.threadId !== launcher.threadId ||
+        turns.has(first.launcher.turnId)
+      )
+        throw new Error("Invalid independent launcher turn");
+      parseReviewMessage(first.text);
+      turns.add(first.launcher.turnId);
+    }
     const output = parseReviewMessage(text);
     if (
       !require("node:util").isDeepStrictEqual(output, {
