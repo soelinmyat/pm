@@ -192,13 +192,12 @@ function checkReview(options) {
   );
   const signals = [];
   const seenWorkers = new Set();
-  const turns = new Set();
+  const turns = new Set(),
+    threads = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
     if (resultFile.value?.profile === nativeProfile) {
-      const id = resultFile.value.launcher?.turnId;
-      if (turns.has(id)) add(issues, "launcher", "duplicate native turn");
-      turns.add(id);
+      checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
     }
     validateResult(
       root,
@@ -1026,6 +1025,44 @@ function validateFrozenTarget(root, target, issues) {
   }
 }
 
+function checkLauncher(root, result, targetFile, threads, turns, charge, issues) {
+  const receipt = result.launcher;
+  const prefix = targetFile.relative.replace(/target\.json$/, "launcher/");
+  try {
+    if (
+      !receipt?.path?.startsWith(prefix) ||
+      !/^[a-zA-Z0-9_-]{1,128}\.json$/.test(receipt.path.slice(prefix.length))
+    )
+      throw new Error("Missing launcher receipt");
+    if (!charge(receipt.path)) return;
+    const file = readJson(root, receipt.path, "launcher", issues);
+    if (!file) throw new Error("Missing launcher evidence");
+    closed(file.value, ["target", "worker_id", "launcher", "text"], "launcher observation", issues);
+    validateBinding(receipt, file, "launcher", issues);
+    const { target: binding, worker_id, launcher, text } = file.value;
+    validateBinding(binding, targetFile, "launcher.target", issues);
+    if (
+      !validLauncher(launcher) ||
+      worker_id !== result.worker_id ||
+      receipt.path !== prefix + launcher.turnId + ".json"
+    )
+      throw new Error("Launcher identity mismatch");
+    if (turns.has(launcher.turnId) || threads.has(launcher.threadId))
+      throw new Error("Reused launcher thread or turn");
+    turns.add(launcher.turnId);
+    threads.add(launcher.threadId);
+    const output = JSON.parse(text);
+    if (
+      Object.keys(output).length !== 2 ||
+      JSON.stringify(output.verdicts) !== JSON.stringify(result.verdicts) ||
+      JSON.stringify(output.findings) !== JSON.stringify(result.findings)
+    )
+      throw new Error("Launcher output mismatch");
+  } catch (error) {
+    add(issues, "launcher", error.message);
+  }
+}
+
 function validateResult(
   root,
   result,
@@ -1075,8 +1112,6 @@ function validateResult(
     add(issues, `${label}.worker_id`, "must identify one unused planned reviewer");
   seenWorkers.add(result.worker_id);
   if (plan) {
-    if (plan.profile === nativeProfile && !validLauncher(result.launcher))
-      add(issues, label, "requires matching completed native launcher observation");
     if (result.profile !== plan.profile) add(issues, `${label}.profile`, "must match allocation");
     if (JSON.stringify(result.runtime) !== JSON.stringify(plan.runtime))
       add(issues, `${label}.runtime`, "must match allocation runtime");

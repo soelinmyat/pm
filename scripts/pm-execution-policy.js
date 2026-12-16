@@ -29,7 +29,7 @@ function validateRegisteredPolicy(value) {
           (p) =>
             p.provider === provider &&
             p.model === selection.model &&
-            (p !== astra || selection.effort === p.effort)
+            (p.model !== astra.model || selection.effort === p.effort)
         )
       )
         throw new Error(`unsupported ${provider} model ${selection.model} for ${workflow}`);

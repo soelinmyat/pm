@@ -612,7 +612,7 @@ function retainedReviewProfile(root, report) {
 }
 
 function resolveReviewProfile(options, root, execution = null, retained = null) {
-  const { registry: data, matchesProfile, nativeProfile } = require("./lib/review-profiles");
+  const { registry: data, matchesProfile } = require("./lib/review-profiles");
   const persisted = execution && execution.runtime !== "inline" ? execution : null;
   const provider = persisted?.runtime || "codex";
   const selected =
@@ -653,9 +653,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
   const effort = options.profile
     ? profile.effort
     : phasePolicy?.effort || persisted?.reasoning || selected?.effort || profile.effort;
-  if (name === nativeProfile && effort !== profile.effort)
-    throw new Error("Astra 6.3 Review requires medium effort");
-  return {
+  const selectedReview = {
     name,
     runtime: {
       provider: profile.provider,
@@ -664,6 +662,9 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
       external_effects: false,
     },
   };
+  if (!matchesProfile(name, selectedReview.runtime))
+    throw new Error("Invalid Review model or effort for " + name);
+  return selectedReview;
 }
 
 function validateGitPath(value) {

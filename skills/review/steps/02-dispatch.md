@@ -27,12 +27,12 @@ Produce exactly one hash-bound JSON result for every physical reviewer in `targe
 
 ### Native Codex allocation
 
-For `codex-astra-63`, replace generic dispatch and the reviewer envelope with
+For formal results only (the advisory sweep below stays separate), for `codex-astra-63`, replace generic dispatch and the reviewer envelope with
 `node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" < "$brief"`
 from the source root. Use the project-relative target path. Supply the assigned
 brief, applicable evidence rules, acceptance criteria and frozen diff. Ask for
 only the verdicts and findings arrays inside one JSON object. Save successful
-stdout as the result using step 6. On launcher failure stop, preserve diagnostics
+stdout as the result using step 6. Keep the launcher receipt beside the results directory. On launcher failure stop, preserve diagnostics
 and fix the launcher. Inline fallback cannot certify this profile.
 
 For every profile, verify actual provider, model and effort against the frozen

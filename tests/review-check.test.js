@@ -6941,6 +6941,57 @@ test("Astra 6.3 formal review requires the matching launcher turn even when resu
     assert.match(JSON.stringify(generate(f).issues), /launcher/);
   }
   write(f.root, file, { ...result, launcher: receipt });
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  const bin = path.join(f.root, ".pm/bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node
+const send = value => console.log(JSON.stringify(value))
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,params}=JSON.parse(line)
+ if(id===0)send({id,result:{}})
+ if(id===1 && params.ephemeral && params.sandbox==="read-only" && params.approvalPolicy==="never" && params.model==="gpt-6.3-astra" && params.config.model_reasoning_effort==="medium")send({id,result:{thread:{id:"t"},model:params.model,modelProvider:"openai",reasoningEffort:"medium",approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}})
+ if(id===2 && params.threadId==="t" && !params.model && !params.effort){
+ send({id,result:{turn:{id:"a",status:"inProgress"}}})
+ if(process.env.REJECT_MODEL) return send({method:"error",params:{error:{message:"model_not_in_accessible_catalog"}}})
+ send({method:"item/completed",params:{threadId:"t",turnId:"a",item:{type:"agentMessage",phase:"final_answer",text:${JSON.stringify(JSON.stringify({ verdicts: result.verdicts, findings: [] }))}}}})
+ send({method:"turn/completed",params:{threadId:"t",turn:{id:"a",status:"completed",error:null,items:[]}}})
+ }
+})
+`,
+    { mode: 0o755 }
+  );
+  const launch = (reject) =>
+    spawnSync(
+      process.execPath,
+      [require.resolve("../scripts/review-codex"), f.targetPath, worker.worker_id],
+      {
+        cwd: f.root,
+        input: "review",
+        encoding: "utf8",
+        timeout: 10000,
+        env: {
+          ...process.env,
+          PATH: bin + path.delimiter + process.env.PATH,
+          REJECT_MODEL: reject,
+        },
+      }
+    );
+  const failed = launch("yes");
+  assert.match(failed.stderr, /model_not_in_accessible_catalog/);
+  assert.equal(failed.stdout, "");
+  const ok = launch("");
+  assert.equal(ok.status, 0, ok.stderr);
+  const observed = JSON.parse(ok.stdout);
+  write(f.root, file, { ...observed, verdicts: [] });
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  write(f.root, file, observed);
+  const receiptPath = path.join(f.root, observed.launcher.path);
+  const bytes = fs.readFileSync(receiptPath);
+  fs.appendFileSync(receiptPath, " ");
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  fs.writeFileSync(receiptPath, bytes);
   const checked = generate(f);
   assert.ok(checked.ok, checked.issues.join(" "));
 });

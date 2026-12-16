@@ -3,16 +3,17 @@
 const { spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { createInterface } = require("node:readline");
-const { readProjectInput } = require("./lib/project-file");
+const { readProjectInput, writeProjectTextAtomic } = require("./lib/project-file");
 const { reviewPathContext } = require("./lib/review-paths");
-const { MAX_JSON_BYTES } = require("./lib/review-limits");
+const { MAX_JSON_BYTES, MAX_CHANGED_FILE_BYTES } = require("./lib/review-limits");
 const { astra, nativeProfile, matchesProfile, validLauncher } = require("./lib/review-profiles");
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
 function observe(prompt, send) {
   let next = 0,
     thread,
-    turnId;
+    turnId,
+    final;
   send({
     id: 0,
     method: "initialize",
@@ -62,6 +63,20 @@ function observe(prompt, send) {
       else throw new Error("Missing Codex turn");
       return;
     }
+    if (
+      method === "item/completed" &&
+      params.item?.type === "agentMessage" &&
+      params.item.phase === "final_answer"
+    ) {
+      if (
+        !turnId ||
+        params.threadId !== thread.thread.id ||
+        params.turnId !== turnId ||
+        final !== undefined
+      )
+        throw new Error("Unexpected final message");
+      final = params.item.text;
+    }
     if (method !== "turn/completed") return;
     const { threadId, turn } = params;
     if (
@@ -75,8 +90,15 @@ function observe(prompt, send) {
     const messages = turn.items.filter(
       (x) => x.type === "agentMessage" && x.phase === "final_answer"
     );
-    if (messages.length !== 1) throw new Error("Expected one final review message");
-    const output = JSON.parse(messages[0].text);
+    if (
+      messages.length > 1 ||
+      (messages.length && final !== undefined && messages[0].text !== final)
+    )
+      throw new Error("Inconsistent final review message");
+    const text = final ?? messages[0]?.text;
+    if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
+      throw new Error("Expected one bounded final message");
+    const output = JSON.parse(text);
     if (
       !Array.isArray(output?.verdicts) ||
       !Array.isArray(output.findings) ||
@@ -93,7 +115,7 @@ function observe(prompt, send) {
       status: turn.status,
     };
     if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
-    return { ...output, launcher };
+    return { ...output, launcher, text };
   };
 }
 
@@ -101,14 +123,20 @@ async function launch(prompt) {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "inherit"],
     timeout: 600000,
+    killSignal: "SIGKILL",
   });
   child.on("error", (error) => child.stdout.destroy(error));
   child.stdin.on("error", (error) => child.stdout.destroy(error));
-  const lines = createInterface({ input: child.stdout });
-  let bytes = 0;
-  child.stdout.on("data", (chunk) => {
-    bytes += chunk.length;
-    if (bytes > 16 * MAX_JSON_BYTES) child.stdout.destroy(new Error("Review stream too large"));
+  async function* boundedStream() {
+    let bytes = 0;
+    for await (const chunk of child.stdout) {
+      bytes += chunk.length;
+      if (bytes > MAX_CHANGED_FILE_BYTES) throw new Error("Review stream too large");
+      yield chunk;
+    }
+  }
+  const lines = createInterface({
+    input: require("node:stream").Readable.from(boundedStream(), { objectMode: false }),
   });
   try {
     const receive = observe(prompt, (message) => child.stdin.write(JSON.stringify(message) + "\n"));
@@ -120,7 +148,7 @@ async function launch(prompt) {
   } finally {
     lines.close();
     child.stdin.end();
-    child.kill();
+    child.kill("SIGKILL");
   }
 }
 
@@ -132,13 +160,15 @@ async function main([targetPath, workerId]) {
   if (worker?.profile !== nativeProfile || !matchesProfile(worker.profile, worker.runtime))
     throw new Error("Expected a frozen Astra 6.3 reviewer");
   let prompt = "";
+  let size = 0;
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
+    size += Buffer.byteLength(chunk);
+    if (size > MAX_CHANGED_FILE_BYTES) throw new Error("Review prompt too large");
     prompt += chunk;
-    if (Buffer.byteLength(prompt) > MAX_JSON_BYTES) throw new Error("Review prompt too large");
   }
   if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
-  const output = await launch(
+  const { text, launcher, verdicts, findings } = await launch(
     prompt +
       "\nRead only. Review " +
       JSON.stringify(target.source) +
@@ -147,18 +177,30 @@ async function main([targetPath, workerId]) {
       ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown."
   );
   const { worker_id, profile, runtime, lenses } = worker;
+  const digest = (data) => createHash("sha256").update(data).digest("hex");
+  const binding = { path: targetPath, sha256: digest(bytes) };
+  const receipt = JSON.stringify({ target: binding, worker_id, launcher, text });
+  if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
+  const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
+  writeProjectTextAtomic(process.cwd(), file, receipt, {
+    fileMode: 0o600,
+    directoryMode: 0o700,
+    replace: false,
+  });
   console.log(
     JSON.stringify({
       schema_version: 1,
       run_id: target.run_id,
       review_round: target.review_round,
-      target: { path: targetPath, sha256: createHash("sha256").update(bytes).digest("hex") },
+      target: binding,
       source: target.source,
       worker_id,
       profile,
       runtime,
       lenses,
-      ...output,
+      verdicts,
+      findings,
+      launcher: { path: file, sha256: digest(receipt) },
       checked_at: new Date().toISOString(),
     })
   );

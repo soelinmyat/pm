@@ -1,5 +1,6 @@
 "use strict";
 
+const { ASTRA_EFFORTS } = require("./workflow-runtime/model-profile");
 const dev = require("../../skills/dev/references/model-profiles.json");
 const nativeProfile = "codex-astra-63";
 const astra = {
@@ -20,7 +21,7 @@ function matchesProfile(name, runtime) {
     runtime.external_effects === false &&
     (name === nativeProfile || base.provider === "inline"
       ? runtime.effort === base.effort
-      : require("./workflow-runtime/model-profile").ASTRA_EFFORTS.has(runtime.effort))
+      : ASTRA_EFFORTS.has(runtime.effort))
   );
 }
 

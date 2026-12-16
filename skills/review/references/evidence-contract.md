@@ -299,7 +299,10 @@ replaying creation using `review-classification.js --root "$PWD" --report
 
 ### Native Astra 6.3 reviewer results
 
-Only `codex-astra-63` results add a required `launcher` object. The local
+Only `codex-astra-63` results add a required `launcher` path and SHA-256 binding to the
+exclusive `round-{N}/launcher/{turnId}.json` receipt. It binds the worker, exact
+target, launcher settings and final message. Each worker needs a fresh thread
+and turn. The local
 orchestrator records `modelProvider` (OpenAI's `openai` in Codex), `model`,
 `reasoningEffort` and `threadId` from the fresh read-only thread, then `turnId`
 and successful `status` from its matching turn. No turn overrides or reroutes
