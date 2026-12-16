@@ -309,5 +309,7 @@ and successful `status` from its matching turn. No turn overrides or reroutes
 are permitted. Only verdicts and findings come from the final message.
 A carry follow-up adds `independent` with the first launcher observation and
 message. Both turns must complete on the same thread with different IDs.
+The first response must cover every assigned lens. The second can add findings
+but must retain every original finding unchanged.
 The normal result hash covers the observation. This is trusted local evidence,
 not a cryptographic attestation. Historical records retain their original shape.

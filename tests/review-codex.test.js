@@ -115,3 +115,18 @@ test("carried hypotheses reach only a separate follow-up on the same thread", ()
   assert.equal(result.launcher.turnId, "b");
   assert.equal(result.independent.launcher.turnId, "a");
 });
+
+test("carry consolidation cannot discard or weaken an independent finding", () => {
+  const { validateIndependentReview } = require("../scripts/review-check");
+  const finding = { category: "bug", id: "original", severity: "high" };
+  const first = JSON.stringify({
+    verdicts: [{ lens: "bug", outcome: "findings", summary: "One defect" }],
+    findings: [finding],
+  });
+  assert.throws(() => validateIndependentReview(first, ["bug"], []), /retain/);
+  assert.throws(
+    () => validateIndependentReview(first, ["bug"], [{ ...finding, severity: "low" }]),
+    /retain/
+  );
+  assert.doesNotThrow(() => validateIndependentReview(first, ["bug"], [{ ...finding }]));
+});

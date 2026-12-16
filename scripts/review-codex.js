@@ -137,7 +137,7 @@ function observe(prompt, send, carry, lenses) {
             {
               type: "text",
               text:
-                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Retain independent findings.\n" +
+                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings.\n" +
                 carry,
             },
           ],
@@ -145,6 +145,12 @@ function observe(prompt, send, carry, lenses) {
       });
       return;
     }
+    if (independent)
+      require("./review-check").validateIndependentReview(
+        independent.text,
+        lenses,
+        output.findings
+      );
     return { ...output, launcher, text, independent };
   };
 }

@@ -1070,7 +1070,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         turns.has(first.launcher.turnId)
       )
         throw new Error("Invalid independent launcher turn");
-      validateIndependentReview(first.text, result.lenses);
+      validateIndependentReview(first.text, result.lenses, result.findings);
       turns.add(first.launcher.turnId);
     }
     const output = parseReviewMessage(text);
@@ -1188,8 +1188,23 @@ function validateResult(
   );
 }
 
-function validateIndependentReview(text, lenses) {
+function validateIndependentReview(text, lenses, consolidated = null) {
   const { verdicts, findings } = parseReviewMessage(text);
+  if (findings.length > MAX_FINDINGS_PER_REVIEWER || verdicts.length !== lenses.length)
+    throw new Error("Invalid independent review size");
+  if (consolidated !== null) {
+    if (!Array.isArray(consolidated) || consolidated.length > MAX_FINDINGS_PER_REVIEWER)
+      throw new Error("Invalid consolidated findings");
+    const remaining = [...consolidated];
+    for (const finding of findings) {
+      const index = remaining.findIndex((candidate) =>
+        require("node:util").isDeepStrictEqual(candidate, finding)
+      );
+      if (index === -1)
+        throw new Error("Consolidated answer must retain each independent finding unchanged");
+      remaining.splice(index, 1);
+    }
+  }
   const issues = [];
   validateVerdicts(verdicts, lenses, findings, "independent", issues);
   if (issues.length || findings.some((f) => !lenses.includes(f?.category)))
