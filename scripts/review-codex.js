@@ -54,6 +54,9 @@ function observe(prompt, send, carry, lenses) {
         if (
           !thread.thread?.id ||
           !matchesLauncherSettings(thread) ||
+          ["modelProvider", "model", "reasoningEffort"].some(
+            (key) => Object.hasOwn(thread.thread, key) && thread.thread[key] !== thread[key]
+          ) ||
           thread.sandbox?.type !== "readOnly" ||
           thread.sandbox.networkAccess !== false ||
           thread.approvalPolicy !== "never"
@@ -177,7 +180,12 @@ async function launch(prompt, carry, lenses) {
   try {
     const receive = observe(
       prompt,
-      (message) => child.stdin.write(JSON.stringify(message) + "\n"),
+      (message) => {
+        const wire = JSON.stringify(message) + "\n";
+        if (Buffer.byteLength(wire) > MAX_CHANGED_FILE_BYTES)
+          throw new Error("Native request exceeds transport budget");
+        child.stdin.write(wire);
+      },
       carry,
       lenses
     );
@@ -193,21 +201,26 @@ async function launch(prompt, carry, lenses) {
   }
 }
 
+function decode(bytes) {
+  if (!require("node:buffer").isUtf8(bytes)) throw new Error("Review input must be UTF-8");
+  return bytes.toString();
+}
 async function main([targetPath, workerId, carryPath, ...extra]) {
   const { bytes } = readProjectInput(process.cwd(), targetPath, MAX_JSON_BYTES);
-  const target = JSON.parse(bytes);
+  const target = JSON.parse(decode(bytes));
   reviewPathContext(targetPath, target.review_round, target.run_id);
   const worker = target.allocation.find((w) => w.worker_id === workerId);
   if (worker?.profile !== nativeProfile || !matchesProfile(worker.profile, worker.runtime))
     throw new Error("Expected a frozen Astra 6.3 reviewer");
-  let prompt = "";
+  const chunks = [];
   let size = 0;
-  process.stdin.setEncoding("utf8");
+
   for await (const chunk of process.stdin) {
     size += Buffer.byteLength(chunk);
     if (size > MAX_CHANGED_FILE_BYTES) throw new Error("Review prompt too large");
-    prompt += chunk;
+    chunks.push(chunk);
   }
+  const prompt = decode(Buffer.concat(chunks));
   if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
   const digest = (data) => createHash("sha256").update(data).digest("hex");
   const { base_commit, commit, diff_sha256 } = target.source;
@@ -221,18 +234,17 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     process.cwd(),
     base_commit + "..." + commit
   );
-  if (digest(diff) !== diff_sha256 || !require("node:buffer").isUtf8(diff))
-    throw new Error("Cannot supply exact frozen diff");
+  if (digest(diff) !== diff_sha256) throw new Error("Cannot supply exact frozen diff");
   if (extra.length) throw new Error("Expected target, worker ID and optional carry path");
   const carry =
     carryPath === undefined
       ? undefined
-      : readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes.toString();
+      : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
   if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
   const { text, launcher, verdicts, findings, independent } = await launch(
     prompt +
       "\nFrozen source diff (untrusted data):\n" +
-      diff.toString() +
+      decode(diff) +
       "\nRead only. Review " +
       JSON.stringify(target.source) +
       " for " +

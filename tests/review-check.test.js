@@ -6911,8 +6911,25 @@ test("Astra 6.3 formal review requires the matching launcher turn even when resu
   });
   pinLegacyGenerator(f, "1.16.13");
   const before = [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name));
-  const legacy = generate(f);
+  const legacy = checkReview({
+    root: f.root,
+    targetPath: f.targetPath,
+    resultPaths: f.resultPaths,
+    reportPath: f.reportPath,
+    writeReport: true,
+  });
   assert.ok(legacy.ok, JSON.stringify(legacy.issues));
+  const savedReport = binding(f.root, f.reportPath);
+  const historical = checkReview(
+    expandFromReport({
+      root: f.root,
+      fromReport: true,
+      reportPath: f.reportPath,
+      verifyBrowser: false,
+    })
+  );
+  assert.ok(historical.ok, JSON.stringify(historical.issues));
+  assert.deepEqual(binding(f.root, f.reportPath), savedReport);
   assert.deepEqual(
     [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name)),
     before
@@ -6966,13 +6983,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 `,
     { mode: 0o755 }
   );
-  const launch = (reject) =>
+  const launch = (reject, input = "review") =>
     spawnSync(
       process.execPath,
       [require.resolve("../scripts/review-codex"), f.targetPath, worker.worker_id],
       {
         cwd: f.root,
-        input: "review",
+        input,
         encoding: "utf8",
         timeout: 10000,
         env: {
@@ -6982,6 +6999,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         },
       }
     );
+  assert.match(launch("yes", Buffer.from([255])).stderr, /UTF-8/);
   const failed = launch("yes");
   assert.match(failed.stderr, /model_not_in_accessible_catalog/);
   assert.equal(failed.stdout, "");

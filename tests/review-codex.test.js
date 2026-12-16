@@ -29,6 +29,9 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
   assert.equal(run().launcher.turnId, "a");
   for (const change of [
     { start: { model: "gpt-6-astra" } },
+    { start: { thread: { id: "t", modelProvider: "other" } } },
+    { start: { thread: { id: "t", model: "gpt-6-astra" } } },
+    { start: { thread: { id: "t", reasoningEffort: "high" } } },
     { start: { reasoningEffort: null } },
     { start: { sandbox: { type: "workspaceWrite" } } },
     { start: { modelProvider: "other" } },
