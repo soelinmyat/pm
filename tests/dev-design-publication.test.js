@@ -10,45 +10,47 @@ const {
 } = require("../scripts/lib/dev-recovery-transaction");
 const { observeUnpublishedBranch } = require("../scripts/lib/dev-design-publication");
 
-function absentHistory(t, { native = false, qaOnly = false } = {}) {
-  const f = fixture(t);
+function absentHistory(f, { native = false, withQA = false, qaAlone = false } = {}) {
   let tx = JSON.parse(fs.readFileSync(f.transactionPath));
   const prior = "a".repeat(40);
   tx.release.prepared_commit = prior;
   const url = "https://github.com/test/repo.git";
   tx.source.push_url_sha256 = digest(url);
-  const target = {
-    ...(native ? { managed_native: true } : {}),
-    remote: "origin",
-    repository: "test/repo",
-    branch: "fix/transport",
-    commit: prior,
-  };
-  tx = schema.bindReleaseEvidence(tx, {
-    kind: "review",
-    commit: prior,
-    artifact: "review.json",
-    sha256: digest("review"),
-  });
-  tx = schema.planEffect(tx, { effect: "push", target });
-  tx = schema.beginEffect(tx, {
-    effect: "push",
-    actor: "root",
-    authority: f.session.authority,
-  }).transaction;
-  tx = schema.reconcileEffect(tx, {
-    effect: "push",
-    outcome: "absent",
-    expectedGeneration: tx.generation,
-    expectedAttempt: 1,
-    observation: native
-      ? { target, ref: "refs/heads/" + target.branch, receipt: { remote_tip: null } }
-      : { target, remote_ref_absent: true, remote_tip: null },
-    reason: "hook stopped push",
-  }).transaction;
-  if (qaOnly) {
+  if (!qaAlone) {
+    const target = {
+      ...(native ? { managed_native: true } : {}),
+      remote: "origin",
+      repository: "test/repo",
+      branch: "fix/transport",
+      commit: prior,
+    };
+    tx = schema.bindReleaseEvidence(tx, {
+      kind: "review",
+      commit: prior,
+      artifact: "review.json",
+      sha256: digest("review"),
+    });
+    tx = schema.planEffect(tx, { effect: "push", target });
+    tx = schema.beginEffect(tx, {
+      effect: "push",
+      actor: "root",
+      authority: f.session.authority,
+    }).transaction;
+    tx = schema.reconcileEffect(tx, {
+      effect: "push",
+      outcome: "absent",
+      expectedGeneration: tx.generation,
+      expectedAttempt: 1,
+      observation: native
+        ? { target, ref: "refs/heads/" + target.branch, receipt: { remote_tip: null } }
+        : { target, remote_ref_absent: true, remote_tip: null },
+      reason: "hook stopped push",
+    }).transaction;
+  }
+  if (withQA || qaAlone) {
     const commit = "b".repeat(40);
-    tx = schema.advancePreparedCommit(tx, { commit, reason: "Merge protected main" });
+    if (qaAlone) tx.release.prepared_commit = commit;
+    else tx = schema.advancePreparedCommit(tx, { commit, reason: "Merge protected main" });
     tx = schema.bindReleaseEvidence(tx, {
       kind: "qa",
       commit,
@@ -61,7 +63,7 @@ function absentHistory(t, { native = false, qaOnly = false } = {}) {
 }
 
 test("design recovery retains reconciled absent historical push and binds fresh remote reads", (t) => {
-  const { f, tx, url } = absentHistory(t),
+  const { f, tx, url } = absentHistory(fixture(t)),
     copy = structuredClone(tx),
     calls = [];
   const observe = (source) =>
@@ -91,7 +93,7 @@ test("design recovery retains reconciled absent historical push and binds fresh 
 });
 
 test("design recovery rejects inconsistent histories, unresolved or published effects and current bindings", (t) => {
-  const { f, tx } = absentHistory(t);
+  const { f, tx } = absentHistory(fixture(t));
   const edits = [
     (t) => (t.history[0].effects.push.attempts[0].status = "attempting"),
     (t) => (t.history[0].effects.push.attempts[0].observation.remote_ref_absent = false),
@@ -126,7 +128,7 @@ test("design recovery rejects inconsistent histories, unresolved or published ef
 });
 
 test("design remote observation fails closed for wrong destination, existing branch or PR and unavailable reads", (t) => {
-  const { f, tx, url } = absentHistory(t);
+  const { f, tx, url } = absentHistory(fixture(t));
   for (const replies of [
     [url + "\n" + url],
     [url.replace("test", "another")],
@@ -146,7 +148,7 @@ test("design remote observation fails closed for wrong destination, existing bra
 });
 
 test("an unrelated branch with the same prefix does not block an exact ref observation", (t) => {
-  const { f, tx, url } = absentHistory(t);
+  const { f, tx, url } = absentHistory(fixture(t));
   const { execFileSync } = require("node:child_process");
   const git = (args) => execFileSync("git", args, { cwd: f.root, encoding: "utf8" }).trim();
   const remote = git(["remote", "get-url", "origin"]);
@@ -162,58 +164,66 @@ test("an unrelated branch with the same prefix does not block an exact ref obser
   assert.throws(observe, /branch is present/);
 });
 
-for (const options of [{ native: true }, { qaOnly: true }, { native: true, qaOnly: true }]) {
-  test(`design recovery verifies unpublished history ${JSON.stringify(options)}`, (t) => {
-    const { f, tx } = absentHistory(t, options);
-    const copy = structuredClone(tx);
-    const proof = { remote_ref_absent: true, all_state_prs_absent: true };
-    let reads = 0;
-    const result = assertDesignRecoveryTransaction(tx, f.session, f.head, (source) => {
-      assert.deepEqual(source, tx.source);
-      reads++;
-      return proof;
+test("unpublished generation combinations", async (t) => {
+  const seed = fixture(t);
+  for (const options of [
+    { qaAlone: true },
+    { native: true },
+    { withQA: true },
+    { native: true, withQA: true },
+  ]) {
+    await t.test(`design recovery verifies unpublished history ${JSON.stringify(options)}`, () => {
+      const { f, tx } = absentHistory(seed, options);
+      const copy = structuredClone(tx);
+      const proof = { remote_ref_absent: true, all_state_prs_absent: true };
+      let reads = 0;
+      const result = assertDesignRecoveryTransaction(tx, f.session, f.head, (source) => {
+        assert.deepEqual(source, tx.source);
+        reads++;
+        return proof;
+      });
+      assert.equal(reads, 1);
+      assert.equal(result, proof);
+      assert.deepEqual(tx, copy);
+      assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
+      assert.throws(
+        () =>
+          assertDesignRecoveryTransaction(tx, f.session, f.head, () => {
+            throw new Error("remote publication not excluded");
+          }),
+        /remote publication not excluded/
+      );
     });
-    assert.equal(reads, 1);
-    assert.equal(result, proof);
-    assert.deepEqual(tx, copy);
-    assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
-    assert.throws(
-      () =>
-        assertDesignRecoveryTransaction(tx, f.session, f.head, () => {
-          throw new Error("remote publication not excluded");
-        }),
-      /remote publication not excluded/
-    );
-  });
-}
-
-test("native absence and QA-only archives must each match their exact generation", (t) => {
-  const { f, tx } = absentHistory(t, { native: true, qaOnly: true });
-  const edits = [
-    (o) => (o.ref = "refs/heads/another"),
-    (o) => (o.receipt.remote_tip = f.head),
-    (o) => delete o.receipt.remote_tip,
-    (o) => delete o.receipt,
-    (o) => (o.target.branch = "another"),
-    (o) => (o.target.commit = f.head),
-    (o) => (o.remote_ref_absent = false),
-    (o, qa) => (qa.evidence.qa.commit = f.head),
-    (o, qa) => (qa.evidence.qa.sha256 = "bad"),
-    (o, qa) => (qa.evidence.candidate = qa.evidence.qa),
-    (o, qa) => (qa.evidence.review = qa.evidence.qa),
-    (o, qa) => (qa.effects.push = tx.history[0].effects.push),
-    (o, qa) => (qa.pr_body_attestation = {}),
-    (o, qa, current) => (current.evidence.qa = { ...qa.evidence.qa, commit: f.head }),
-  ];
-  for (const edit of edits) {
-    const changed = structuredClone(tx);
-    edit(changed.history[0].effects.push.attempts[0].observation, changed.history[1], changed);
-    assert.throws(
-      () =>
-        assertDesignRecoveryTransaction(changed, f.session, f.head, () =>
-          assert.fail("unexpected read")
-        ),
-      /uncertified/
-    );
   }
+
+  await t.test("native absence and QA-only archives must each match their exact generation", () => {
+    const { f, tx } = absentHistory(seed, { native: true, withQA: true });
+    const edits = [
+      (o) => (o.ref = "refs/heads/another"),
+      (o) => (o.receipt.remote_tip = f.head),
+      (o) => delete o.receipt.remote_tip,
+      (o) => delete o.receipt,
+      (o) => (o.target.branch = "another"),
+      (o) => (o.target.commit = f.head),
+      (o) => (o.remote_ref_absent = false),
+      (o, qa) => (qa.evidence.qa.commit = f.head),
+      (o, qa) => (qa.evidence.qa.sha256 = "bad"),
+      (o, qa) => (qa.evidence.candidate = qa.evidence.qa),
+      (o, qa) => (qa.evidence.review = qa.evidence.qa),
+      (o, qa) => (qa.effects.push = tx.history[0].effects.push),
+      (o, qa) => (qa.pr_body_attestation = {}),
+      (o, qa, current) => (current.evidence.qa = { ...qa.evidence.qa, commit: f.head }),
+    ];
+    for (const edit of edits) {
+      const changed = structuredClone(tx);
+      edit(changed.history[0].effects.push.attempts[0].observation, changed.history[1], changed);
+      assert.throws(
+        () =>
+          assertDesignRecoveryTransaction(changed, f.session, f.head, () =>
+            assert.fail("unexpected read")
+          ),
+        /uncertified/
+      );
+    }
+  });
 });
