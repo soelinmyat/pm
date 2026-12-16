@@ -7,6 +7,7 @@ const { readProjectInput, writeProjectTextAtomic } = require("./lib/project-file
 const { reviewPathContext } = require("./lib/review-paths");
 const { MAX_JSON_BYTES, MAX_CHANGED_FILE_BYTES } = require("./lib/review-limits");
 const {
+  matchesLauncherSettings,
   parseReviewMessage,
   astra,
   nativeProfile,
@@ -15,7 +16,7 @@ const {
 } = require("./lib/review-profiles");
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send, carry) {
+function observe(prompt, send, carry, lenses) {
   let independent;
   let next = 0,
     thread,
@@ -52,9 +53,7 @@ function observe(prompt, send, carry) {
         thread = result;
         if (
           !thread.thread?.id ||
-          thread.model !== astra.model ||
-          thread.modelProvider !== "openai" ||
-          thread.reasoningEffort !== astra.effort ||
+          !matchesLauncherSettings(thread) ||
           thread.sandbox?.type !== "readOnly" ||
           thread.sandbox.networkAccess !== false ||
           thread.approvalPolicy !== "never"
@@ -111,6 +110,8 @@ function observe(prompt, send, carry) {
     const text = final ?? messages[0]?.text;
     if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
       throw new Error("Expected one bounded final message");
+    if (Buffer.byteLength(JSON.stringify(text)) > (MAX_JSON_BYTES - 8192) / (carry ? 2 : 1))
+      throw new Error("Final message exceeds its launcher receipt budget");
     const output = parseReviewMessage(text);
     const { modelProvider, model, reasoningEffort } = thread;
     const launcher = {
@@ -123,6 +124,7 @@ function observe(prompt, send, carry) {
     };
     if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
     if (carry && !independent) {
+      require("./review-check").validateIndependentReview(text, lenses);
       independent = { launcher, text };
       turnId = undefined;
       final = undefined;
@@ -147,7 +149,7 @@ function observe(prompt, send, carry) {
   };
 }
 
-async function launch(prompt, carry) {
+async function launch(prompt, carry, lenses) {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "inherit"],
     timeout: 600000,
@@ -170,7 +172,8 @@ async function launch(prompt, carry) {
     const receive = observe(
       prompt,
       (message) => child.stdin.write(JSON.stringify(message) + "\n"),
-      carry
+      carry,
+      lenses
     );
     for await (const line of lines) {
       const result = receive(JSON.parse(line));
@@ -229,7 +232,8 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       " for " +
       worker.lenses.join(", ") +
       ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
-    carry
+    carry,
+    worker.lenses
   );
   const { worker_id, profile, runtime, lenses } = worker;
   const binding = { path: targetPath, sha256: digest(bytes) };

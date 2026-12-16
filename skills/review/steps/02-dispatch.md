@@ -39,6 +39,10 @@ When step 7 applies, pass the project-relative file of this worker's carry
 groups as a third argument after the worker ID. Keep those hypotheses out of
 the initial brief. The launcher sends them after the independent answer,
 checks both turns on the same thread and records the consolidated result.
+Allow 64 MiB of protocol traffic per worker and 4 MiB less 8 KiB of overhead for
+the escaped final response, split equally between turns when carrying groups.
+If interrupted after receipt publication, preserve the orphan receipt and run a
+fresh thread for missing output. Never reconstruct a result from a receipt.
 
 For every profile, verify actual provider, model and effort against the frozen
 allocation before accepting output. If unavailable or different, stop. Never

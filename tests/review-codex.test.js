@@ -2,15 +2,15 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { observe } = require("../scripts/review-codex");
+const thread = {
+  thread: { id: "t" },
+  model: "gpt-6.3-astra",
+  modelProvider: "openai",
+  reasoningEffort: "medium",
+  sandbox: { type: "readOnly", networkAccess: false },
+  approvalPolicy: "never",
+};
 test("Astra 6.3 uses only a completed native turn with no override or reroute", () => {
-  const thread = {
-    thread: { id: "t" },
-    model: "gpt-6.3-astra",
-    modelProvider: "openai",
-    reasoningEffort: "medium",
-    sandbox: { type: "readOnly", networkAccess: false },
-    approvalPolicy: "never",
-  };
   const item = {
     type: "agentMessage",
     phase: "final_answer",
@@ -55,20 +55,38 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
 
 test("carried hypotheses reach only a separate follow-up on the same thread", () => {
   const sent = [];
-  const receive = observe("independent", (message) => sent.push(message), "carry this");
-  receive({ id: 0, result: {} });
-  receive({
-    id: 1,
-    result: {
-      thread: { id: "t" },
-      model: "gpt-6.3-astra",
-      modelProvider: "openai",
-      reasoningEffort: "medium",
-      sandbox: { type: "readOnly", networkAccess: false },
-      approvalPolicy: "never",
-    },
-  });
-  assert.equal(sent.at(-1).params.input[0].text, "independent");
+  function start() {
+    const receive = observe("independent", (message) => sent.push(message), "carry this", ["bug"]);
+    receive({ id: 0, result: {} });
+    receive({ id: 1, result: thread });
+    assert.equal(sent.at(-1).params.input[0].text, "independent");
+    return receive;
+  }
+  const incomplete = start();
+  incomplete({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
+  assert.throws(
+    () =>
+      incomplete({
+        method: "turn/completed",
+        params: {
+          threadId: "t",
+          turn: {
+            id: "a",
+            status: "completed",
+            error: null,
+            items: [
+              {
+                type: "agentMessage",
+                phase: "final_answer",
+                text: '{"verdicts":[],"findings":[]}',
+              },
+            ],
+          },
+        },
+      }),
+    /independent/
+  );
+  const receive = start();
   function complete(id, turnId) {
     receive({ id, result: { turn: { id: turnId, status: "inProgress" } } });
     return receive({
@@ -80,7 +98,11 @@ test("carried hypotheses reach only a separate follow-up on the same thread", ()
           status: "completed",
           error: null,
           items: [
-            { type: "agentMessage", phase: "final_answer", text: '{"verdicts":[],"findings":[]}' },
+            {
+              type: "agentMessage",
+              phase: "final_answer",
+              text: '{"verdicts":[{"lens":"bug","outcome":"clean","summary":"Checked source"}],"findings":[]}',
+            },
           ],
         },
       },

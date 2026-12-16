@@ -1070,7 +1070,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         turns.has(first.launcher.turnId)
       )
         throw new Error("Invalid independent launcher turn");
-      parseReviewMessage(first.text);
+      validateIndependentReview(first.text, result.lenses);
       turns.add(first.launcher.turnId);
     }
     const output = parseReviewMessage(text);
@@ -1186,6 +1186,14 @@ function validateResult(
     `${label}.verdicts`,
     issues
   );
+}
+
+function validateIndependentReview(text, lenses) {
+  const { verdicts, findings } = parseReviewMessage(text);
+  const issues = [];
+  validateVerdicts(verdicts, lenses, findings, "independent", issues);
+  if (issues.length || findings.some((f) => !lenses.includes(f?.category)))
+    throw new Error("Incomplete independent reviewer coverage");
 }
 
 function validateVerdicts(verdicts, assignedLenses, findings, label, issues) {
@@ -2821,6 +2829,7 @@ module.exports = {
   findingRenderChars,
   parseArgs,
   validateFrozenTarget,
+  validateIndependentReview,
   validateRenderedReportMarkers,
   validateSignal,
   validateTextLineRange,

@@ -26,11 +26,16 @@ function matchesProfile(name, runtime) {
 }
 
 // Local launcher observation. A selected model or an in-progress turn is insufficient.
-function validLauncher(value) {
+function matchesLauncherSettings(value) {
   return (
     value?.modelProvider === "openai" &&
     value.model === astra.model &&
-    value.reasoningEffort === astra.effort &&
+    value.reasoningEffort === astra.effort
+  );
+}
+function validLauncher(value) {
+  return (
+    matchesLauncherSettings(value) &&
     value.status === "completed" &&
     [value.threadId, value.turnId].every(
       (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
@@ -51,6 +56,7 @@ function parseReviewMessage(text) {
   return output;
 }
 module.exports = {
+  matchesLauncherSettings,
   parseReviewMessage,
   registry,
   nativeProfile,
