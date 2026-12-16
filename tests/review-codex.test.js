@@ -39,6 +39,16 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
     { end: { items: [{ ...item, text: '{"runtime":{},"verdicts":[],"findings":[]}' }] } },
     { message: { method: "model/rerouted" } },
     { message: { method: "error" } },
+    {
+      message: {
+        method: "item/completed",
+        params: {
+          threadId: "t",
+          turnId: "a",
+          item: { type: "agentMessage", phase: "final_answer" },
+        },
+      },
+    },
   ])
     assert.throws(() => run(change));
 });

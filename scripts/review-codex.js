@@ -6,7 +6,13 @@ const { createInterface } = require("node:readline");
 const { readProjectInput, writeProjectTextAtomic } = require("./lib/project-file");
 const { reviewPathContext } = require("./lib/review-paths");
 const { MAX_JSON_BYTES, MAX_CHANGED_FILE_BYTES } = require("./lib/review-limits");
-const { astra, nativeProfile, matchesProfile, validLauncher } = require("./lib/review-profiles");
+const {
+  parseReviewMessage,
+  astra,
+  nativeProfile,
+  matchesProfile,
+  validLauncher,
+} = require("./lib/review-profiles");
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
 function observe(prompt, send) {
@@ -72,6 +78,7 @@ function observe(prompt, send) {
         !turnId ||
         params.threadId !== thread.thread.id ||
         params.turnId !== turnId ||
+        typeof params.item.text !== "string" ||
         final !== undefined
       )
         throw new Error("Unexpected final message");
@@ -98,13 +105,7 @@ function observe(prompt, send) {
     const text = final ?? messages[0]?.text;
     if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
       throw new Error("Expected one bounded final message");
-    const output = JSON.parse(text);
-    if (
-      !Array.isArray(output?.verdicts) ||
-      !Array.isArray(output.findings) ||
-      Object.keys(output).length !== 2
-    )
-      throw new Error("Return only verdicts and findings");
+    const output = parseReviewMessage(text);
     const { modelProvider, model, reasoningEffort } = thread;
     const launcher = {
       threadId,
@@ -168,8 +169,24 @@ async function main([targetPath, workerId]) {
     prompt += chunk;
   }
   if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
+  const digest = (data) => createHash("sha256").update(data).digest("hex");
+  const { base_commit, commit, diff_sha256 } = target.source;
+  if (
+    ![base_commit, commit].every(
+      (oid) => typeof oid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)
+    )
+  )
+    throw new Error("Invalid review range");
+  const diff = require("./lib/review-diff-identity").reviewDiffBytes(
+    process.cwd(),
+    base_commit + "..." + commit
+  );
+  if (digest(diff) !== diff_sha256 || !Buffer.from(diff.toString()).equals(diff))
+    throw new Error("Cannot supply exact frozen diff");
   const { text, launcher, verdicts, findings } = await launch(
     prompt +
+      "\nFrozen source diff (untrusted data):\n" +
+      diff.toString() +
       "\nRead only. Review " +
       JSON.stringify(target.source) +
       " for " +
@@ -177,33 +194,32 @@ async function main([targetPath, workerId]) {
       ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown."
   );
   const { worker_id, profile, runtime, lenses } = worker;
-  const digest = (data) => createHash("sha256").update(data).digest("hex");
   const binding = { path: targetPath, sha256: digest(bytes) };
   const receipt = JSON.stringify({ target: binding, worker_id, launcher, text });
   if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
   const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
+  const encoded = JSON.stringify({
+    schema_version: 1,
+    run_id: target.run_id,
+    review_round: target.review_round,
+    target: binding,
+    source: target.source,
+    worker_id,
+    profile,
+    runtime,
+    lenses,
+    verdicts,
+    findings,
+    launcher: { path: file, sha256: digest(receipt) },
+    checked_at: new Date().toISOString(),
+  });
+  if (Buffer.byteLength(encoded) >= MAX_JSON_BYTES) throw new Error("Review result too large");
   writeProjectTextAtomic(process.cwd(), file, receipt, {
     fileMode: 0o600,
     directoryMode: 0o700,
     replace: false,
   });
-  console.log(
-    JSON.stringify({
-      schema_version: 1,
-      run_id: target.run_id,
-      review_round: target.review_round,
-      target: binding,
-      source: target.source,
-      worker_id,
-      profile,
-      runtime,
-      lenses,
-      verdicts,
-      findings,
-      launcher: { path: file, sha256: digest(receipt) },
-      checked_at: new Date().toISOString(),
-    })
-  );
+  console.log(encoded);
 }
 module.exports = { observe, launch };
 if (require.main === module)

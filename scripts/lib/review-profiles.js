@@ -39,4 +39,22 @@ function validLauncher(value) {
   );
 }
 
-module.exports = { registry, nativeProfile, astra, matchesProfile, validLauncher };
+function parseReviewMessage(text) {
+  if (typeof text !== "string") throw new Error("Expected review message");
+  const output = JSON.parse(text);
+  if (
+    !Array.isArray(output?.verdicts) ||
+    !Array.isArray(output.findings) ||
+    Object.keys(output).length !== 2
+  )
+    throw new Error("Return only verdicts and findings");
+  return output;
+}
+module.exports = {
+  parseReviewMessage,
+  registry,
+  nativeProfile,
+  astra,
+  matchesProfile,
+  validLauncher,
+};

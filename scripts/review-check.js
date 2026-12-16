@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 "use strict";
 
-const { nativeProfile, matchesProfile, validLauncher } = require("./lib/review-profiles");
+const {
+  parseReviewMessage,
+  nativeProfile,
+  matchesProfile,
+  validLauncher,
+} = require("./lib/review-profiles");
 const crypto = require("node:crypto");
 // Shared wrapper: sanitizes the Git environment for every call site here,
 // including the frozen-diff re-derivation the target binding depends on.
@@ -1051,11 +1056,12 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       throw new Error("Reused launcher thread or turn");
     turns.add(launcher.turnId);
     threads.add(launcher.threadId);
-    const output = JSON.parse(text);
+    const output = parseReviewMessage(text);
     if (
-      Object.keys(output).length !== 2 ||
-      JSON.stringify(output.verdicts) !== JSON.stringify(result.verdicts) ||
-      JSON.stringify(output.findings) !== JSON.stringify(result.findings)
+      !require("node:util").isDeepStrictEqual(output, {
+        verdicts: result.verdicts,
+        findings: result.findings,
+      })
     )
       throw new Error("Launcher output mismatch");
   } catch (error) {

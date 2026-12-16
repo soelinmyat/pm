@@ -6909,6 +6909,15 @@ test("Astra 6.3 formal review requires the matching launcher turn even when resu
     for (const dir of [f.root, f.root + "-origin.git"])
       fs.rmSync(dir, { recursive: true, force: true });
   });
+  pinLegacyGenerator(f, "1.16.13");
+  const before = [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name));
+  const legacy = generate(f);
+  assert.ok(legacy.ok, JSON.stringify(legacy.issues));
+  assert.deepEqual(
+    [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name)),
+    before
+  );
+  f.target.generator.version = PLUGIN_VERSION;
   const worker = f.target.allocation[0];
   worker.profile = "codex-astra-63";
   Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
@@ -6930,16 +6939,6 @@ test("Astra 6.3 formal review requires the matching launcher turn even when resu
     reasoningEffort: "medium",
     status: "completed",
   };
-  for (const change of [
-    { modelProvider: "other" },
-    { model: "gpt-6-astra" },
-    { reasoningEffort: "high" },
-    { status: "failed" },
-    { turnId: "" },
-  ]) {
-    write(f.root, file, { ...result, launcher: { ...receipt, ...change } });
-    assert.match(JSON.stringify(generate(f).issues), /launcher/);
-  }
   write(f.root, file, { ...result, launcher: receipt });
   assert.match(JSON.stringify(generate(f).issues), /launcher/);
   const bin = path.join(f.root, ".pm/bin");
@@ -6951,8 +6950,13 @@ const send = value => console.log(JSON.stringify(value))
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,params}=JSON.parse(line)
  if(id===0)send({id,result:{}})
- if(id===1 && params.ephemeral && params.sandbox==="read-only" && params.approvalPolicy==="never" && params.model==="gpt-6.3-astra" && params.config.model_reasoning_effort==="medium")send({id,result:{thread:{id:"t"},model:params.model,modelProvider:"openai",reasoningEffort:"medium",approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}})
+ if(id===1 && params.modelProvider==="openai" && params.ephemeral && params.sandbox==="read-only" && params.approvalPolicy==="never" && params.model==="gpt-6.3-astra" && params.config.model_reasoning_effort==="medium")send({id,result:{thread:{id:"t"},model:params.model,modelProvider:"openai",reasoningEffort:"medium",approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}})
  if(id===2 && params.threadId==="t" && !params.model && !params.effort){
+ if(!params.input[0].text.includes(${JSON.stringify(
+   require("../scripts/lib/review-diff-identity")
+     .reviewDiffBytes(f.root, f.target.source.base_commit + "..." + f.target.source.commit)
+     .toString()
+ )}))process.exit(5)
  send({id,result:{turn:{id:"a",status:"inProgress"}}})
  if(process.env.REJECT_MODEL) return send({method:"error",params:{error:{message:"model_not_in_accessible_catalog"}}})
  send({method:"item/completed",params:{threadId:"t",turnId:"a",item:{type:"agentMessage",phase:"final_answer",text:${JSON.stringify(JSON.stringify({ verdicts: result.verdicts, findings: [] }))}}}})
@@ -6989,9 +6993,65 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   write(f.root, file, observed);
   const receiptPath = path.join(f.root, observed.launcher.path);
   const bytes = fs.readFileSync(receiptPath);
+  for (const change of [
+    { modelProvider: "other" },
+    { model: "gpt-6-astra" },
+    { reasoningEffort: "high" },
+    { status: "failed" },
+    { turnId: "" },
+  ]) {
+    const modified = JSON.parse(bytes);
+    Object.assign(modified.launcher, change);
+    write(f.root, observed.launcher.path, modified);
+    write(f.root, file, { ...observed, launcher: binding(f.root, observed.launcher.path) });
+    assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  }
+  write(f.root, file, observed);
+  fs.writeFileSync(receiptPath, bytes);
   fs.appendFileSync(receiptPath, " ");
   assert.match(JSON.stringify(generate(f).issues), /launcher/);
   fs.writeFileSync(receiptPath, bytes);
   const checked = generate(f);
   assert.ok(checked.ok, checked.issues.join(" "));
+});
+
+test("Astra 6.3 allocations require distinct launcher threads even with different turns", (t) => {
+  const f = makeFixture({ maxWorkers: 2 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const worker of f.target.allocation) {
+    worker.profile = "codex-astra-63";
+    Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  }
+  write(f.root, f.targetPath, f.target);
+  f.resultPaths.forEach((name, i) => {
+    const result = JSON.parse(fs.readFileSync(path.join(f.root, name)));
+    const { profile, runtime } = f.target.allocation[i];
+    const target = binding(f.root, f.targetPath);
+    const turnId = "turn-" + i;
+    const receipt = f.targetPath.replace("target.json", "launcher/" + turnId + ".json");
+    write(f.root, receipt, {
+      target,
+      worker_id: result.worker_id,
+      launcher: {
+        modelProvider: "openai",
+        model: runtime.model,
+        reasoningEffort: "medium",
+        threadId: "same",
+        turnId,
+        status: "completed",
+      },
+      text: JSON.stringify({ verdicts: result.verdicts, findings: [] }),
+    });
+    write(f.root, name, {
+      ...result,
+      profile,
+      runtime,
+      target,
+      launcher: binding(f.root, receipt),
+    });
+  });
+  assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
 });
