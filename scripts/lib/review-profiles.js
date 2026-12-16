@@ -1,0 +1,41 @@
+"use strict";
+
+const dev = require("../../skills/dev/references/model-profiles.json");
+const nativeProfile = "codex-astra-63";
+const astra = {
+  provider: "codex",
+  model: "gpt-6.3-astra",
+  effort: "medium",
+  externalEffects: false,
+};
+const registry = { ...dev, profiles: { ...dev.profiles, [nativeProfile]: astra } };
+
+function matchesProfile(name, runtime) {
+  if (typeof name !== "string" || !Object.hasOwn(registry.profiles, name) || !runtime) return false;
+  const base = registry.profiles[name];
+  return (
+    !!base &&
+    base.provider === runtime?.provider &&
+    base.model === runtime.model &&
+    runtime.external_effects === false &&
+    (name === nativeProfile || base.provider === "inline"
+      ? runtime.effort === base.effort
+      : require("./workflow-runtime/model-profile").ASTRA_EFFORTS.has(runtime.effort))
+  );
+}
+
+// Local launcher observation. A selected model or an in-progress turn is insufficient.
+function validLauncher(value) {
+  return (
+    value?.modelProvider === "openai" &&
+    value.model === astra.model &&
+    value.reasoningEffort === astra.effort &&
+    value.status === "completed" &&
+    [value.threadId, value.turnId].every(
+      (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+    ) &&
+    Object.keys(value).length === 6
+  );
+}
+
+module.exports = { registry, nativeProfile, astra, matchesProfile, validLauncher };

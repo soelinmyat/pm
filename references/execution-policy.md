@@ -61,3 +61,19 @@ defaults to an existing worker.
 To return new sessions to workhorse defaults, save an empty policy with
 `"defaults": {}` and `"workflows": {}` at the relevant scope, or remove the
 explicitly selected policy. An empty project policy still permits user defaults.
+
+## Native Astra 6.3 formal review
+
+Select `--profile codex-astra-63` when freezing a new Review target, or save
+`{"schema_version":1,"defaults":{},"workflows":{"review":{"codex":{"model":"gpt-6.3-astra","effort":"medium"}}}}`.
+This Review-only profile requires medium effort. Existing defaults and retained
+rounds keep their identities. There is no automatic model upgrade or fallback.
+
+Put the intended Codex executable first on PATH for the review process. Check
+`codex --version`. The [app-server catalogue](https://learn.chatgpt.com/docs/app-server#list-models-modellist)
+helps select a model. Only a matching completed turn supplies local execution
+evidence. In a local probe the desktop-bundled CLI 0.177.3 completed a read-only
+turn. Homebrew 0.154.0 echoed the requested settings at thread creation but
+failed inference with `model_not_in_accessible_catalog`. Availability varies by
+launcher and account. If the turn fails, select a supported launcher and repeat
+the review with fresh results. Never relabel an Astra 6 turn as 6.3.

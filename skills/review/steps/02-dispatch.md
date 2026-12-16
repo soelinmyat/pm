@@ -25,6 +25,20 @@ Produce exactly one hash-bound JSON result for every physical reviewer in `targe
 7a. Reviewers are read-only. They do not edit, commit, push, update gates, or decide product/design questions.
 8. The checker's limits are shared by the whole round: 24 findings and 7,200 rendered characters of finding text across all reviewers. Give each formal reviewer a character share in proportion to its assigned lenses, leaving headroom for any adjudication text, and tell it critical and high findings come first and that sibling instances of one cause are one finding. Never add a smaller finding-count cap such as "at most N findings": it throttles discovery and turns one review into many rounds. Complete discovery belongs in the exhaustive sweep below; if a formal result still overflows (more than 24 findings or the text budget), re-dispatch the largest result once with its share restated, then report the actual resource limit.
 
+### Native Codex allocation
+
+For `codex-astra-63`, replace generic dispatch and the reviewer envelope with
+`node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" < "$brief"`
+from the source root. Use the project-relative target path. Supply the assigned
+brief, applicable evidence rules, acceptance criteria and frozen diff. Ask for
+only the verdicts and findings arrays inside one JSON object. Save successful
+stdout as the result using step 6. On launcher failure stop, preserve diagnostics
+and fix the launcher. Inline fallback cannot certify this profile.
+
+For every profile, verify actual provider, model and effort against the frozen
+allocation before accepting output. If unavailable or different, stop. Never
+copy a target identity into a mismatched worker response.
+
 ### Exhaustive sweep (before a formal wave)
 
 **Goal:** surface every issue reviewers can find in one pass, outside the formal report budget, so the formal round confirms a finished change instead of discovering problems a few at a time.

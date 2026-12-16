@@ -1,0 +1,44 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { observe } = require("../scripts/review-codex");
+test("Astra 6.3 uses only a completed native turn with no override or reroute", () => {
+  const thread = {
+    thread: { id: "t" },
+    model: "gpt-6.3-astra",
+    modelProvider: "openai",
+    reasoningEffort: "medium",
+    sandbox: { type: "readOnly", networkAccess: false },
+    approvalPolicy: "never",
+  };
+  const item = {
+    type: "agentMessage",
+    phase: "final_answer",
+    text: '{"verdicts":[],"findings":[]}',
+  };
+  const turn = { id: "a", status: "completed", error: null, items: [item] };
+  function run({ start = {}, end = {}, message, threadId = "t" } = {}) {
+    const send = () => {};
+    const receive = observe("review", send);
+    receive({ id: 0, result: {} });
+    receive({ id: 1, result: { ...thread, ...start } });
+    receive({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
+    if (message) receive(message);
+    return receive({ method: "turn/completed", params: { threadId, turn: { ...turn, ...end } } });
+  }
+  assert.equal(run().launcher.turnId, "a");
+  for (const change of [
+    { start: { model: "gpt-6-astra" } },
+    { start: { reasoningEffort: null } },
+    { start: { sandbox: { type: "workspaceWrite" } } },
+    { start: { modelProvider: "other" } },
+    { threadId: "x" },
+    { end: { id: "b" } },
+    { end: { status: "failed" } },
+    { end: { items: [] } },
+    { end: { items: [{ ...item, text: '{"runtime":{},"verdicts":[],"findings":[]}' }] } },
+    { message: { method: "model/rerouted" } },
+    { message: { method: "error" } },
+  ])
+    assert.throws(() => run(change));
+});

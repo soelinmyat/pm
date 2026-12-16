@@ -224,3 +224,7 @@ Ship accepts an existing explicit task or standing user authorization covering P
 ## Windows Notes
 
 If you are installing on Windows, enable Developer Mode or use PowerShell as Administrator so the skill symlinks and immutable design-capture bundle pointers can be created successfully.
+
+For optional [Astra 6.3 medium formal Review](../references/execution-policy.md#native-astra-63-formal-review),
+use a Codex app-server launcher that can complete the requested turn. The desktop
+bundle and the CLI on PATH can have different model access.

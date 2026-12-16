@@ -6902,3 +6902,45 @@ for (const scenario of [
     { skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2" },
     managedNativeFixture(scenario)
   );
+
+test("Astra 6.3 formal review requires the matching launcher turn even when result repeats the target", (t) => {
+  const f = makeFixture({ maxWorkers: 1 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const worker = f.target.allocation[0];
+  worker.profile = "codex-astra-63";
+  Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  write(f.root, f.targetPath, f.target);
+  const file = f.resultPaths[0];
+  const result = {
+    ...JSON.parse(fs.readFileSync(path.join(f.root, file))),
+    profile: worker.profile,
+    runtime: worker.runtime,
+    target: binding(f.root, f.targetPath),
+  };
+  write(f.root, file, result);
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  const receipt = {
+    threadId: "thread",
+    turnId: "turn",
+    modelProvider: "openai",
+    model: "gpt-6.3-astra",
+    reasoningEffort: "medium",
+    status: "completed",
+  };
+  for (const change of [
+    { modelProvider: "other" },
+    { model: "gpt-6-astra" },
+    { reasoningEffort: "high" },
+    { status: "failed" },
+    { turnId: "" },
+  ]) {
+    write(f.root, file, { ...result, launcher: { ...receipt, ...change } });
+    assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  }
+  write(f.root, file, { ...result, launcher: receipt });
+  const checked = generate(f);
+  assert.ok(checked.ok, checked.issues.join(" "));
+});

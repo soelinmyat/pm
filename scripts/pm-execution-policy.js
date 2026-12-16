@@ -10,9 +10,10 @@ const {
   validateExecutionPolicy,
 } = require("./lib/execution-policy");
 const profiles = require("../skills/dev/references/model-profiles.json");
+const { registry: review, astra } = require("./lib/review-profiles");
 const registries = {
   dev: profiles,
-  review: profiles,
+  review,
   rfc: require("../skills/rfc/references/model-profiles.json"),
   groom: require("./lib/groom-runtime-profile").PROFILES,
 };
@@ -25,7 +26,10 @@ function validateRegisteredPolicy(value) {
       if (
         selection &&
         !Object.values(registry.profiles).some(
-          (p) => p.provider === provider && p.model === selection.model
+          (p) =>
+            p.provider === provider &&
+            p.model === selection.model &&
+            (p !== astra || selection.effort === p.effort)
         )
       )
         throw new Error(`unsupported ${provider} model ${selection.model} for ${workflow}`);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
+const { nativeProfile, matchesProfile, validLauncher } = require("./lib/review-profiles");
 const crypto = require("node:crypto");
 // Shared wrapper: sanitizes the Git environment for every call site here,
 // including the frozen-diff re-derivation the target binding depends on.
@@ -191,8 +192,14 @@ function checkReview(options) {
   );
   const signals = [];
   const seenWorkers = new Set();
+  const turns = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
+    if (resultFile.value?.profile === nativeProfile) {
+      const id = resultFile.value.launcher?.turnId;
+      if (turns.has(id)) add(issues, "launcher", "duplicate native turn");
+      turns.add(id);
+    }
     validateResult(
       root,
       resultFile.value,
@@ -906,6 +913,8 @@ function validateLensesAndAllocation(target, issues) {
     workers.add(worker.worker_id);
     if (!text(worker.profile) || worker.independent !== true)
       add(issues, at, "requires profile and independent true");
+    if (!matchesProfile(worker.profile, worker.runtime))
+      add(issues, at, "must match a known Review profile");
     validateRuntime(worker.runtime, `${at}.runtime`, issues);
     if (!Array.isArray(worker.lenses) || worker.lenses.length === 0)
       add(issues, `${at}.lenses`, "must be non-empty");
@@ -1042,6 +1051,7 @@ function validateResult(
       "worker_id",
       "profile",
       "runtime",
+      ...(result.profile === nativeProfile ? ["launcher"] : []),
       "lenses",
       "verdicts",
       "findings",
@@ -1065,6 +1075,8 @@ function validateResult(
     add(issues, `${label}.worker_id`, "must identify one unused planned reviewer");
   seenWorkers.add(result.worker_id);
   if (plan) {
+    if (plan.profile === nativeProfile && !validLauncher(result.launcher))
+      add(issues, label, "requires matching completed native launcher observation");
     if (result.profile !== plan.profile) add(issues, `${label}.profile`, "must match allocation");
     if (JSON.stringify(result.runtime) !== JSON.stringify(plan.runtime))
       add(issues, `${label}.runtime`, "must match allocation runtime");

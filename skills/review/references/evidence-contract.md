@@ -296,3 +296,13 @@ requires fresh source review and gates for the changed work.
 If the immutable classification record already exists, inspect it without
 replaying creation using `review-classification.js --root "$PWD" --report
 "{round}/report.json" --check "{round}/classification-resolution.json"`.
+
+### Native Astra 6.3 reviewer results
+
+Only `codex-astra-63` results add a required `launcher` object. The local
+orchestrator records `modelProvider` (OpenAI's `openai` in Codex), `model`,
+`reasoningEffort` and `threadId` from the fresh read-only thread, then `turnId`
+and successful `status` from its matching turn. No turn overrides or reroutes
+are permitted. Only verdicts and findings come from the final message.
+The normal result hash covers the observation. This is trusted local evidence,
+not a cryptographic attestation. Historical records retain their original shape.

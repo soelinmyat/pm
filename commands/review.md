@@ -18,3 +18,6 @@ Finalized classification-only disputes can use the
 [immutable peer-consensus protocol](../skills/review/references/evidence-contract.md#frozen-classification-reconciliation).
 Original reports remain frozen; stronger behavioral safeguards and complete
 successor-source review still apply.
+
+For explicit `codex-astra-63` review use the native Codex launcher in Step 2.
+A matching completed read-only turn is required for each allocation.
