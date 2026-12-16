@@ -10,7 +10,7 @@ const {
   validateExecutionPolicy,
 } = require("./lib/execution-policy");
 const profiles = require("../skills/dev/references/model-profiles.json");
-const { registry: review, astra } = require("./lib/review-profiles");
+const { registry: review, matchesProfile } = require("./lib/review-profiles");
 const registries = {
   dev: profiles,
   review,
@@ -25,11 +25,10 @@ function validateRegisteredPolicy(value) {
       const selection = value.workflows[workflow]?.[provider] || value.defaults[provider];
       if (
         selection &&
-        !Object.values(registry.profiles).some(
-          (p) =>
-            p.provider === provider &&
-            p.model === selection.model &&
-            (p.model !== astra.model || selection.effort === p.effort)
+        !Object.entries(registry.profiles).some(([name, p]) =>
+          workflow === "review"
+            ? matchesProfile(name, { provider, ...selection, external_effects: false })
+            : p.provider === provider && p.model === selection.model
         )
       )
         throw new Error(`unsupported ${provider} model ${selection.model} for ${workflow}`);

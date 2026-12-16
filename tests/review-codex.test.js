@@ -17,12 +17,12 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
     text: '{"verdicts":[],"findings":[]}',
   };
   const turn = { id: "a", status: "completed", error: null, items: [item] };
-  function run({ start = {}, end = {}, message, threadId = "t" } = {}) {
+  function run({ start = {}, opening = {}, end = {}, message, threadId = "t" } = {}) {
     const send = () => {};
     const receive = observe("review", send);
     receive({ id: 0, result: {} });
     receive({ id: 1, result: { ...thread, ...start } });
-    receive({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
+    receive({ id: 2, result: { turn: { id: "a", status: "inProgress", ...opening } } });
     if (message) receive(message);
     return receive({ method: "turn/completed", params: { threadId, turn: { ...turn, ...end } } });
   }
@@ -36,6 +36,16 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
     { start: { sandbox: { type: "workspaceWrite" } } },
     { start: { modelProvider: "other" } },
     { threadId: "x" },
+    { opening: { model: "gpt-6-astra" } },
+    {
+      message: {
+        method: "turn/started",
+        params: { threadId: "t", turn: { id: "a", modelProvider: "other" } },
+      },
+    },
+    { end: { reasoningEffort: "high" } },
+    { end: { modelProvider: "other" } },
+    { end: { model: "unknown" } },
     { end: { id: "b" } },
     { end: { status: "failed" } },
     { end: { items: [] } },
@@ -122,14 +132,22 @@ test("carried hypotheses reach only a separate follow-up on the same thread", ()
 test("carry consolidation cannot discard or weaken an independent finding", () => {
   const { validateIndependentReview } = require("../scripts/review-check");
   const finding = { category: "bug", id: "original", severity: "high" };
-  const first = JSON.stringify({
+  const first = {
     verdicts: [{ lens: "bug", outcome: "findings", summary: "One defect" }],
     findings: [finding],
-  });
+  };
   assert.throws(() => validateIndependentReview(first, ["bug"], []), /retain/);
   assert.throws(
     () => validateIndependentReview(first, ["bug"], [{ ...finding, severity: "low" }]),
     /retain/
   );
   assert.doesNotThrow(() => validateIndependentReview(first, ["bug"], [{ ...finding }]));
+});
+
+test("protocol budget includes outgoing and incoming bytes across turns", () => {
+  const charge = require("../scripts/review-codex").protocolBudget(6);
+  charge("é");
+  charge(Buffer.alloc(3));
+  charge("x");
+  assert.throws(() => charge(Buffer.alloc(1)), /transport budget/);
 });

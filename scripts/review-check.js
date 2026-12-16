@@ -1070,7 +1070,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         turns.has(first.launcher.turnId)
       )
         throw new Error("Invalid independent launcher turn");
-      validateIndependentReview(first.text, result.lenses, result.findings);
+      validateIndependentReview(parseReviewMessage(first.text), result.lenses, result.findings);
       turns.add(first.launcher.turnId);
     }
     const output = parseReviewMessage(text);
@@ -1188,8 +1188,7 @@ function validateResult(
   );
 }
 
-function validateIndependentReview(text, lenses, consolidated = null) {
-  const { verdicts, findings } = parseReviewMessage(text);
+function validateIndependentReview({ verdicts, findings }, lenses, consolidated = null) {
   if (findings.length > MAX_FINDINGS_PER_REVIEWER || verdicts.length !== lenses.length)
     throw new Error("Invalid independent review size");
   if (consolidated !== null) {

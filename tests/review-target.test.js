@@ -130,6 +130,13 @@ test("Review opts into exact Astra 6.3 medium without changing Dev or retained p
       assert.throws(() => validateRegisteredPolicy(policy));
       fs.writeFileSync(path.join(root, ".pm/execution-policy.json"), JSON.stringify(policy));
       assert.throws(() => resolveReviewProfile({ env }, root));
+      const show = require("node:child_process").spawnSync(
+        process.execPath,
+        [require.resolve("../scripts/pm-execution-policy"), "show", "--source-dir", root],
+        { env, encoding: "utf8" }
+      );
+      assert.equal(show.status, 2, show.stdout);
+      assert.match(show.stderr, /unsupported/);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

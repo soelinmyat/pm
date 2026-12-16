@@ -15,9 +15,28 @@ const {
   validLauncher,
 } = require("./lib/review-profiles");
 
+// Leave room for both launcher observations, worker and target bindings, and JSON framing.
+const RESPONSE_BYTES = MAX_JSON_BYTES - 8192;
+function protocolBudget(remaining = 64 * 1024 * 1024) {
+  return (chunk) => {
+    remaining -= Buffer.byteLength(chunk);
+    if (remaining < 0) throw new Error("Native review exceeds transport budget");
+  };
+}
+
 // One ephemeral thread per allocation. Never override its settings on turn/start.
 function observe(prompt, send, carry, lenses) {
-  let independent;
+  let independent, firstAnswer;
+  function verifySettings(...observations) {
+    for (const value of observations)
+      if (
+        value &&
+        ["modelProvider", "model", "reasoningEffort"].some(
+          (key) => Object.hasOwn(value, key) && value[key] !== thread[key]
+        )
+      )
+        throw new Error("Unexpected Codex launcher settings");
+  }
   let next = 0,
     thread,
     turnId,
@@ -33,6 +52,7 @@ function observe(prompt, send, carry, lenses) {
         "Codex launcher failed or changed model settings: " +
           (error?.message || params?.error?.message || method)
       );
+    if (thread) verifySettings(result, result?.turn, params, params?.turn, params?.thread);
     if (id !== undefined) {
       if (method || id !== next++ || !result) throw new Error("Unexpected Codex response");
       if (id === 0) {
@@ -51,12 +71,10 @@ function observe(prompt, send, carry, lenses) {
         });
       } else if (id === 1) {
         thread = result;
+        verifySettings(thread.thread);
         if (
           !thread.thread?.id ||
           !matchesLauncherSettings(thread) ||
-          ["modelProvider", "model", "reasoningEffort"].some(
-            (key) => Object.hasOwn(thread.thread, key) && thread.thread[key] !== thread[key]
-          ) ||
           thread.sandbox?.type !== "readOnly" ||
           thread.sandbox.networkAccess !== false ||
           thread.approvalPolicy !== "never"
@@ -113,7 +131,7 @@ function observe(prompt, send, carry, lenses) {
     const text = final ?? messages[0]?.text;
     if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
       throw new Error("Expected one bounded final message");
-    if (Buffer.byteLength(JSON.stringify(text)) > (MAX_JSON_BYTES - 8192) / (carry ? 2 : 1))
+    if (Buffer.byteLength(JSON.stringify(text)) > RESPONSE_BYTES / (carry ? 2 : 1))
       throw new Error("Final message exceeds its launcher receipt budget");
     const output = parseReviewMessage(text);
     const { modelProvider, model, reasoningEffort } = thread;
@@ -127,7 +145,8 @@ function observe(prompt, send, carry, lenses) {
     };
     if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
     if (carry && !independent) {
-      require("./review-check").validateIndependentReview(text, lenses);
+      require("./review-check").validateIndependentReview(output, lenses);
+      firstAnswer = output;
       independent = { launcher, text };
       turnId = undefined;
       final = undefined;
@@ -149,11 +168,7 @@ function observe(prompt, send, carry, lenses) {
       return;
     }
     if (independent)
-      require("./review-check").validateIndependentReview(
-        independent.text,
-        lenses,
-        output.findings
-      );
+      require("./review-check").validateIndependentReview(firstAnswer, lenses, output.findings);
     return { ...output, launcher, text, independent };
   };
 }
@@ -166,11 +181,10 @@ async function launch(prompt, carry, lenses) {
   });
   child.on("error", (error) => child.stdout.destroy(error));
   child.stdin.on("error", (error) => child.stdout.destroy(error));
+  const charge = protocolBudget();
   async function* boundedStream() {
-    let bytes = 0;
     for await (const chunk of child.stdout) {
-      bytes += chunk.length;
-      if (bytes > MAX_CHANGED_FILE_BYTES) throw new Error("Review stream too large");
+      charge(chunk);
       yield chunk;
     }
   }
@@ -182,8 +196,7 @@ async function launch(prompt, carry, lenses) {
       prompt,
       (message) => {
         const wire = JSON.stringify(message) + "\n";
-        if (Buffer.byteLength(wire) > MAX_CHANGED_FILE_BYTES)
-          throw new Error("Native request exceeds transport budget");
+        charge(wire);
         child.stdin.write(wire);
       },
       carry,
@@ -281,7 +294,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   });
   console.log(encoded);
 }
-module.exports = { observe, launch };
+module.exports = { observe, launch, protocolBudget };
 if (require.main === module)
   main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
