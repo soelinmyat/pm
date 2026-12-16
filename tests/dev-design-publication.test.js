@@ -10,7 +10,7 @@ const {
 } = require("../scripts/lib/dev-recovery-transaction");
 const { observeUnpublishedBranch } = require("../scripts/lib/dev-design-publication");
 
-function absentHistory(t) {
+function absentHistory(t, { native = false, qaOnly = false } = {}) {
   const f = fixture(t);
   let tx = JSON.parse(fs.readFileSync(f.transactionPath));
   const prior = "a".repeat(40);
@@ -18,6 +18,7 @@ function absentHistory(t) {
   const url = "https://github.com/test/repo.git";
   tx.source.push_url_sha256 = digest(url);
   const target = {
+    ...(native ? { managed_native: true } : {}),
     remote: "origin",
     repository: "test/repo",
     branch: "fix/transport",
@@ -38,9 +39,23 @@ function absentHistory(t) {
   tx = schema.reconcileEffect(tx, {
     effect: "push",
     outcome: "absent",
-    observation: { target, remote_ref_absent: true, remote_tip: null },
+    expectedGeneration: tx.generation,
+    expectedAttempt: 1,
+    observation: native
+      ? { target, ref: "refs/heads/" + target.branch, receipt: { remote_tip: null } }
+      : { target, remote_ref_absent: true, remote_tip: null },
     reason: "hook stopped push",
   }).transaction;
+  if (qaOnly) {
+    const commit = "b".repeat(40);
+    tx = schema.advancePreparedCommit(tx, { commit, reason: "Merge protected main" });
+    tx = schema.bindReleaseEvidence(tx, {
+      kind: "qa",
+      commit,
+      artifact: "qa/report.json",
+      sha256: digest("qa"),
+    });
+  }
   tx = schema.advancePreparedCommit(tx, { commit: f.head, reason: "Fix changed UI" });
   return { f, tx, url };
 }
@@ -145,4 +160,60 @@ test("an unrelated branch with the same prefix does not block an exact ref obser
   assert.equal(observe().remote_ref_absent, true);
   git(["push", "origin", "HEAD:refs/heads/fix/transport"]);
   assert.throws(observe, /branch is present/);
+});
+
+for (const options of [{ native: true }, { qaOnly: true }, { native: true, qaOnly: true }]) {
+  test(`design recovery verifies unpublished history ${JSON.stringify(options)}`, (t) => {
+    const { f, tx } = absentHistory(t, options);
+    const copy = structuredClone(tx);
+    const proof = { remote_ref_absent: true, all_state_prs_absent: true };
+    let reads = 0;
+    const result = assertDesignRecoveryTransaction(tx, f.session, f.head, (source) => {
+      assert.deepEqual(source, tx.source);
+      reads++;
+      return proof;
+    });
+    assert.equal(reads, 1);
+    assert.equal(result, proof);
+    assert.deepEqual(tx, copy);
+    assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
+    assert.throws(
+      () =>
+        assertDesignRecoveryTransaction(tx, f.session, f.head, () => {
+          throw new Error("remote publication not excluded");
+        }),
+      /remote publication not excluded/
+    );
+  });
+}
+
+test("native absence and QA-only archives must each match their exact generation", (t) => {
+  const { f, tx } = absentHistory(t, { native: true, qaOnly: true });
+  const edits = [
+    (o) => (o.ref = "refs/heads/another"),
+    (o) => (o.receipt.remote_tip = f.head),
+    (o) => delete o.receipt.remote_tip,
+    (o) => delete o.receipt,
+    (o) => (o.target.branch = "another"),
+    (o) => (o.target.commit = f.head),
+    (o) => (o.remote_ref_absent = false),
+    (o, qa) => (qa.evidence.qa.commit = f.head),
+    (o, qa) => (qa.evidence.qa.sha256 = "bad"),
+    (o, qa) => (qa.evidence.candidate = qa.evidence.qa),
+    (o, qa) => (qa.evidence.review = qa.evidence.qa),
+    (o, qa) => (qa.effects.push = tx.history[0].effects.push),
+    (o, qa) => (qa.pr_body_attestation = {}),
+    (o, qa, current) => (current.evidence.qa = { ...qa.evidence.qa, commit: f.head }),
+  ];
+  for (const edit of edits) {
+    const changed = structuredClone(tx);
+    edit(changed.history[0].effects.push.attempts[0].observation, changed.history[1], changed);
+    assert.throws(
+      () =>
+        assertDesignRecoveryTransaction(changed, f.session, f.head, () =>
+          assert.fail("unexpected read")
+        ),
+      /uncertified/
+    );
+  }
 });
