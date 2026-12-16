@@ -66,6 +66,10 @@ another supported model across new Dev, Groom, RFC, and Review sessions.
 Project settings override user settings; explicit named profiles and persisted
 sessions retain their choices. Inline work inherits the current host model.
 
+For optional [Astra 6.3 medium formal Review](../references/execution-policy.md#native-astra-63-formal-review),
+use a Codex app-server launcher that can complete the requested turn. The desktop
+bundle and the CLI on PATH can have different model access.
+
 When Codex loads PM as a native plugin, product skills appear under the plugin namespace, including `pm:think`, `pm:ideate`, `pm:strategy`, `pm:features`, `pm:groom`, `pm:research`, `pm:ingest`, and `pm:refresh`. Product-reasoning skills keep Markdown as the primary reader while writing small validated JSON companions for stable decisions, ranking, promotion, and feature identity.
 
 The fallback symlink flow below creates explicit `pm-*` aliases on disk for every PM workflow, including build and ship flows. Codex discovers user-installed skills from `~/.agents/skills` and project-local skills from `<project>/.agents/skills`.

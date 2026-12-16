@@ -278,6 +278,9 @@ hashes. Its explicit migration command moves verified fallback symlinks into a
 private backup with a restore receipt; it preserves unrelated skills. See the
 installation guide for migration and rollback commands.
 
+Opt into [Astra 6.3 medium for formal Review](references/execution-policy.md#native-astra-63-formal-review)
+with `codex-astra-63`. Each reviewer requires a matching completed Codex turn.
+
 For a consistent model choice across Dev, Groom, RFC, and Review, save an
 explicit [execution policy](references/execution-policy.md). Named profile
 overrides and existing sessions keep their choices; inline work inherits the

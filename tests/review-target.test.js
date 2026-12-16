@@ -74,3 +74,71 @@ test("Review resolves policy but preserves explicit and persisted model identity
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Review opts into exact Astra 6.3 medium without changing Dev or retained profiles", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-63-"));
+  try {
+    const env = { HOME: root },
+      profile = "codex-astra-63",
+      runtime = {
+        provider: "codex",
+        model: "gpt-6.3-astra",
+        effort: "medium",
+        external_effects: false,
+      };
+    const { validateRegisteredPolicy } = require("../scripts/pm-execution-policy");
+    const policy = {
+      schema_version: 1,
+      defaults: {},
+      workflows: { review: { codex: { model: runtime.model, effort: runtime.effort } } },
+    };
+    assert.equal(resolveReviewProfile({ env }, root).name, "codex-workhorse");
+    assert.deepEqual(resolveReviewProfile({ profile }, root), { name: profile, runtime });
+    fs.mkdirSync(path.join(root, ".pm"));
+    fs.writeFileSync(
+      path.join(root, ".pm/execution-policy.json"),
+      JSON.stringify(validateRegisteredPolicy(policy))
+    );
+    const dev = {
+      runtime: "codex",
+      profile: "codex-astra",
+      model: "gpt-6-astra",
+      reasoning: "high",
+    };
+    assert.deepEqual(resolveReviewProfile({ env }, root, dev), { name: profile, runtime });
+    assert.throws(() =>
+      validateRegisteredPolicy({ ...policy, workflows: { dev: policy.workflows.review } })
+    );
+    for (const change of [
+      { model: "gpt-6-astra" },
+      { provider: "claude" },
+      { effort: "high" },
+      { effort: null },
+    ])
+      assert.throws(() =>
+        resolveReviewProfile({ env }, root, dev, {
+          name: profile,
+          runtime: { ...runtime, ...change },
+        })
+      );
+    for (const change of [{ model: "gpt-6.30-astra" }, { effort: "high" }]) {
+      Object.assign(
+        policy.workflows.review.codex,
+        { model: runtime.model, effort: "medium" },
+        change
+      );
+      assert.throws(() => validateRegisteredPolicy(policy));
+      fs.writeFileSync(path.join(root, ".pm/execution-policy.json"), JSON.stringify(policy));
+      assert.throws(() => resolveReviewProfile({ env }, root));
+      const show = require("node:child_process").spawnSync(
+        process.execPath,
+        [require.resolve("../scripts/pm-execution-policy"), "show", "--source-dir", root],
+        { env, encoding: "utf8" }
+      );
+      assert.equal(show.status, 2, show.stdout);
+      assert.match(show.stderr, /unsupported/);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

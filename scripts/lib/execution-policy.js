@@ -98,7 +98,16 @@ function selectExecutionProfile({ data, provider, workflow, sourceDir, env = pro
   }
   if (!selected) return null;
   const entry = Object.entries(data.profiles || {}).find(
-    ([, profile]) => profile.provider === provider && profile.model === selected.model
+    ([name, profile]) =>
+      profile.provider === provider &&
+      profile.model === selected.model &&
+      (workflow !== "review" ||
+        require("./review-profiles").matchesProfile(name, {
+          provider,
+          model: selected.model,
+          effort: selected.effort,
+          external_effects: false,
+        }))
   );
   if (!entry)
     throw new Error(

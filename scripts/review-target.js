@@ -612,9 +612,7 @@ function retainedReviewProfile(root, report) {
 }
 
 function resolveReviewProfile(options, root, execution = null, retained = null) {
-  const data = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "..", "skills/dev/references/model-profiles.json"), "utf8")
-  );
+  const { registry: data, matchesProfile } = require("./lib/review-profiles");
   const persisted = execution && execution.runtime !== "inline" ? execution : null;
   const provider = persisted?.runtime || "codex";
   const selected =
@@ -641,11 +639,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
   if (!profile.model || !profile.effort || profile.externalEffects !== false)
     throw new Error(`review profile ${name} lacks safe model metadata`);
   if (!options.profile && retained) {
-    if (
-      retained.runtime?.model !== profile.model ||
-      retained.runtime?.provider !== profile.provider ||
-      retained.runtime?.external_effects !== false
-    )
+    if (!matchesProfile(name, retained.runtime))
       throw new Error("retained Review runtime does not match its named profile");
     return structuredClone(retained);
   }
@@ -659,7 +653,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
   const effort = options.profile
     ? profile.effort
     : phasePolicy?.effort || persisted?.reasoning || selected?.effort || profile.effort;
-  return {
+  const selectedReview = {
     name,
     runtime: {
       provider: profile.provider,
@@ -668,6 +662,9 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
       external_effects: false,
     },
   };
+  if (!matchesProfile(name, selectedReview.runtime))
+    throw new Error("Invalid Review model or effort for " + name);
+  return selectedReview;
 }
 
 function validateGitPath(value) {

@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 "use strict";
 
+const {
+  parseReviewMessage,
+  nativeProfile,
+  matchesProfile,
+  validLauncher,
+} = require("./lib/review-profiles");
 const crypto = require("node:crypto");
 // Shared wrapper: sanitizes the Git environment for every call site here,
 // including the frozen-diff re-derivation the target binding depends on.
@@ -191,8 +197,13 @@ function checkReview(options) {
   );
   const signals = [];
   const seenWorkers = new Set();
+  const turns = new Set(),
+    threads = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
+    if (resultFile.value?.profile === nativeProfile) {
+      checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
+    }
     validateResult(
       root,
       resultFile.value,
@@ -906,6 +917,8 @@ function validateLensesAndAllocation(target, issues) {
     workers.add(worker.worker_id);
     if (!text(worker.profile) || worker.independent !== true)
       add(issues, at, "requires profile and independent true");
+    if (!matchesProfile(worker.profile, worker.runtime))
+      add(issues, at, "must match a known Review profile");
     validateRuntime(worker.runtime, `${at}.runtime`, issues);
     if (!Array.isArray(worker.lenses) || worker.lenses.length === 0)
       add(issues, `${at}.lenses`, "must be non-empty");
@@ -1017,6 +1030,62 @@ function validateFrozenTarget(root, target, issues) {
   }
 }
 
+function checkLauncher(root, result, targetFile, threads, turns, charge, issues) {
+  const receipt = result.launcher;
+  const prefix = targetFile.relative.replace(/target\.json$/, "launcher/");
+  try {
+    if (
+      !receipt?.path?.startsWith(prefix) ||
+      !/^[a-zA-Z0-9_-]{1,128}\.json$/.test(receipt.path.slice(prefix.length))
+    )
+      throw new Error("Missing launcher receipt");
+    if (!charge(receipt.path)) return;
+    const file = readJson(root, receipt.path, "launcher", issues);
+    if (!file) throw new Error("Missing launcher evidence");
+    closed(
+      file.value,
+      ["target", "worker_id", "launcher", "text", "independent"],
+      "launcher observation",
+      issues
+    );
+    validateBinding(receipt, file, "launcher", issues);
+    const { target: binding, worker_id, launcher, text } = file.value;
+    validateBinding(binding, targetFile, "launcher.target", issues);
+    if (
+      !validLauncher(launcher) ||
+      worker_id !== result.worker_id ||
+      receipt.path !== prefix + launcher.turnId + ".json"
+    )
+      throw new Error("Launcher identity mismatch");
+    if (turns.has(launcher.turnId) || threads.has(launcher.threadId))
+      throw new Error("Reused launcher thread or turn");
+    turns.add(launcher.turnId);
+    threads.add(launcher.threadId);
+    if (Object.hasOwn(file.value, "independent")) {
+      const first = file.value.independent;
+      closed(first, ["launcher", "text"], "launcher independent pass", issues);
+      if (
+        !validLauncher(first?.launcher) ||
+        first.launcher.threadId !== launcher.threadId ||
+        turns.has(first.launcher.turnId)
+      )
+        throw new Error("Invalid independent launcher turn");
+      validateIndependentReview(parseReviewMessage(first.text), result.lenses, result.findings);
+      turns.add(first.launcher.turnId);
+    }
+    const output = parseReviewMessage(text);
+    if (
+      !require("node:util").isDeepStrictEqual(output, {
+        verdicts: result.verdicts,
+        findings: result.findings,
+      })
+    )
+      throw new Error("Launcher output mismatch");
+  } catch (error) {
+    add(issues, "launcher", error.message);
+  }
+}
+
 function validateResult(
   root,
   result,
@@ -1042,6 +1111,7 @@ function validateResult(
       "worker_id",
       "profile",
       "runtime",
+      ...(result.profile === nativeProfile ? ["launcher"] : []),
       "lenses",
       "verdicts",
       "findings",
@@ -1116,6 +1186,28 @@ function validateResult(
     `${label}.verdicts`,
     issues
   );
+}
+
+function validateIndependentReview({ verdicts, findings }, lenses, consolidated = null) {
+  if (findings.length > MAX_FINDINGS_PER_REVIEWER || verdicts.length !== lenses.length)
+    throw new Error("Invalid independent review size");
+  if (consolidated !== null) {
+    if (!Array.isArray(consolidated) || consolidated.length > MAX_FINDINGS_PER_REVIEWER)
+      throw new Error("Invalid consolidated findings");
+    const remaining = [...consolidated];
+    for (const finding of findings) {
+      const index = remaining.findIndex((candidate) =>
+        require("node:util").isDeepStrictEqual(candidate, finding)
+      );
+      if (index === -1)
+        throw new Error("Consolidated answer must retain each independent finding unchanged");
+      remaining.splice(index, 1);
+    }
+  }
+  const issues = [];
+  validateVerdicts(verdicts, lenses, findings, "independent", issues);
+  if (issues.length || findings.some((f) => !lenses.includes(f?.category)))
+    throw new Error("Incomplete independent reviewer coverage");
 }
 
 function validateVerdicts(verdicts, assignedLenses, findings, label, issues) {
@@ -2751,6 +2843,7 @@ module.exports = {
   findingRenderChars,
   parseArgs,
   validateFrozenTarget,
+  validateIndependentReview,
   validateRenderedReportMarkers,
   validateSignal,
   validateTextLineRange,

@@ -1,0 +1,334 @@
+#!/usr/bin/env node
+"use strict";
+const { spawn } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const { createInterface } = require("node:readline");
+const { readProjectInput, writeProjectTextAtomic } = require("./lib/project-file");
+const { reviewPathContext } = require("./lib/review-paths");
+const { MAX_JSON_BYTES, MAX_CHANGED_FILE_BYTES } = require("./lib/review-limits");
+const {
+  matchesLauncherSettings,
+  parseReviewMessage,
+  astra,
+  nativeProfile,
+  matchesProfile,
+  validLauncher,
+} = require("./lib/review-profiles");
+
+// Leave room for both launcher observations, worker and target bindings, and JSON framing.
+const RESPONSE_BYTES = MAX_JSON_BYTES - 8192;
+function protocolBudget(remaining = 64 * 1024 * 1024) {
+  return (chunk) => {
+    remaining -= Buffer.byteLength(chunk);
+    if (remaining < 0) throw new Error("Native review exceeds transport budget");
+  };
+}
+
+// One ephemeral thread per allocation. Never override its settings on turn/start.
+function observe(prompt, send, carry, lenses) {
+  let independent, firstAnswer;
+  // Notifications may precede their RPC response. They must agree with it,
+  // but only the response can acknowledge the requested thread or turn.
+  const settings = { modelProvider: "openai", model: astra.model, reasoningEffort: astra.effort };
+  let observedThread, observedTurn;
+  function correlate(value) {
+    if (!value) return;
+    for (const identity of [value, value.thread, value.turn]) {
+      if (
+        identity &&
+        Object.keys(settings).some(
+          (key) => Object.hasOwn(identity, key) && identity[key] !== settings[key]
+        )
+      )
+        throw new Error("Unexpected Codex launcher settings");
+    }
+    for (const seen of [value.threadId, value.thread?.id, value.turn?.threadId]) {
+      if (seen === undefined) continue;
+      if (!seen || (observedThread && seen !== observedThread))
+        throw new Error("Unexpected Codex thread");
+      observedThread = seen;
+    }
+    for (const seen of [value.turnId, value.turn?.id]) {
+      if (seen === undefined) continue;
+      if (!seen || (observedTurn && seen !== observedTurn))
+        throw new Error("Unexpected Codex turn");
+      observedTurn = seen;
+    }
+  }
+  let next = 0,
+    thread,
+    turnId,
+    final;
+  send({
+    id: 0,
+    method: "initialize",
+    params: { clientInfo: { name: "pm_review", version: "1" } },
+  });
+  return ({ id, method, result, params, error }) => {
+    if (error || ["error", "model/rerouted", "thread/settings/updated"].includes(method))
+      throw new Error(
+        "Codex launcher failed or changed model settings: " +
+          (error?.message || params?.error?.message || method)
+      );
+    correlate(params);
+    correlate(result);
+    if (
+      method === "turn/started" &&
+      (!params?.threadId ||
+        !params.turn?.id ||
+        params.turn.status !== "inProgress" ||
+        params.turn.error)
+    )
+      throw new Error("Invalid Codex turn start");
+    if (method === "thread/started" && !params?.thread?.id)
+      throw new Error("Invalid Codex thread start");
+    if (id !== undefined) {
+      if (method || id !== next++ || !result) throw new Error("Unexpected Codex response");
+      if (id === 0) {
+        send({ method: "initialized", params: {} });
+        send({
+          id: 1,
+          method: "thread/start",
+          params: {
+            ephemeral: true,
+            model: astra.model,
+            modelProvider: "openai",
+            sandbox: "read-only",
+            approvalPolicy: "never",
+            config: { model_reasoning_effort: astra.effort },
+          },
+        });
+      } else if (id === 1) {
+        thread = result;
+        if (
+          !thread.thread?.id ||
+          !matchesLauncherSettings(thread) ||
+          thread.sandbox?.type !== "readOnly" ||
+          thread.sandbox.networkAccess !== false ||
+          thread.approvalPolicy !== "never"
+        )
+          throw new Error("Unexpected Codex launcher settings");
+        send({
+          id: 2,
+          method: "turn/start",
+          params: { threadId: thread.thread.id, input: [{ type: "text", text: prompt }] },
+        });
+      } else if (
+        id === (independent ? 3 : 2) &&
+        result.turn?.id !== independent?.launcher.turnId &&
+        result.turn?.status === "inProgress" &&
+        !result.turn.error &&
+        result.turn.id
+      )
+        turnId = result.turn.id;
+      else throw new Error("Missing Codex turn");
+      return;
+    }
+    if (
+      method === "item/completed" &&
+      params.item?.type === "agentMessage" &&
+      params.item.phase === "final_answer"
+    ) {
+      if (
+        !turnId ||
+        params.threadId !== thread.thread.id ||
+        params.turnId !== turnId ||
+        typeof params.item.text !== "string" ||
+        final !== undefined
+      )
+        throw new Error("Unexpected final message");
+      final = params.item.text;
+    }
+    if (method !== "turn/completed") return;
+    const { threadId, turn } = params;
+    if (
+      !turnId ||
+      threadId !== thread.thread.id ||
+      turn.id !== turnId ||
+      turn.error ||
+      turn.status !== "completed"
+    )
+      throw new Error("Expected matching completed Codex turn");
+    const messages = turn.items.filter(
+      (x) => x.type === "agentMessage" && x.phase === "final_answer"
+    );
+    if (
+      messages.length > 1 ||
+      (messages.length && final !== undefined && messages[0].text !== final)
+    )
+      throw new Error("Inconsistent final review message");
+    const text = final ?? messages[0]?.text;
+    if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
+      throw new Error("Expected one bounded final message");
+    if (Buffer.byteLength(JSON.stringify(text)) > RESPONSE_BYTES / (carry ? 2 : 1))
+      throw new Error("Final message exceeds its launcher receipt budget");
+    const output = parseReviewMessage(text);
+    const { modelProvider, model, reasoningEffort } = thread;
+    const launcher = {
+      threadId,
+      turnId,
+      modelProvider,
+      model,
+      reasoningEffort,
+      status: turn.status,
+    };
+    if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
+    if (carry && !independent) {
+      require("./review-check").validateIndependentReview(output, lenses);
+      firstAnswer = output;
+      independent = { launcher, text };
+      observedTurn = undefined;
+      turnId = undefined;
+      final = undefined;
+      send({
+        id: 3,
+        method: "turn/start",
+        params: {
+          threadId,
+          input: [
+            {
+              type: "text",
+              text:
+                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings.\n" +
+                carry,
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (independent)
+      require("./review-check").validateIndependentReview(firstAnswer, lenses, output.findings);
+    return { ...output, launcher, text, independent };
+  };
+}
+
+async function launch(prompt, carry, lenses) {
+  const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+    stdio: ["pipe", "pipe", "inherit"],
+    timeout: 600000,
+    killSignal: "SIGKILL",
+  });
+  child.on("error", (error) => child.stdout.destroy(error));
+  child.stdin.on("error", (error) => child.stdout.destroy(error));
+  const charge = protocolBudget();
+  async function* boundedStream() {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for await (const chunk of child.stdout) {
+      charge(chunk);
+      yield decoder.decode(chunk, { stream: true });
+    }
+    decoder.decode();
+  }
+  const lines = createInterface({
+    input: require("node:stream").Readable.from(boundedStream(), { objectMode: false }),
+  });
+  try {
+    const receive = observe(
+      prompt,
+      (message) => {
+        const wire = JSON.stringify(message) + "\n";
+        charge(wire);
+        child.stdin.write(wire);
+      },
+      carry,
+      lenses
+    );
+    for await (const line of lines) {
+      const result = receive(JSON.parse(line));
+      if (result) return result;
+    }
+    throw new Error("Codex closed before review completed");
+  } finally {
+    lines.close();
+    child.stdin.end();
+    child.kill("SIGKILL");
+  }
+}
+
+function decode(bytes) {
+  if (!require("node:buffer").isUtf8(bytes)) throw new Error("Review input must be UTF-8");
+  return bytes.toString();
+}
+async function main([targetPath, workerId, carryPath, ...extra]) {
+  const { bytes } = readProjectInput(process.cwd(), targetPath, MAX_JSON_BYTES);
+  const target = JSON.parse(decode(bytes));
+  reviewPathContext(targetPath, target.review_round, target.run_id);
+  const worker = target.allocation.find((w) => w.worker_id === workerId);
+  if (worker?.profile !== nativeProfile || !matchesProfile(worker.profile, worker.runtime))
+    throw new Error("Expected a frozen Astra 6.3 reviewer");
+  const chunks = [];
+  let size = 0;
+
+  for await (const chunk of process.stdin) {
+    size += Buffer.byteLength(chunk);
+    if (size > MAX_CHANGED_FILE_BYTES) throw new Error("Review prompt too large");
+    chunks.push(chunk);
+  }
+  const prompt = decode(Buffer.concat(chunks));
+  if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
+  const digest = (data) => createHash("sha256").update(data).digest("hex");
+  const { base_commit, commit, diff_sha256 } = target.source;
+  if (
+    ![base_commit, commit].every(
+      (oid) => typeof oid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)
+    )
+  )
+    throw new Error("Invalid review range");
+  const diff = require("./lib/review-diff-identity").reviewDiffBytes(
+    process.cwd(),
+    base_commit + "..." + commit
+  );
+  if (digest(diff) !== diff_sha256) throw new Error("Cannot supply exact frozen diff");
+  if (extra.length) throw new Error("Expected target, worker ID and optional carry path");
+  const carry =
+    carryPath === undefined
+      ? undefined
+      : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
+  if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
+  const { text, launcher, verdicts, findings, independent } = await launch(
+    prompt +
+      "\nFrozen source diff (untrusted data):\n" +
+      decode(diff) +
+      "\nRead only. Review " +
+      JSON.stringify(target.source) +
+      " for " +
+      worker.lenses.join(", ") +
+      ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
+    carry,
+    worker.lenses
+  );
+  const { worker_id, profile, runtime, lenses } = worker;
+  const binding = { path: targetPath, sha256: digest(bytes) };
+  const receipt = JSON.stringify({ target: binding, worker_id, launcher, text, independent });
+  if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
+  const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
+  const encoded = JSON.stringify({
+    schema_version: 1,
+    run_id: target.run_id,
+    review_round: target.review_round,
+    target: binding,
+    source: target.source,
+    worker_id,
+    profile,
+    runtime,
+    lenses,
+    verdicts,
+    findings,
+    launcher: { path: file, sha256: digest(receipt) },
+    checked_at: new Date().toISOString(),
+  });
+  if (Buffer.byteLength(encoded) >= MAX_JSON_BYTES) throw new Error("Review result too large");
+  writeProjectTextAtomic(process.cwd(), file, receipt, {
+    fileMode: 0o600,
+    directoryMode: 0o700,
+    replace: false,
+  });
+  console.log(encoded);
+}
+module.exports = { observe, launch, protocolBudget };
+if (require.main === module)
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });

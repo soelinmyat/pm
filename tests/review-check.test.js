@@ -6902,3 +6902,176 @@ for (const scenario of [
     { skip: spawnSync("lefthook", ["version"], { encoding: "utf8" }).stdout?.trim() !== "2.2.2" },
     managedNativeFixture(scenario)
   );
+
+test("Astra 6.3 formal review requires the matching launcher turn even when result repeats the target", (t) => {
+  const f = makeFixture({ maxWorkers: 1 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  pinLegacyGenerator(f, "1.16.13");
+  const before = [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name));
+  const legacy = checkReview({
+    root: f.root,
+    targetPath: f.targetPath,
+    resultPaths: f.resultPaths,
+    reportPath: f.reportPath,
+    writeReport: true,
+  });
+  assert.ok(legacy.ok, JSON.stringify(legacy.issues));
+  const savedReport = binding(f.root, f.reportPath);
+  const historical = checkReview(
+    expandFromReport({
+      root: f.root,
+      fromReport: true,
+      reportPath: f.reportPath,
+      verifyBrowser: false,
+    })
+  );
+  assert.ok(historical.ok, JSON.stringify(historical.issues));
+  assert.deepEqual(binding(f.root, f.reportPath), savedReport);
+  assert.deepEqual(
+    [f.targetPath, ...f.resultPaths].map((name) => binding(f.root, name)),
+    before
+  );
+  f.target.generator.version = PLUGIN_VERSION;
+  const worker = f.target.allocation[0];
+  worker.profile = "codex-astra-63";
+  Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  write(f.root, f.targetPath, f.target);
+  const file = f.resultPaths[0];
+  const result = {
+    ...JSON.parse(fs.readFileSync(path.join(f.root, file))),
+    profile: worker.profile,
+    runtime: worker.runtime,
+    target: binding(f.root, f.targetPath),
+  };
+  write(f.root, file, result);
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  const receipt = {
+    threadId: "thread",
+    turnId: "turn",
+    modelProvider: "openai",
+    model: "gpt-6.3-astra",
+    reasoningEffort: "medium",
+    status: "completed",
+  };
+  write(f.root, file, { ...result, launcher: receipt });
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  const bin = path.join(f.root, ".pm/bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node
+const send = value => console.log(JSON.stringify(value))
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,params}=JSON.parse(line)
+ if(id===0 && process.env.REJECT_MODEL==="encoding")return process.stdout.write(Buffer.concat([Buffer.from('{"id":0,"result":{"extra":"'),Buffer.from([255]),Buffer.from('"}}'+String.fromCharCode(10))]))
+ if(id===0)send({id,result:{}})
+ if(id===1 && params.modelProvider==="openai" && params.ephemeral && params.sandbox==="read-only" && params.approvalPolicy==="never" && params.model==="gpt-6.3-astra" && params.config.model_reasoning_effort==="medium")send({id,result:{thread:{id:"t"},model:params.model,modelProvider:"openai",reasoningEffort:"medium",approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}})
+ if(id===2 && params.threadId==="t" && !params.model && !params.effort){
+ if(!params.input[0].text.includes(${JSON.stringify(
+   require("../scripts/lib/review-diff-identity")
+     .reviewDiffBytes(f.root, f.target.source.base_commit + "..." + f.target.source.commit)
+     .toString()
+ )}))process.exit(5)
+ send({id,result:{turn:{id:"a",status:"inProgress"}}})
+ if(process.env.REJECT_MODEL) return send({method:"error",params:{error:{message:"model_not_in_accessible_catalog"}}})
+ send({method:"item/completed",params:{threadId:"t",turnId:"a",item:{type:"agentMessage",phase:"final_answer",text:${JSON.stringify(JSON.stringify({ verdicts: result.verdicts, findings: [] }))}}}})
+ send({method:"turn/completed",params:{threadId:"t",turn:{id:"a",status:"completed",error:null,items:[]}}})
+ }
+})
+`,
+    { mode: 0o755 }
+  );
+  const launch = (reject, input = "review") =>
+    spawnSync(
+      process.execPath,
+      [require.resolve("../scripts/review-codex"), f.targetPath, worker.worker_id],
+      {
+        cwd: f.root,
+        input,
+        encoding: "utf8",
+        timeout: 10000,
+        env: {
+          ...process.env,
+          PATH: bin + path.delimiter + process.env.PATH,
+          REJECT_MODEL: reject,
+        },
+      }
+    );
+  assert.match(launch("yes", Buffer.from([255])).stderr, /UTF-8/);
+  assert.match(launch("encoding").stderr, /UTF-8|utf-8/);
+  const failed = launch("yes");
+  assert.match(failed.stderr, /model_not_in_accessible_catalog/);
+  assert.equal(failed.stdout, "");
+  const ok = launch("");
+  assert.equal(ok.status, 0, ok.stderr);
+  const observed = JSON.parse(ok.stdout);
+  write(f.root, file, { ...observed, verdicts: [] });
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  write(f.root, file, observed);
+  const receiptPath = path.join(f.root, observed.launcher.path);
+  const bytes = fs.readFileSync(receiptPath);
+  for (const change of [
+    { modelProvider: "other" },
+    { model: "gpt-6-astra" },
+    { reasoningEffort: "high" },
+    { status: "failed" },
+    { turnId: "" },
+  ]) {
+    const modified = JSON.parse(bytes);
+    Object.assign(modified.launcher, change);
+    write(f.root, observed.launcher.path, modified);
+    write(f.root, file, { ...observed, launcher: binding(f.root, observed.launcher.path) });
+    assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  }
+  write(f.root, file, observed);
+  fs.writeFileSync(receiptPath, bytes);
+  fs.appendFileSync(receiptPath, " ");
+  assert.match(JSON.stringify(generate(f).issues), /launcher/);
+  fs.writeFileSync(receiptPath, bytes);
+  const checked = generate(f);
+  assert.ok(checked.ok, checked.issues.join(" "));
+});
+
+test("Astra 6.3 allocations require distinct launcher threads even with different turns", (t) => {
+  const f = makeFixture({ maxWorkers: 2 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const worker of f.target.allocation) {
+    worker.profile = "codex-astra-63";
+    Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  }
+  write(f.root, f.targetPath, f.target);
+  f.resultPaths.forEach((name, i) => {
+    const result = JSON.parse(fs.readFileSync(path.join(f.root, name)));
+    const { profile, runtime } = f.target.allocation[i];
+    const target = binding(f.root, f.targetPath);
+    const turnId = "turn-" + i;
+    const receipt = f.targetPath.replace("target.json", "launcher/" + turnId + ".json");
+    write(f.root, receipt, {
+      target,
+      worker_id: result.worker_id,
+      launcher: {
+        modelProvider: "openai",
+        model: runtime.model,
+        reasoningEffort: "medium",
+        threadId: "same",
+        turnId,
+        status: "completed",
+      },
+      text: JSON.stringify({ verdicts: result.verdicts, findings: [] }),
+    });
+    write(f.root, name, {
+      ...result,
+      profile,
+      runtime,
+      target,
+      launcher: binding(f.root, receipt),
+    });
+  });
+  assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
+});
