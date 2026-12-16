@@ -35,7 +35,23 @@ function assertUnpublishedTransaction(tx, session, commit) {
   if (!tx.history.every(emptyGeneration)) reject();
 }
 
-function absentPush(tx, generation) {
+function confirmsAbsence(target, observation) {
+  if (target.managed_native) {
+    // The native coordinator records the exact ref and nests the observed tip.
+    return isDeepStrictEqual(observation, {
+      target,
+      ref: "refs/heads/" + target.branch,
+      receipt: { remote_tip: null },
+    });
+  }
+  return (
+    observation?.remote_ref_absent === true &&
+    observation.remote_tip === null &&
+    isDeepStrictEqual(observation.target, target)
+  );
+}
+
+function unpublishedGeneration(tx, generation) {
   const { effects, evidence, prepared_commit } = generation;
   // Revalidate archived effects and their idempotency keys against their own
   // generation. The outer transaction schema validates only the archive shape.
@@ -51,11 +67,16 @@ function absentPush(tx, generation) {
     transactionIssues(historical).length ||
     generation.pr_body_attestation ||
     evidence.candidate ||
-    Object.values(evidence).some((record) => record && record.commit !== prepared_commit) ||
-    Object.keys(effects).length !== 1 ||
-    !effects.push
+    Object.values(evidence).some((record) => record && record.commit !== prepared_commit)
   )
     return false;
+
+  // Integrating the base can supersede a QA binding before a push is planned.
+  // This is history only. The current generation must still be empty.
+  if (!Object.keys(effects).length) {
+    return Boolean(evidence.qa && !evidence.review && !evidence.verification);
+  }
+  if (Object.keys(effects).length !== 1 || !effects.push) return false;
   const push = effects.push;
   return (
     push.status === "planned" &&
@@ -66,9 +87,7 @@ function absentPush(tx, generation) {
         attempt.status === "not-observed" &&
         attempt.classification === "observation" &&
         attempt.receipt === null &&
-        attempt.observation?.remote_ref_absent === true &&
-        attempt.observation.remote_tip === null &&
-        isDeepStrictEqual(attempt.observation.target, push.target)
+        confirmsAbsence(push.target, attempt.observation)
     )
   );
 }
@@ -77,7 +96,7 @@ function assertDesignRecoveryTransaction(tx, session, commit, observe) {
   if (tx.history.length !== tx.generation - 1) reject();
   const prior = tx.history.filter((entry) => !emptyGeneration(entry));
   if (!prior.length) return null;
-  if (!prior.every((entry) => absentPush(tx, entry))) reject();
+  if (!prior.every((entry) => unpublishedGeneration(tx, entry))) reject();
   return observe(tx.source);
 }
 module.exports = { assertUnpublishedTransaction, assertDesignRecoveryTransaction };
