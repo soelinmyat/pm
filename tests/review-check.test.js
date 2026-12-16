@@ -6966,6 +6966,7 @@ test("Astra 6.3 formal review requires the matching launcher turn even when resu
 const send = value => console.log(JSON.stringify(value))
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,params}=JSON.parse(line)
+ if(id===0 && process.env.REJECT_MODEL==="encoding")return process.stdout.write(Buffer.concat([Buffer.from('{"id":0,"result":{"extra":"'),Buffer.from([255]),Buffer.from('"}}'+String.fromCharCode(10))]))
  if(id===0)send({id,result:{}})
  if(id===1 && params.modelProvider==="openai" && params.ephemeral && params.sandbox==="read-only" && params.approvalPolicy==="never" && params.model==="gpt-6.3-astra" && params.config.model_reasoning_effort==="medium")send({id,result:{thread:{id:"t"},model:params.model,modelProvider:"openai",reasoningEffort:"medium",approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}})
  if(id===2 && params.threadId==="t" && !params.model && !params.effort){
@@ -7000,6 +7001,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       }
     );
   assert.match(launch("yes", Buffer.from([255])).stderr, /UTF-8/);
+  assert.match(launch("encoding").stderr, /UTF-8|utf-8/);
   const failed = launch("yes");
   assert.match(failed.stderr, /model_not_in_accessible_catalog/);
   assert.equal(failed.stdout, "");

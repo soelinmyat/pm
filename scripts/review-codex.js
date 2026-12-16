@@ -27,15 +27,33 @@ function protocolBudget(remaining = 64 * 1024 * 1024) {
 // One ephemeral thread per allocation. Never override its settings on turn/start.
 function observe(prompt, send, carry, lenses) {
   let independent, firstAnswer;
-  function verifySettings(...observations) {
-    for (const value of observations)
+  // Notifications may precede their RPC response. They must agree with it,
+  // but only the response can acknowledge the requested thread or turn.
+  const settings = { modelProvider: "openai", model: astra.model, reasoningEffort: astra.effort };
+  let observedThread, observedTurn;
+  function correlate(value) {
+    if (!value) return;
+    for (const identity of [value, value.thread, value.turn]) {
       if (
-        value &&
-        ["modelProvider", "model", "reasoningEffort"].some(
-          (key) => Object.hasOwn(value, key) && value[key] !== thread[key]
+        identity &&
+        Object.keys(settings).some(
+          (key) => Object.hasOwn(identity, key) && identity[key] !== settings[key]
         )
       )
         throw new Error("Unexpected Codex launcher settings");
+    }
+    for (const seen of [value.threadId, value.thread?.id, value.turn?.threadId]) {
+      if (seen === undefined) continue;
+      if (!seen || (observedThread && seen !== observedThread))
+        throw new Error("Unexpected Codex thread");
+      observedThread = seen;
+    }
+    for (const seen of [value.turnId, value.turn?.id]) {
+      if (seen === undefined) continue;
+      if (!seen || (observedTurn && seen !== observedTurn))
+        throw new Error("Unexpected Codex turn");
+      observedTurn = seen;
+    }
   }
   let next = 0,
     thread,
@@ -52,7 +70,18 @@ function observe(prompt, send, carry, lenses) {
         "Codex launcher failed or changed model settings: " +
           (error?.message || params?.error?.message || method)
       );
-    if (thread) verifySettings(result, result?.turn, params, params?.turn, params?.thread);
+    correlate(params);
+    correlate(result);
+    if (
+      method === "turn/started" &&
+      (!params?.threadId ||
+        !params.turn?.id ||
+        params.turn.status !== "inProgress" ||
+        params.turn.error)
+    )
+      throw new Error("Invalid Codex turn start");
+    if (method === "thread/started" && !params?.thread?.id)
+      throw new Error("Invalid Codex thread start");
     if (id !== undefined) {
       if (method || id !== next++ || !result) throw new Error("Unexpected Codex response");
       if (id === 0) {
@@ -71,7 +100,6 @@ function observe(prompt, send, carry, lenses) {
         });
       } else if (id === 1) {
         thread = result;
-        verifySettings(thread.thread);
         if (
           !thread.thread?.id ||
           !matchesLauncherSettings(thread) ||
@@ -89,6 +117,7 @@ function observe(prompt, send, carry, lenses) {
         id === (independent ? 3 : 2) &&
         result.turn?.id !== independent?.launcher.turnId &&
         result.turn?.status === "inProgress" &&
+        !result.turn.error &&
         result.turn.id
       )
         turnId = result.turn.id;
@@ -148,6 +177,7 @@ function observe(prompt, send, carry, lenses) {
       require("./review-check").validateIndependentReview(output, lenses);
       firstAnswer = output;
       independent = { launcher, text };
+      observedTurn = undefined;
       turnId = undefined;
       final = undefined;
       send({
@@ -183,10 +213,12 @@ async function launch(prompt, carry, lenses) {
   child.stdin.on("error", (error) => child.stdout.destroy(error));
   const charge = protocolBudget();
   async function* boundedStream() {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
     for await (const chunk of child.stdout) {
       charge(chunk);
-      yield chunk;
+      yield decoder.decode(chunk, { stream: true });
     }
+    decoder.decode();
   }
   const lines = createInterface({
     input: require("node:stream").Readable.from(boundedStream(), { objectMode: false }),

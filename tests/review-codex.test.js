@@ -17,17 +17,30 @@ test("Astra 6.3 uses only a completed native turn with no override or reroute", 
     text: '{"verdicts":[],"findings":[]}',
   };
   const turn = { id: "a", status: "completed", error: null, items: [item] };
-  function run({ start = {}, opening = {}, end = {}, message, threadId = "t" } = {}) {
+  function run({ start = {}, opening = {}, before, end = {}, message, threadId = "t" } = {}) {
     const send = () => {};
     const receive = observe("review", send);
     receive({ id: 0, result: {} });
     receive({ id: 1, result: { ...thread, ...start } });
+    if (before) receive(before);
     receive({ id: 2, result: { turn: { id: "a", status: "inProgress", ...opening } } });
     if (message) receive(message);
     return receive({ method: "turn/completed", params: { threadId, turn: { ...turn, ...end } } });
   }
   assert.equal(run().launcher.turnId, "a");
+  const started = (threadId, id) => ({
+    method: "turn/started",
+    params: { threadId, turn: { id, status: "inProgress" } },
+  });
+  assert.equal(run({ before: started("t", "a") }).launcher.turnId, "a");
+  assert.equal(run({ message: started("t", "a") }).launcher.turnId, "a");
   for (const change of [
+    { before: started("x", "a") },
+    { before: started("t", "b") },
+    { message: started("x", "a") },
+    { message: started("t", "b") },
+    { message: { method: "thread/started", params: { thread: { id: "x" } } } },
+    { message: { method: "item/started", params: { threadId: "t", turnId: "b" } } },
     { start: { model: "gpt-6-astra" } },
     { start: { thread: { id: "t", modelProvider: "other" } } },
     { start: { thread: { id: "t", model: "gpt-6-astra" } } },
