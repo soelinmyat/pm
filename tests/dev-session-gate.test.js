@@ -1521,6 +1521,8 @@ test("completion rechecks policy skips against current source and commit", () =>
 test("attempt-path Design gate retains the original report paths and rejects cross-attempt inputs", (t) => {
   const fx = selectedReportFixture(1);
   t.after(() => fx.cleanup());
+  fx.session.phase = "design-critique";
+  fx.session.phase_attempt = 4;
   const round = path.posix.dirname(fx.report.route.path);
   const selected = `${round}/attempt-4`;
   fs.mkdirSync(path.join(fx.root, selected));
@@ -1545,6 +1547,7 @@ test("attempt-path Design gate retains the original report paths and rejects cro
   refresh();
   const anchor = {
     outcome: "passed",
+    attempt: 4,
     run_id: fx.report.run_id,
     round: fx.report.rounds,
     commit: fx.report.commit,
@@ -1585,12 +1588,15 @@ for (const variant of [
   "wrong-html",
   "other-filename",
   "later-round",
+  "foreign-attempt",
 ]) {
   test(`finalized attempt report remains bound to its original filename: ${variant}`, (t) => {
     const fx = selectedReportFixture(variant === "later-round" ? 3 : 1);
     t.after(() => fx.cleanup());
+    fx.session.phase = "design-critique";
+    fx.session.phase_attempt = 4;
     const round = path.posix.dirname(fx.report.route.path);
-    const dir = `${round}/attempt-4`;
+    const dir = `${round}/attempt-${variant === "foreign-attempt" ? 3 : 4}`;
     fs.mkdirSync(path.join(fx.root, dir));
     const report = `${dir}/${variant === "other-filename" ? "some-report" : "report-final"}.json`;
     const html = `${dir}/report-final.html`;
@@ -1612,6 +1618,7 @@ for (const variant of [
       phase.recovery_history = [
         {
           outcome: "passed",
+          attempt: 4,
           run_id: fx.report.run_id,
           round: fx.report.rounds,
           commit: phase.commit,
@@ -1628,6 +1635,8 @@ for (const variant of [
       assert.equal(fx.calls.designCritique, undefined);
       return;
     }
+    fx.session.phase = "qa";
+    fx.session.phase_attempt = 1;
     const plan = planGateWrite(options, fx.deps);
     assert.equal(plan.row.artifact, html);
     assert.equal(fx.calls.designCritique.reportPath, report);

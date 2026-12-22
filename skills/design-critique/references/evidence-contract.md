@@ -548,7 +548,10 @@ When source advanced during that interruption:
    at `state-assertions/{coverage-id}.json` and bundles at
    `round-1/{capture-id}-r1/` below the same attempt directory. Attempt numbers
    are positive integers of at most six digits, matching the gate's path bound.
-   Attempts are limited to interrupted round 1. Dispatch output, review inputs,
+   Attempts are limited to interrupted round 1, and the directory number must
+   match the Dev attempt being recorded. Replaying a finalized report keeps its
+   original attempt anchor. Route paths use canonical forward-slash spelling.
+   Dispatch output, review inputs,
    reports, receipts and retained correction artifacts stay inside the selected
    attempt. Managed bundle reads retain their inventory checks. Reviewer inputs
    and native receipts bind the new route, capture manifest and payload; never reuse

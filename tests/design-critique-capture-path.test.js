@@ -154,3 +154,18 @@ test("immutable route parser preserves bounded round and dotted run identity", (
   assert.throws(() => immutableCaptureRoute(`${base}/round-01/route.json`));
   assert.throws(() => immutableCaptureRoute(`${base}/round-51/route.json`));
 });
+
+test("attempt route aliases cannot fall back to historical provenance", () => {
+  const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
+  const route =
+    ".pm/dev-sessions/example/design-critique/runs/dc.release/round-1/attempt-4/route.json";
+  for (const alias of [
+    route.replace("design-critique/", "design-critique//"),
+    route.replace("design-critique/", "design-critique/./"),
+    route.replaceAll("/", "\\"),
+  ])
+    assert.throws(
+      () => assertAttemptArtifactPaths(alias, [route.replace("attempt-4", "attempt-3")]),
+      /canonical/
+    );
+});

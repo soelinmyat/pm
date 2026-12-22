@@ -302,6 +302,16 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
   let reportOutcome;
   let retainedReviewReport;
   const reportDirectory = path.posix.dirname(paths.reportPath);
+  const namespace = immutableCaptureRoute(`${reportDirectory}/route.json`);
+  if (namespace?.attempt) {
+    const anchored = anchor?.report?.path === paths.reportPath;
+    if (
+      (session.phase === "design-critique" && namespace.attempt !== session.phase_attempt) ||
+      (anchored && namespace.attempt !== anchor.attempt) ||
+      (session.phase !== "design-critique" && !anchored)
+    )
+      throw gateError("interrupted report must match its recorded Dev attempt");
+  }
   const htmlArtifact = `${reportDirectory}/${finalized ? "report-final.html" : "report.html"}`;
   if (fs.existsSync(path.join(layout.root, paths.reportPath))) {
     const bytes = readProjectInput(layout.root, paths.reportPath, 4 * 1024 * 1024).bytes;

@@ -74,6 +74,11 @@ function isManagedCaptureRawPath(relativePath) {
 // Historical evidence may use legacy paths. A run namespace must be canonical.
 function immutableCaptureRoute(routePath) {
   const value = String(routePath);
+  if (
+    value.includes("\\") ||
+    value.split("/").some((part) => !part || part === "." || part === "..")
+  )
+    throw new Error("route must use a canonical project-relative path");
   if (!value.includes("/design-critique/runs/")) return null;
   const match =
     /^(\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]{0,127})\/round-([1-9][0-9]*)(?:\/attempt-([1-9][0-9]{0,5}))?)\/route\.json$/.exec(

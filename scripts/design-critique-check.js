@@ -5111,10 +5111,6 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
   ];
   for (const item of inputs) {
     if (!item) continue;
-    assertAttemptArtifactPaths(routePath, [
-      item.path,
-      ...(item.observation ? [item.observation.path] : []),
-    ]);
     const file = readBoundFile(root, item.path, `review asset ${item.id}`, issues);
     if (file) validateBinding(item, file, `review asset ${item.id}`, issues);
   }

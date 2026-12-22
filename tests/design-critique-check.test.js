@@ -11718,6 +11718,7 @@ test("gate certifies a finalized attempt with v1.14.60 Fresh Eyes instructions i
     records: [dcReportEvidence(fixture)],
     recovery_history: [
       {
+        attempt: 4,
         run_id: fixture.report.run_id,
         round: 1,
         commit,
@@ -12139,123 +12140,6 @@ test(
       });
       assert.equal(packet.route.run_id, fixture.route.run_id);
     }
-    const originalCaptures = structuredClone(fixture.captures);
-    for (const replacement of ["attempt-3", "round-2", "dc-foreign-run"]) {
-      const foreign = replacement.startsWith("attempt-")
-        ? directory.replace("attempt-4", replacement)
-        : replacement.startsWith("round-")
-          ? directory.replace("round-1", replacement)
-          : directory.replace(fixture.route.run_id, replacement);
-      for (const kind of [
-        "observation",
-        "normalized-audit",
-        "screenshot",
-        "raw-audit",
-        "network",
-      ]) {
-        fixture.captures = structuredClone(originalCaptures);
-        const capture = fixture.captures.captures[0];
-        const manifest = JSON.parse(
-          fs.readFileSync(path.join(fixture.root, capture.observation.path))
-        );
-        const move = (binding) =>
-          write(
-            fixture.root,
-            `${foreign}/${kind}/${path.posix.basename(binding.path)}`,
-            fs.readFileSync(path.join(fixture.root, binding.path))
-          );
-        if (kind === "observation") capture.observation = move(capture.observation);
-        else if (kind === "normalized-audit")
-          Object.assign(fixture.captures.evidence[0], move(fixture.captures.evidence[0]));
-        else {
-          if (kind === "screenshot") {
-            Object.assign(capture, move(capture));
-            manifest.capture.path = capture.path;
-          } else {
-            const rawKey = kind === "raw-audit" ? "accessibility_tree" : "network_ledger";
-            manifest.raw_evidence[rawKey] = move(manifest.raw_evidence[rawKey]);
-            if (kind === "raw-audit") {
-              const raw = manifest.raw_evidence[rawKey];
-              Object.assign(
-                fixture.captures.evidence[0],
-                write(
-                  fixture.root,
-                  `${directory}/mutations/${replacement}-${kind}.json`,
-                  JSON.stringify(
-                    normalizeAuditBytes(fs.readFileSync(path.join(fixture.root, raw.path)), raw)
-                  )
-                )
-              );
-            }
-          }
-          capture.observation = write(
-            fixture.root,
-            `${directory}/mutations/${replacement}-${kind}-capture.json`,
-            JSON.stringify(manifest)
-          );
-        }
-        write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
-        fixture.reviews = makeReviews(
-          fixture.root,
-          fixture.route,
-          fixture.captures,
-          fixture.report.scores,
-          1,
-          fixture.routePath,
-          Date.now()
-        );
-        fixture.reviews.route = binding(fixture.root, fixture.routePath);
-        fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
-        fixture.report.captures = fixture.reviews.captures;
-        fixture.report.checked_at = fixture.reviews.checked_at;
-        rewriteReviewsAndReport(fixture);
-        fs.copyFileSync(
-          path.join(fixture.root, "evidence/report.html"),
-          path.join(fixture.root, fixture.report.human_report.path)
-        );
-        const rejected = check(fixture, commit, {
-          verifyGit: true,
-          verifyBrowser: true,
-          baseRef: "origin/main",
-          baseCommit: base,
-        });
-        assert.ok(
-          rejected.issues.some((issue) => /selected interrupted attempt/.test(issue.message)),
-          `${replacement}/${kind}: ${JSON.stringify(rejected)}`
-        );
-        if (["screenshot", "observation", "normalized-audit"].includes(kind)) {
-          const review = fixture.reviews.rounds[0].reviews[1];
-          assert.throws(
-            () =>
-              loadDesignReviewPacket({
-                root: fixture.root,
-                routePath: fixture.routePath,
-                capturesPath: fixture.capturesPath,
-                input: review.input,
-                perspective: review.perspective,
-                round: 1,
-              }),
-            /selected interrupted attempt/
-          );
-        }
-      }
-    }
-    fixture.captures = originalCaptures;
-    write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
-    fixture.reviews = makeReviews(
-      fixture.root,
-      fixture.route,
-      fixture.captures,
-      fixture.report.scores,
-      1,
-      fixture.routePath,
-      Date.now()
-    );
-    fixture.reviews.route = binding(fixture.root, fixture.routePath);
-    fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
-    fixture.report.captures = fixture.reviews.captures;
-    fixture.report.checked_at = fixture.reviews.checked_at;
-    rewriteReviewsAndReport(fixture);
     const fresh = fixture.reviews.rounds[0].reviews[1];
     const foreignOutput = `${directory.replace("attempt-4", "attempt-3")}/fresh`;
     await assert.rejects(
@@ -12366,4 +12250,220 @@ test("interrupted review dispatch rejects a later semantic round before collecti
     /reviewed round/
   );
   assert.equal(fs.existsSync(path.join(root, directory)), false);
+});
+
+function makeInterruptedAttemptFixture(t, withGit = false) {
+  const fixture = makeFixture();
+  fixture.root = fs.realpathSync(fixture.root);
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const commit = withGit ? bindRecoveryDCSource(fixture, t).oldCommit : COMMIT;
+  const directory = `.pm/dev-sessions/example/design-critique/runs/${fixture.route.run_id}/round-1/attempt-4`;
+  fixture.routePath = `${directory}/route.json`;
+  fixture.capturesPath = `${directory}/captures.json`;
+  fixture.reviewsPath = `${directory}/reviews.json`;
+  fixture.reportPath = `${directory}/report.json`;
+  fixture.report.human_report.path = `${directory}/report.html`;
+  write(fixture.root, fixture.routePath, JSON.stringify(fixture.route));
+  fixture.captures.route = binding(fixture.root, fixture.routePath);
+  localizeAttemptCaptures(fixture, directory);
+  refreshTrustedCaptureObservations(fixture);
+  write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
+  fixture.reviews = makeReviews(
+    fixture.root,
+    fixture.route,
+    fixture.captures,
+    fixture.report.scores,
+    1,
+    fixture.routePath,
+    Date.now()
+  );
+  fixture.reviews.recovery_policy = "scoped-diagnosis-v1";
+  fixture.reviews.route = fixture.captures.route;
+  fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
+  fixture.report.route = fixture.captures.route;
+  fixture.report.captures = fixture.reviews.captures;
+  fixture.report.checked_at = fixture.reviews.checked_at;
+  rewriteReviewsAndReport(fixture);
+  fs.copyFileSync(
+    path.join(fixture.root, "evidence/report.html"),
+    path.join(fixture.root, fixture.report.human_report.path)
+  );
+  assert.deepEqual(check(fixture, commit), { ok: true, issues: [] });
+  return { fixture, directory, commit };
+}
+
+for (const replacement of ["attempt-3", "round-2", "dc-foreign-run"])
+  for (const kind of ["observation", "normalized-audit", "screenshot", "raw-audit", "network"])
+    test(`attempt provenance rejects foreign ${replacement}/${kind}`, (t) => {
+      const { fixture, directory, commit } = makeInterruptedAttemptFixture(t);
+      const { loadDesignReviewPacket } = require("../scripts/design-critique-check");
+      const foreign = replacement.startsWith("attempt-")
+        ? directory.replace("attempt-4", replacement)
+        : replacement.startsWith("round-")
+          ? directory.replace("round-1", replacement)
+          : directory.replace(fixture.route.run_id, replacement);
+      const capture = fixture.captures.captures[0];
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(fixture.root, capture.observation.path))
+      );
+      const move = (binding) =>
+        write(
+          fixture.root,
+          `${foreign}/${kind}/${path.posix.basename(binding.path)}`,
+          fs.readFileSync(path.join(fixture.root, binding.path))
+        );
+      if (kind === "observation") capture.observation = move(capture.observation);
+      else if (kind === "normalized-audit")
+        Object.assign(fixture.captures.evidence[0], move(fixture.captures.evidence[0]));
+      else {
+        if (kind === "screenshot") {
+          Object.assign(capture, move(capture));
+          manifest.capture.path = capture.path;
+        } else {
+          const rawKey = kind === "raw-audit" ? "accessibility_tree" : "network_ledger";
+          manifest.raw_evidence[rawKey] = move(manifest.raw_evidence[rawKey]);
+          if (kind === "raw-audit") {
+            const raw = manifest.raw_evidence[rawKey];
+            Object.assign(
+              fixture.captures.evidence[0],
+              write(
+                fixture.root,
+                `${directory}/mutations/${replacement}-${kind}.json`,
+                JSON.stringify(
+                  normalizeAuditBytes(fs.readFileSync(path.join(fixture.root, raw.path)), raw)
+                )
+              )
+            );
+          }
+        }
+        capture.observation = write(
+          fixture.root,
+          `${directory}/mutations/${replacement}-${kind}-capture.json`,
+          JSON.stringify(manifest)
+        );
+      }
+      write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
+      fixture.reviews = makeReviews(
+        fixture.root,
+        fixture.route,
+        fixture.captures,
+        fixture.report.scores,
+        1,
+        fixture.routePath,
+        Date.now()
+      );
+      fixture.reviews.route = binding(fixture.root, fixture.routePath);
+      fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
+      fixture.report.captures = fixture.reviews.captures;
+      fixture.report.checked_at = fixture.reviews.checked_at;
+      rewriteReviewsAndReport(fixture);
+      fs.copyFileSync(
+        path.join(fixture.root, "evidence/report.html"),
+        path.join(fixture.root, fixture.report.human_report.path)
+      );
+      const rejected = check(fixture, commit);
+      assert.ok(
+        rejected.issues.some((issue) => /selected interrupted attempt/.test(issue.message)),
+        `${replacement}/${kind}: ${JSON.stringify(rejected)}`
+      );
+      if (["screenshot", "observation", "normalized-audit"].includes(kind)) {
+        const review = fixture.reviews.rounds[0].reviews[1];
+        assert.throws(
+          () =>
+            loadDesignReviewPacket({
+              root: fixture.root,
+              routePath: fixture.routePath,
+              capturesPath: fixture.capturesPath,
+              input: review.input,
+              perspective: review.perspective,
+              round: 1,
+            }),
+          /selected interrupted attempt/
+        );
+      }
+    });
+
+for (const aliasKind of ["duplicate-separator", "dot-component", "backslash"])
+  test(`packet and dispatch reject attempt route alias ${aliasKind}`, async (t) => {
+    const { fixture, directory } = makeInterruptedAttemptFixture(t);
+    const route =
+      aliasKind === "duplicate-separator"
+        ? fixture.routePath.replace("design-critique/", "design-critique//")
+        : aliasKind === "dot-component"
+          ? fixture.routePath.replace("design-critique/", "design-critique/./")
+          : fixture.routePath.replaceAll("/", "\\");
+    const fresh = fixture.reviews.rounds[0].reviews[1];
+    const captures = fixture.capturesPath.replace("attempt-4", "attempt-3");
+    assert.throws(
+      () =>
+        require("../scripts/design-critique-check").loadDesignReviewPacket({
+          root: fixture.root,
+          routePath: route,
+          capturesPath: captures,
+          input: fresh.input,
+          perspective: fresh.perspective,
+          round: 1,
+        }),
+      /canonical/
+    );
+    await assert.rejects(
+      require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+        route,
+        captures,
+        output: `${directory.replace("attempt-4", "attempt-3")}/fresh`,
+        input: fresh.input,
+        perspective: fresh.perspective,
+        review_id: fresh.review_id,
+        round: 1,
+      }),
+      /canonical/
+    );
+  });
+
+test("attempt recording rejects whole-attempt reuse while retaining the matching anchor", (t) => {
+  const { fixture, commit } = makeInterruptedAttemptFixture(t, true);
+  let session = createSession({ slug: "example", sourceDir: fixture.root });
+  session.phase = "design-critique";
+  session.routing.required_phases = ["design-critique", "review", "ship"];
+  for (let index = 0; index < 3; index++)
+    session = resumeBlocked(
+      recordResult(
+        session,
+        dcRunnerResult(session, {
+          status: "blocked",
+          commit,
+          evidence: [],
+          blocker: collectorBlocker(),
+        })
+      ),
+      "Collector restored for a fresh attempt"
+    );
+  assert.equal(session.phase_attempt, 4);
+  const nextAttempt = resumeBlocked(
+    recordResult(
+      session,
+      dcRunnerResult(session, {
+        status: "blocked",
+        commit,
+        evidence: [],
+        blocker: collectorBlocker(),
+      })
+    ),
+    "Collector restored for a fresh attempt"
+  );
+  const result = (owner) =>
+    dcRunnerResult(owner, {
+      status: "passed",
+      commit,
+      evidence: [
+        dcReportEvidence(fixture),
+        { kind: "test", command: "node --test attempt-provenance", exit_code: 0, artifact: null },
+      ],
+      blocker: null,
+    });
+  assert.throws(() => recordResult(nextAttempt, result(nextAttempt)), /recorded Dev attempt/);
+  const accepted = recordResult(session, result(session));
+  const anchor = accepted.evidence["design-critique"].recovery_history.at(-1);
+  assert.equal(anchor.attempt, 4);
+  assert.equal(anchor.report.path, fixture.reportPath);
 });
