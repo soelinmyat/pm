@@ -674,7 +674,7 @@ ${findingVocabulary(perspective)}
 `;
 }
 
-function checkDesignCritique(options) {
+function withEvidenceReadCache(operation) {
   const previousCache = activeReadCache;
   activeReadCache = {
     files: new Map(),
@@ -688,10 +688,14 @@ function checkDesignCritique(options) {
     projectInputVerificationContext: createProjectInputVerificationContext(),
   };
   try {
-    return checkDesignCritiqueUncached(options);
+    return operation();
   } finally {
     activeReadCache = previousCache;
   }
+}
+
+function checkDesignCritique(options) {
+  return withEvidenceReadCache(() => checkDesignCritiqueUncached(options));
 }
 
 function checkDesignCritiqueUncached(options, frozenPredecessor = false) {
@@ -5074,7 +5078,19 @@ function validateReviewResult(review, inputState, route, captureById, evidenceBy
   return state;
 }
 
-function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspective, round }) {
+function loadDesignReviewPacket(options) {
+  // Integrity rechecks must start with fresh disk reads, never a cross-call cache.
+  return withEvidenceReadCache(() => loadDesignReviewPacketUncached(options));
+}
+
+function loadDesignReviewPacketUncached({
+  root,
+  routePath,
+  capturesPath,
+  input,
+  perspective,
+  round,
+}) {
   assertAttemptArtifactPaths(routePath, [capturesPath], { round });
   const issues = [];
   const routeFile = readJsonFile(root, routePath, "route", issues);

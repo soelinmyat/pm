@@ -12604,3 +12604,37 @@ test("attempt packet validates routed platforms before observation dispatch", as
     /platform/
   );
 });
+
+test("attempt packet reads bound evidence once per load and rechecks changed bytes", (t) => {
+  const { fixture, directory } = makeInterruptedAttemptFixture(t);
+  const review = fixture.reviews.rounds[0].reviews[0];
+  const evidence = fixture.captures.evidence[0];
+  const file = path.join(fixture.root, evidence.path);
+  const originalOpen = fs.openSync;
+  let reads = 0;
+  fs.openSync = function counted(input, ...args) {
+    if (path.resolve(String(input)) === file) reads += 1;
+    return originalOpen.call(this, input, ...args);
+  };
+  const load = () =>
+    loadDesignReviewPacket({
+      root: fixture.root,
+      routePath: fixture.routePath,
+      capturesPath: fixture.capturesPath,
+      input: review.input,
+      perspective: review.perspective,
+      round: 1,
+    });
+  try {
+    load();
+    assert.equal(reads, 1);
+    const audit = JSON.parse(fs.readFileSync(file));
+    audit.raw.path = `${directory.replace("attempt-4", "attempt-3")}/foreign.json`;
+    rewrite(fixture.root, evidence.path, audit);
+    reads = 0;
+    assert.throws(load, /selected interrupted attempt/);
+    assert.equal(reads, 1);
+  } finally {
+    fs.openSync = originalOpen;
+  }
+});
