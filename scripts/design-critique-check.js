@@ -1382,6 +1382,22 @@ function validateCoverage(route, subjects, subjectIds, issues) {
 }
 
 function validateCaptures(root, captures, route, routeFile, runtime, issues) {
+  try {
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [
+        ...(captures.captures || []).flatMap((item) => [
+          item?.path,
+          ...(item?.observation ? [item.observation.path] : []),
+        ]),
+        ...(captures.evidence || []).map((item) => item?.path),
+      ],
+      { runId: route.run_id }
+    );
+  } catch (error) {
+    add(issues, "captures.attempt", error.message);
+    return new Map();
+  }
   closed(
     captures,
     ["schema_version", "run_id", "mode", "commit", "route", "captures", "evidence", "checked_at"],
@@ -1601,7 +1617,8 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
     observationByCapture,
     issues,
     runtime.history,
-    runtime.retainFailedAuditChecks
+    runtime.retainFailedAuditChecks,
+    routeFile.relative
   );
   const latest = Array.isArray(runtime.reviews?.rounds) ? runtime.reviews.rounds.at(-1) : null;
   if (Array.isArray(latest?.reviews) && latest.reviews.length === 2) {
@@ -2508,6 +2525,18 @@ function validateTrustedCaptureObservation(
   try {
     manifest = JSON.parse(file.bytes.toString("utf8"));
     validateCaptureManifestShape(manifest);
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [
+        manifest.capture.path,
+        ...Object.values(manifest.raw_evidence).map((binding) => binding.path),
+        manifest.page.state_assertion.path,
+        ...(manifest.page.state_assertion.focus_baseline
+          ? [manifest.page.state_assertion.focus_baseline.screenshot.path]
+          : []),
+      ],
+      { runId: manifest.run_id, round: manifest.capture.round }
+    );
   } catch (error) {
     add(issues, at, `invalid trusted capture manifest: ${error.message}`);
     return null;
@@ -3197,7 +3226,8 @@ function validateAuditEvidence(
   label,
   issues,
   history,
-  retainFailedAuditChecks
+  retainFailedAuditChecks,
+  routePath
 ) {
   const startIssues = issues.length;
   const audit = readEvidenceJson(root, entry, label, issues);
@@ -3208,11 +3238,18 @@ function validateAuditEvidence(
     const historical = history?.captures.get(id);
     if (capture?.active === false && historical) {
       route = historical.route;
+      routePath = historical.routeFile.relative;
       retainFailedAuditChecks =
         ["failed", "blocked", "deferred"].includes(historical.outcome) &&
         Array.isArray(historical.captures.evidence) &&
         historical.captures.evidence.some((retained) => isDeepStrictEqual(retained, entry));
     }
+  }
+  try {
+    assertAttemptArtifactPaths(routePath, audit.raw ? [audit.raw.path] : []);
+  } catch (error) {
+    add(issues, `${label}.raw`, error.message);
+    return null;
   }
   const normalizedAuditRequired = route.schema_version === 2;
   const nativeAudit = audit.platform === "maestro-ios";
@@ -3419,7 +3456,8 @@ function validateEvidence(
   observationByCapture,
   issues,
   history,
-  retainFailedAuditChecks
+  retainFailedAuditChecks,
+  routePath
 ) {
   if (!Array.isArray(evidence)) return add(issues, "captures.evidence", "must be an array");
   const ids = new Set();
@@ -3454,7 +3492,8 @@ function validateEvidence(
         at,
         issues,
         history,
-        retainFailedAuditChecks
+        retainFailedAuditChecks,
+        routePath
       );
       if (audit) {
         audits.push({ entry: item, audit });
@@ -3848,12 +3887,11 @@ function validateReport(
   )
     add(issues, "report", "run_id, mode, and commit must match route");
   try {
-    assertAttemptArtifactPaths(routeFile.relative, [
-      capturesFile.relative,
-      reportFile.relative,
-      report.reviews?.path,
-      report.human_report?.path,
-    ]);
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [capturesFile.relative, reportFile.relative, report.reviews?.path, report.human_report?.path],
+      { runId: route.run_id, round: report.rounds }
+    );
   } catch (error) {
     add(issues, "report.attempt", error.message);
   }
@@ -4249,7 +4287,10 @@ function validateReviews(
           ) === true
       );
       try {
-        assertAttemptArtifactPaths(roundRouteFile.relative, [review.execution?.receipt?.path]);
+        assertAttemptArtifactPaths(roundRouteFile.relative, [review.execution?.receipt?.path], {
+          runId: roundRoute.run_id,
+          round: roundRow.round,
+        });
       } catch (error) {
         add(issues, `${at}.execution.receipt`, error.message);
       }
@@ -4349,10 +4390,11 @@ function validateReviewInput(
     return state;
   }
   try {
-    assertAttemptArtifactPaths(routeFile.relative, [
-      input.context_source?.path,
-      input.capture_manifest?.path,
-    ]);
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [input.context_source?.path, input.capture_manifest?.path],
+      { runId: route.run_id, round }
+    );
   } catch (error) {
     add(issues, `${label}.attempt`, error.message);
   }
@@ -5026,14 +5068,22 @@ function validateReviewResult(review, inputState, route, captureById, evidenceBy
 }
 
 function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspective, round }) {
-  assertAttemptArtifactPaths(routePath, [capturesPath]);
+  assertAttemptArtifactPaths(routePath, [capturesPath], { round });
   const issues = [];
   const routeFile = readJsonFile(root, routePath, "route", issues);
   const capturesFile = readJsonFile(root, capturesPath, "captures", issues);
   if (!routeFile || !capturesFile) throw new Error(JSON.stringify(issues));
   const route = routeFile.value;
   const captures = capturesFile.value;
+  assertAttemptArtifactPaths(routePath, [], { runId: route.run_id, round });
   validateRawCollectionCardinality(route, captures, issues);
+  assertAttemptArtifactPaths(routePath, [
+    ...(captures.captures || []).flatMap((item) => [
+      item?.path,
+      ...(item?.observation ? [item.observation.path] : []),
+    ]),
+    ...(captures.evidence || []).map((item) => item?.path),
+  ]);
   validateBinding(captures.route, routeFile, "captures.route", issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
   const captureById = new Map(captures.captures.map((capture) => [capture.id, capture]));
@@ -5061,6 +5111,10 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
   ];
   for (const item of inputs) {
     if (!item) continue;
+    assertAttemptArtifactPaths(routePath, [
+      item.path,
+      ...(item.observation ? [item.observation.path] : []),
+    ]);
     const file = readBoundFile(root, item.path, `review asset ${item.id}`, issues);
     if (file) validateBinding(item, file, `review asset ${item.id}`, issues);
   }

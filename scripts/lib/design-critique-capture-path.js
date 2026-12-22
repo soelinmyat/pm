@@ -71,23 +71,45 @@ function isManagedCaptureRawPath(relativePath) {
   return MANAGED_CAPTURE_RAW_MEMBERS.has(managedCaptureMember(relativePath));
 }
 
-// Interrupted first-report artifacts share one immutable attempt namespace.
-// Legacy run/round paths retain their existing contracts.
-function assertAttemptArtifactPaths(routePath, paths) {
-  const match = String(routePath).match(
-    /^(\.pm\/dev-sessions\/[^/]+\/design-critique\/runs\/[^/]+\/round-([1-9][0-9]*)\/attempt-([1-9][0-9]{0,5}))\/route\.json$/
-  );
-  if (!match) return;
-  if (match[2] !== "1") throw new Error("interrupted attempts require round 1");
-  const prefix = `${match[1]}/`;
-  for (const artifact of paths) {
+// Historical evidence may use legacy paths. A run namespace must be canonical.
+function immutableCaptureRoute(routePath) {
+  const value = String(routePath);
+  if (!value.includes("/design-critique/runs/")) return null;
+  const match =
+    /^(\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]{0,127})\/round-([1-9][0-9]*)(?:\/attempt-([1-9][0-9]{0,5}))?)\/route\.json$/.exec(
+      value
+    );
+  if (!match || value.split("/").some((part) => part === "." || part === ".."))
+    throw new Error("route must use the canonical immutable Design Critique path");
+  const round = Number(match[3]);
+  if (round > MAX_RECOVERY_ROUNDS)
+    throw new Error("immutable route round exceeds the scoped recovery round budget");
+  if (match[4] && round !== 1) throw new Error("interrupted attempts require round 1");
+  return {
+    directory: match[1],
+    runId: match[2],
+    round,
+    attempt: match[4] ? Number(match[4]) : null,
+  };
+}
+
+function assertAttemptArtifactPaths(routePath, paths, { runId, round } = {}) {
+  const namespace = immutableCaptureRoute(routePath);
+  if (!namespace) return;
+  if (runId !== undefined && namespace.runId !== runId)
+    throw new Error("immutable route path must match the routed run ID");
+  if (round !== undefined && namespace.round !== round)
+    throw new Error("immutable route path must match the reviewed round");
+  if (!namespace.attempt) return;
+  const prefix = `${namespace.directory}/`;
+  for (const [index, artifact] of paths.entries()) {
     if (
       typeof artifact !== "string" ||
       !artifact.startsWith(prefix) ||
       artifact.includes("\\") ||
       artifact.split("/").some((part) => !part || part === "." || part === "..")
     )
-      throw new Error("artifact must belong to the selected interrupted attempt");
+      throw new Error(`artifact ${index + 1} must belong to the selected interrupted attempt`);
   }
 }
 
@@ -95,4 +117,5 @@ module.exports = {
   isManagedCaptureMemberPath,
   isManagedCaptureRawPath,
   assertAttemptArtifactPaths,
+  immutableCaptureRoute,
 };

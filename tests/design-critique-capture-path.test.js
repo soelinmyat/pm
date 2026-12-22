@@ -124,3 +124,33 @@ test("attempt artifact provenance rejects foreign namespaces and traversal", () 
       /selected interrupted attempt/
     );
 });
+
+test("attempt provenance fails closed on malformed routes and semantic identity drift", () => {
+  const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
+  const base = ".pm/dev-sessions/example/design-critique/runs/dc.release/round-1";
+  for (const attempt of ["attempt-0", "attempt-04", "attempt-1000000", "attempt-4/extra"])
+    assert.throws(() => assertAttemptArtifactPaths(`${base}/${attempt}/route.json`, []));
+  const route = `${base}/attempt-4/route.json`;
+  assert.doesNotThrow(() =>
+    assertAttemptArtifactPaths(route, [`${base}/attempt-4/captures.json`], {
+      runId: "dc.release",
+      round: 1,
+    })
+  );
+  assert.throws(() => assertAttemptArtifactPaths(route, [], { runId: "dc-foreign", round: 1 }));
+  assert.throws(() => assertAttemptArtifactPaths(route, [], { runId: "dc.release", round: 2 }));
+});
+
+test("immutable route parser preserves bounded round and dotted run identity", () => {
+  const { immutableCaptureRoute } = require("../scripts/lib/design-critique-capture-path");
+  const base = ".pm/dev-sessions/example/design-critique/runs/dc.release";
+  assert.deepEqual(immutableCaptureRoute(`${base}/round-1/attempt-4/route.json`), {
+    directory: `${base}/round-1/attempt-4`,
+    runId: "dc.release",
+    round: 1,
+    attempt: 4,
+  });
+  assert.equal(immutableCaptureRoute("evidence/route.json"), null);
+  assert.throws(() => immutableCaptureRoute(`${base}/round-01/route.json`));
+  assert.throws(() => immutableCaptureRoute(`${base}/round-51/route.json`));
+});
