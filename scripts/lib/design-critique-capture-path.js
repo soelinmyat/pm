@@ -105,6 +105,14 @@ function assertAttemptArtifactPaths(
   { runId, round, allowHistorical = true, allowHistoricalArtifacts = false } = {}
 ) {
   const namespace = immutableCaptureRoute(routePath, { allowHistorical });
+  for (const artifact of paths) {
+    if (
+      typeof artifact === "string" &&
+      (artifact.includes("\\") ||
+        artifact.split("/").some((part) => !part || part === "." || part === ".."))
+    )
+      throw new Error("artifact must use a canonical path for the selected interrupted attempt");
+  }
   if (
     !allowHistoricalArtifacts &&
     !namespace?.attempt &&

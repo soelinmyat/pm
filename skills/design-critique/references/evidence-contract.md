@@ -550,14 +550,16 @@ When source advanced during that interruption:
    are positive integers of at most six digits, matching the gate's path bound.
    Attempts are limited to interrupted round 1, and the directory number must
    match the Dev attempt being recorded. Replaying a finalized report keeps its
-   original attempt anchor. Route paths use canonical forward-slash spelling.
+   original attempt anchor. Route and artifact paths use canonical forward-slash
+   spelling before any filesystem normalization.
    Dispatch output, review inputs,
    reports, receipts and retained correction artifacts stay inside the selected
    attempt. Managed bundle reads retain their inventory checks. Reviewer inputs
    and native receipts bind the new route, capture manifest and payload; never reuse
    an earlier attempt's captures or reviewer receipts. Dispatch runs the
    same capture, native-binding and normalized-audit validation as the checker
-   before collecting a review. Discovery inputs cannot be combined with attempt
+   before collecting a review, including the current clean Git tree and routed
+   diff identity. Discovery inputs cannot be combined with attempt
    outputs. Evidence collections are bounded to 10,000 rows (five supported
    evidence kinds for each of at most 2,000 retained captures); existing byte
    limits also apply.

@@ -196,3 +196,19 @@ test("later rounds may inspect retained attempt payloads without selecting attem
     assertAttemptArtifactPaths(route, [retained], { allowHistoricalArtifacts: true })
   );
 });
+
+test("non-attempt routes reject aliased attempt artifacts before normalization", () => {
+  const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
+  const base = ".pm/dev-sessions/example/design-critique";
+  for (const route of [`${base}/route.json`, `${base}/runs/dc-test/round-1/route.json`])
+    for (const middle of [
+      "round-1//attempt-4",
+      "round-1/./attempt-4",
+      "round-1/../round-1/attempt-4",
+      "round-1\\attempt-4",
+    ])
+      assert.throws(
+        () => assertAttemptArtifactPaths(route, [`${base}/runs/dc-test/${middle}/image.png`]),
+        /canonical|selected interrupted attempt/
+      );
+});

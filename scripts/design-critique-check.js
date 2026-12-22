@@ -32,6 +32,7 @@ const { validateScenarios, coverageIdentity } = require("./lib/design-critique-s
 const { hasNativeFocusBandChange } = require("./lib/native-focus-pixels");
 const { createNativeRegionCache } = require("./lib/native-region-cache");
 const {
+  MAX_EVIDENCE_ROWS,
   REVIEW_ASSURANCE,
   SCORE_KEYS,
   canonicalJson,
@@ -641,7 +642,6 @@ const EVIDENCE_KINDS = new Set([
   "artifact-render",
   "pdf-document",
 ]);
-const MAX_EVIDENCE_ROWS = MAX_CAPTURE_ROWS * EVIDENCE_KINDS.size;
 const MAX_RULE_DIAGNOSTICS = 25;
 const MAX_NETWORK_ORIGINS = 100;
 const MAX_NETWORK_REQUESTS = 2_000;
@@ -709,6 +709,12 @@ function checkDesignCritique(options) {
 function checkDesignCritiqueUncached(options, frozenPredecessor = false) {
   const root = fs.realpathSync(path.resolve(options.root || process.cwd()));
   const issues = [];
+  try {
+    assertAttemptArtifactPaths(options.routePath, [options.capturesPath, options.reportPath]);
+  } catch (error) {
+    add(issues, "paths", error.message);
+    return { ok: false, issues };
+  }
   const routeFile = readJsonFile(root, options.routePath, "route", issues);
   const capturesFile = readJsonFile(root, options.capturesPath, "captures", issues);
   const reportFile = readJsonFile(root, options.reportPath, "report", issues);
@@ -5115,15 +5121,19 @@ function loadDesignReviewPacketUncached({
     ],
     { allowHistoricalArtifacts: round > 1 }
   );
-  if (immutableCaptureRoute(routePath)?.attempt)
+  if (immutableCaptureRoute(routePath)?.attempt) {
+    const currentSource = currentGitTreeIdentity(root, "before", issues);
+    validateRoute(route, currentSource?.head, undefined, undefined, issues);
+    validateDiffIdentity(root, route, route.source.base_commit, issues);
     validateCaptures(
       root,
       captures,
       route,
       routeFile,
-      { options: { verifyBrowser: false } },
+      { options: { verifyBrowser: false }, currentSource },
       issues
     );
+  }
   validateBinding(captures.route, routeFile, "captures.route", issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
   const captureById = new Map(captures.captures.map((capture) => [capture.id, capture]));
