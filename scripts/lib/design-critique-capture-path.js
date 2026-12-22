@@ -27,7 +27,7 @@ function managedCaptureMember(relativePath) {
   if (
     parts.length === 10 &&
     parts[4] === "runs" &&
-    /^[a-z0-9][a-z0-9._-]*$/.test(parts[5]) &&
+    /^[a-z0-9][a-z0-9._-]{0,127}$/.test(parts[5]) &&
     immutableRound &&
     Number(immutableRound[1]) <= MAX_RECOVERY_ROUNDS &&
     parts[6] === parts[7]
@@ -72,15 +72,15 @@ function isManagedCaptureRawPath(relativePath) {
 }
 
 // Historical evidence may use legacy paths. A run namespace must be canonical.
-function immutableCaptureRoute(routePath) {
+function immutableCaptureRoute(routePath, { allowHistorical = true } = {}) {
   const value = String(routePath);
   if (
     value.includes("\\") ||
     value.split("/").some((part) => !part || part === "." || part === "..")
   )
     throw new Error("route must use a canonical project-relative path");
-  if (!value.includes("/design-critique/")) return null;
   if (/^\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/route\.json$/.test(value)) return null;
+  if (allowHistorical && !value.includes("/design-critique/")) return null;
   const match =
     /^(\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]{0,127})\/round-([1-9][0-9]*)(?:\/attempt-([1-9][0-9]{0,5}))?)\/route\.json$/.exec(
       value
@@ -99,8 +99,24 @@ function immutableCaptureRoute(routePath) {
   };
 }
 
-function assertAttemptArtifactPaths(routePath, paths, { runId, round } = {}) {
-  const namespace = immutableCaptureRoute(routePath);
+function assertAttemptArtifactPaths(
+  routePath,
+  paths,
+  { runId, round, allowHistorical = true, allowHistoricalArtifacts = false } = {}
+) {
+  const namespace = immutableCaptureRoute(routePath, { allowHistorical });
+  if (
+    !allowHistoricalArtifacts &&
+    !namespace?.attempt &&
+    paths.some(
+      (artifact) =>
+        typeof artifact === "string" &&
+        /\/design-critique\/(?:[^/]+\/)*runs\/[^/]+\/round-[^/]+\/attempt-[^/]+(?:\/|$)/.test(
+          artifact
+        )
+    )
+  )
+    throw new Error("attempt artifacts require the selected interrupted attempt route");
   if (!namespace) return;
   if (runId !== undefined && namespace.runId !== runId)
     throw new Error("immutable route path must match the routed run ID");

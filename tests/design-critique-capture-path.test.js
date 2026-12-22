@@ -172,3 +172,27 @@ test("attempt route aliases cannot fall back to historical provenance", () => {
       /canonical/
     );
 });
+
+test("managed and routed immutable namespaces share the run ID bound", () => {
+  const { immutableCaptureRoute } = require("../scripts/lib/design-critique-capture-path");
+  const base = `.pm/dev-sessions/example/design-critique/runs/${"r".repeat(129)}/round-1/attempt-4`;
+  assert.throws(() => immutableCaptureRoute(`${base}/route.json`), /canonical/);
+  assert.equal(
+    isManagedCaptureMemberPath(`${base}/round-1/capture-primary-desktop-r1/capture.json`),
+    false
+  );
+});
+
+test("later rounds may inspect retained attempt payloads without selecting attempt outputs", () => {
+  const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
+  const base = ".pm/dev-sessions/example/design-critique/runs/dc-test";
+  const route = `${base}/round-2/route.json`;
+  const retained = `${base}/round-1/attempt-4/round-1/capture-primary-r1/capture.png`;
+  assert.throws(
+    () => assertAttemptArtifactPaths(route, [retained]),
+    /selected interrupted attempt/
+  );
+  assert.doesNotThrow(() =>
+    assertAttemptArtifactPaths(route, [retained], { allowHistoricalArtifacts: true })
+  );
+});

@@ -226,7 +226,10 @@ async function reviewInIsolatedDirectory(root, request, correctEnums, executionD
     Object.hasOwn(request, "correct_enums")
   )
     throw new Error("invalid design review dispatch request");
-  assertAttemptArtifactPaths(request.route, [request.captures, output], { round });
+  assertAttemptArtifactPaths(request.route, [request.captures, output], {
+    round,
+    allowHistorical: false,
+  });
   const packetInput = {
     root,
     perspective,

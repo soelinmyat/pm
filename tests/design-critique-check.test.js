@@ -642,7 +642,7 @@ function attachReviewReceipt(
     recordedAt,
   });
   const contextDirectory = path.posix.dirname(review.input.context_source.path);
-  const receiptDirectory = /\/attempt-[1-9][0-9]*$/.test(contextDirectory)
+  const receiptDirectory = /\/attempt-[1-9][0-9]{0,5}$/.test(contextDirectory)
     ? `${contextDirectory}/review-receipts`
     : "evidence/review-receipts";
   review.execution.receipt = write(
@@ -998,7 +998,7 @@ function attachTrustedCaptureObservation(
   fileLabelBaseline = true,
   nativeAlertLocator = null
 ) {
-  const artifactRoot = /\/attempt-[1-9][0-9]*$/.test(path.posix.dirname(routeBinding.path))
+  const artifactRoot = /\/attempt-[1-9][0-9]{0,5}$/.test(path.posix.dirname(routeBinding.path))
     ? path.posix.dirname(routeBinding.path)
     : "evidence";
   const coverage = route.coverage.find((item) => item.id === capture.coverage_id);
@@ -2853,11 +2853,13 @@ test("malformed route and capture collections return issues instead of throwing"
       });
       assert.equal(result.ok, false);
       assert.ok(result.issues.some((issue) => issue.path.startsWith("captures.evidence")));
+      const packetRoute = ".pm/dev-sessions/example/design-critique/route.json";
+      rewrite(fixture.root, packetRoute, fixture.route);
       assert.throws(
         () =>
           loadDesignReviewPacket({
             root: fixture.root,
-            routePath: fixture.routePath,
+            routePath: packetRoute,
             capturesPath: fixture.capturesPath,
             round: 1,
           }),
@@ -12417,10 +12419,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
       );
       {
         const review = fixture.reviews.rounds[0].reviews[1];
-        const dispatchError =
-          kind === "malformed-observation"
-            ? /product-ui-capture kind/
-            : /selected interrupted attempt/;
+        const dispatchError = /selected interrupted attempt/;
         assert.throws(
           () =>
             loadDesignReviewPacket({
@@ -12533,6 +12532,16 @@ test("attempt recording rejects whole-attempt reuse while retaining the matching
   const anchor = accepted.evidence["design-critique"].recovery_history.at(-1);
   assert.equal(anchor.attempt, 4);
   assert.equal(anchor.report.path, fixture.reportPath);
+  fixture.routePath = ".pm/dev-sessions/example/design-critique/route.json";
+  rewrite(fixture.root, fixture.routePath, fixture.route);
+  fixture.captures.route = binding(fixture.root, fixture.routePath);
+  rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+  fixture.report.route = fixture.captures.route;
+  fixture.report.captures = binding(fixture.root, fixture.capturesPath);
+  rewriteReviewsAndReport(fixture);
+  const mixed = check(fixture, commit);
+  assert.ok(mixed.issues.some((issue) => /selected interrupted attempt/.test(issue.message)));
+  assert.throws(() => recordResult(session, result(session)), /selected interrupted attempt/);
 });
 
 test("attempt dispatch rejects a foreign final round directory", async (t) => {
@@ -12637,4 +12646,167 @@ test("attempt packet reads bound evidence once per load and rechecks changed byt
   } finally {
     fs.openSync = originalOpen;
   }
+});
+
+for (const mutation of [
+  "envelope-run",
+  "envelope-commit",
+  "envelope-mode",
+  "missing-observation",
+  "native-route",
+  "native-route-hash",
+  "native-commit",
+  "native-coverage",
+  "native-capture",
+  "assertion-bytes",
+  "missing-network",
+  "audit-bytes",
+  "rehashed-audit",
+])
+  test(`attempt packet and checker agree on ${mutation} integrity`, async (t) => {
+    const { fixture, directory, commit } = makeInterruptedAttemptFixture(t);
+    const capture = fixture.captures.captures[0];
+    const manifest = JSON.parse(fs.readFileSync(path.join(fixture.root, capture.observation.path)));
+    if (mutation === "envelope-run") fixture.captures.run_id = "foreign-run";
+    else if (mutation === "envelope-commit") fixture.captures.commit = "0".repeat(40);
+    else if (mutation === "envelope-mode") fixture.captures.mode = "pm-artifact";
+    else if (mutation === "missing-observation") delete capture.observation;
+    else if (mutation === "assertion-bytes")
+      fs.appendFileSync(path.join(fixture.root, manifest.page.state_assertion.path), " ");
+    else if (mutation === "missing-network")
+      fs.unlinkSync(path.join(fixture.root, manifest.raw_evidence.network_ledger.path));
+    else if (["audit-bytes", "rehashed-audit"].includes(mutation)) {
+      const entry = fixture.captures.evidence[0];
+      const audit = JSON.parse(fs.readFileSync(path.join(fixture.root, entry.path)));
+      audit.commit = "0".repeat(40);
+      const rebound = write(fixture.root, entry.path, JSON.stringify(audit));
+      if (mutation === "rehashed-audit") Object.assign(entry, rebound);
+    } else {
+      if (mutation === "native-route")
+        manifest.route.path = manifest.route.path.replace("attempt-4", "attempt-3");
+      if (mutation === "native-route-hash") manifest.route.sha256 = "0".repeat(64);
+      if (mutation === "native-commit") manifest.commit = "0".repeat(40);
+      if (mutation === "native-coverage") manifest.coverage.id = "foreign-coverage";
+      if (mutation === "native-capture") manifest.capture.id = "foreign-capture";
+      capture.observation = write(
+        fixture.root,
+        `${directory}/mutations/${mutation}.json`,
+        JSON.stringify(manifest)
+      );
+    }
+    rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+    fixture.reviews = makeReviews(
+      fixture.root,
+      fixture.route,
+      fixture.captures,
+      fixture.report.scores,
+      1,
+      fixture.routePath,
+      Date.now()
+    );
+    fixture.reviews.route = binding(fixture.root, fixture.routePath);
+    fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
+    fixture.report.captures = fixture.reviews.captures;
+    fixture.report.checked_at = fixture.reviews.checked_at;
+    rewriteReviewsAndReport(fixture);
+    fs.copyFileSync(
+      path.join(fixture.root, "evidence/report.html"),
+      path.join(fixture.root, fixture.report.human_report.path)
+    );
+    assert.equal(check(fixture, commit).ok, false);
+    const review = fixture.reviews.rounds[0].reviews[1];
+    assert.throws(
+      () =>
+        loadDesignReviewPacket({
+          root: fixture.root,
+          routePath: fixture.routePath,
+          capturesPath: fixture.capturesPath,
+          input: review.input,
+          perspective: review.perspective,
+          round: 1,
+        }),
+      /captures/
+    );
+    await assert.rejects(
+      require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+        route: fixture.routePath,
+        captures: fixture.capturesPath,
+        output: `${directory}/fresh`,
+        input: review.input,
+        perspective: review.perspective,
+        review_id: review.review_id,
+        round: 1,
+      }),
+      /captures/
+    );
+  });
+
+test("attempt outputs cannot select discovery or unrelated route inputs", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-mixed-attempt-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const base = ".pm/dev-sessions/example/design-critique";
+  const output = `${base}/runs/dc-test/round-1/attempt-4/fresh`;
+  for (const route of [`${base}/route.json`, "evidence/route.json"]) {
+    assert.throws(
+      () =>
+        require("../scripts/lib/design-critique-capture-path").assertAttemptArtifactPaths(route, [
+          output,
+        ]),
+      /selected interrupted attempt/
+    );
+    assert.throws(
+      () =>
+        loadDesignReviewPacket({
+          root,
+          routePath: route,
+          capturesPath: output + "/captures.json",
+          round: 1,
+        }),
+      /attempt|canonical/
+    );
+    await assert.rejects(
+      require("../scripts/design-review-dispatch").runDesignReview(root, {
+        route,
+        captures: `${base}/captures.json`,
+        output,
+        input: {},
+        perspective: "fresh-eyes",
+        review_id: "review-test",
+        round: 1,
+      }),
+      /attempt|canonical/
+    );
+  }
+  await assert.rejects(
+    require("../scripts/design-review-dispatch").runDesignReview(root, {
+      route: "evidence/route.json",
+      captures: "evidence/captures.json",
+      output: `${base}/fresh`,
+      input: {},
+      perspective: "fresh-eyes",
+      review_id: "review-test",
+      round: 1,
+    }),
+    /canonical/
+  );
+  assert.equal(fs.existsSync(path.join(root, base)), false);
+});
+
+test("oversized evidence collections have bounded checker and packet diagnostics", (t) => {
+  const { fixture, commit } = makeInterruptedAttemptFixture(t);
+  fixture.captures.evidence = Array.from({ length: 10001 }, () => ({}));
+  rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+  const result = check(fixture, commit);
+  assert.ok(result.issues.some((issue) => /at most 10000/.test(issue.message)));
+  assert.ok(result.issues.length < 50);
+  assert.throws(
+    () =>
+      loadDesignReviewPacket({
+        root: fixture.root,
+        routePath: fixture.routePath,
+        capturesPath: fixture.capturesPath,
+        round: 1,
+      }),
+    /at most 10000/
+  );
 });

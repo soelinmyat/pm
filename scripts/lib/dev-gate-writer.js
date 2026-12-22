@@ -283,7 +283,7 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
       );
     if (
       finalized &&
-      (!/\/attempt-[1-9][0-9]*$/.test(path.posix.dirname(relative)) ||
+      (!/\/attempt-[1-9][0-9]{0,5}$/.test(path.posix.dirname(relative)) ||
         anchor?.outcome !== "passed" ||
         anchor.report?.path !== relative)
     )
@@ -333,10 +333,7 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
         throw gateError("retained passing Design Critique report binding changed");
       retainedReviewReport = anchor.report;
     }
-    if (
-      /\/attempt-[1-9][0-9]*$/.test(reportDirectory) &&
-      report.human_report?.path !== htmlArtifact
-    )
+    if (namespace?.attempt && report.human_report?.path !== htmlArtifact)
       throw gateError("Design Critique HTML must belong to the selected attempt");
     if (phaseHtmlArtifact && report.human_report?.path !== phaseHtmlArtifact)
       throw gateError(

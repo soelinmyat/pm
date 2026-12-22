@@ -634,6 +634,14 @@ const STATES = new Set([...PRODUCT_UI_STATES, "responsive", "print"]);
 const MAX_ROUTE_SUBJECTS = 100;
 const MAX_ROUTE_COVERAGE_ROWS = 1_000;
 const MAX_CAPTURE_ROWS = MAX_ROUTE_COVERAGE_ROWS * 2;
+const EVIDENCE_KINDS = new Set([
+  "accessibility-tree",
+  "dom-audit",
+  "artifact-structural",
+  "artifact-render",
+  "pdf-document",
+]);
+const MAX_EVIDENCE_ROWS = MAX_CAPTURE_ROWS * EVIDENCE_KINDS.size;
 const MAX_RULE_DIAGNOSTICS = 25;
 const MAX_NETWORK_ORIGINS = 100;
 const MAX_NETWORK_REQUESTS = 2_000;
@@ -947,6 +955,8 @@ function validateRawCollectionCardinality(route, captures, issues) {
     );
   else validateCollectionRowObjects(captures.captures, "captures.captures", issues);
   if (!Array.isArray(captures?.evidence)) add(issues, "captures.evidence", "must be an array");
+  else if (captures.evidence.length > MAX_EVIDENCE_ROWS)
+    add(issues, "captures.evidence", `must contain at most ${MAX_EVIDENCE_ROWS} evidence rows`);
   else validateCollectionRowObjects(captures.evidence, "captures.evidence", issues);
   if (!object(captures)) add(issues, "captures", "must be an object");
 }
@@ -983,7 +993,7 @@ function boundedInputViews(route, captures) {
       ? {
           ...captures,
           captures: boundedArrayView(captures.captures, MAX_CAPTURE_ROWS),
-          evidence: boundedArrayView(captures.evidence, Infinity),
+          evidence: boundedArrayView(captures.evidence, MAX_EVIDENCE_ROWS),
         }
       : { captures: [], evidence: [] },
   };
@@ -1403,7 +1413,7 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
         ]),
         ...(captures.evidence || []).map((item) => item?.path),
       ],
-      { runId: route.run_id }
+      { runId: route.run_id, allowHistoricalArtifacts: Boolean(runtime.history) }
     );
   } catch (error) {
     add(issues, "captures.attempt", error.message);
@@ -3482,16 +3492,7 @@ function validateEvidence(
     if (object(item)) closed(item, ["id", "subject_id", "kind", "path", "sha256"], at, issues);
     if (!(route.subjects || []).some((subject) => subject.id === item?.subject_id))
       add(issues, `${at}.subject_id`, "must reference a subject");
-    if (
-      ![
-        "accessibility-tree",
-        "dom-audit",
-        "artifact-structural",
-        "artifact-render",
-        "pdf-document",
-      ].includes(item?.kind)
-    )
-      add(issues, `${at}.kind`, "is invalid");
+    if (!EVIDENCE_KINDS.has(item?.kind)) add(issues, `${at}.kind`, "is invalid");
     validateFileBinding(root, item, at, issues);
     if (["accessibility-tree", "dom-audit"].includes(item?.kind)) {
       const audit = validateAuditEvidence(
@@ -5091,7 +5092,7 @@ function loadDesignReviewPacketUncached({
   perspective,
   round,
 }) {
-  assertAttemptArtifactPaths(routePath, [capturesPath], { round });
+  assertAttemptArtifactPaths(routePath, [capturesPath], { round, allowHistorical: false });
   const issues = [];
   const routeFile = readJsonFile(root, routePath, "route", issues);
   const capturesFile = readJsonFile(root, capturesPath, "captures", issues);
@@ -5103,45 +5104,26 @@ function loadDesignReviewPacketUncached({
   if (issues.length) throw new Error(JSON.stringify(issues));
   validateRoute(route, undefined, undefined, undefined, issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
-  assertAttemptArtifactPaths(routePath, [
-    ...(captures.captures || []).flatMap((item) => [
-      item?.path,
-      ...(item?.observation ? [item.observation.path] : []),
-    ]),
-    ...(captures.evidence || []).map((item) => item?.path),
-  ]);
-  if (immutableCaptureRoute(routePath)?.attempt) {
-    for (const capture of captures.captures) {
-      if (!capture.observation) continue;
-      const file = readJsonFile(root, capture.observation.path, "observation", issues);
-      if (!file) continue;
-      validateBinding(capture.observation, file, "observation", issues);
-      const manifest = file.value;
-      const coverage = route.coverage.find((row) => row.id === capture.coverage_id);
-      const subject = route.subjects.find((row) => row.id === coverage?.subject_id);
-      if (!subject) throw new Error("capture coverage requires a routed subject");
-      if (subject.platform !== "web") continue;
-      if (manifest?.kind !== "product-ui-capture")
-        throw new Error("web capture observation requires product-ui-capture kind");
-      validateCaptureManifestShape(manifest);
-      assertAttemptArtifactPaths(
-        routePath,
-        [
-          manifest.capture.path,
-          ...Object.values(manifest.raw_evidence).map((binding) => binding.path),
-          manifest.page.state_assertion.path,
-          ...(manifest.page.state_assertion.focus_baseline
-            ? [manifest.page.state_assertion.focus_baseline.screenshot.path]
-            : []),
-        ],
-        { runId: manifest.run_id, round: manifest.capture.round }
-      );
-    }
-    for (const evidence of captures.evidence) {
-      const audit = readEvidenceJson(root, evidence, "audit", issues);
-      assertAttemptArtifactPaths(routePath, audit?.raw ? [audit.raw.path] : []);
-    }
-  }
+  assertAttemptArtifactPaths(
+    routePath,
+    [
+      ...(captures.captures || []).flatMap((item) => [
+        item?.path,
+        ...(item?.observation ? [item.observation.path] : []),
+      ]),
+      ...(captures.evidence || []).map((item) => item?.path),
+    ],
+    { allowHistoricalArtifacts: round > 1 }
+  );
+  if (immutableCaptureRoute(routePath)?.attempt)
+    validateCaptures(
+      root,
+      captures,
+      route,
+      routeFile,
+      { options: { verifyBrowser: false } },
+      issues
+    );
   validateBinding(captures.route, routeFile, "captures.route", issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
   const captureById = new Map(captures.captures.map((capture) => [capture.id, capture]));

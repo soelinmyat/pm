@@ -555,7 +555,12 @@ When source advanced during that interruption:
    reports, receipts and retained correction artifacts stay inside the selected
    attempt. Managed bundle reads retain their inventory checks. Reviewer inputs
    and native receipts bind the new route, capture manifest and payload; never reuse
-   an earlier attempt's captures or reviewer receipts.
+   an earlier attempt's captures or reviewer receipts. Dispatch runs the
+   same capture, native-binding and normalized-audit validation as the checker
+   before collecting a review. Discovery inputs cannot be combined with attempt
+   outputs. Evidence collections are bounded to 10,000 rows (five supported
+   evidence kinds for each of at most 2,000 retained captures); existing byte
+   limits also apply.
 3. Recompute the route for actual current HEAD and the authoritative current
    base. Obtain fresh current-source captures and both real reviewers with new
    context/invocation identities, current hash-bound inputs, and actual execution
