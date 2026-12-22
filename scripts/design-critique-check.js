@@ -22,7 +22,10 @@ const {
   inspectPngVisualBytes,
   visualDifference,
 } = require("./lib/media-inspect");
-const { isManagedCaptureMemberPath } = require("./lib/design-critique-capture-path");
+const {
+  isManagedCaptureMemberPath,
+  assertAttemptArtifactPaths,
+} = require("./lib/design-critique-capture-path");
 const { coverageReasonIssue } = require("./lib/design-critique-coverage-reason");
 const { validateScenarios, coverageIdentity } = require("./lib/design-critique-scenarios");
 const { hasNativeFocusBandChange } = require("./lib/native-focus-pixels");
@@ -273,6 +276,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.14",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.13"), "1.16.13"])
 );
+// 1.16.15 adds attempt-local paths without changing native evidence bytes.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.15",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.14"), "1.16.14"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -513,6 +521,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.14",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.13"), "1.16.14"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.15",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.14"), "1.16.15"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2806,6 +2818,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.12",
         "1.16.13",
         "1.16.14",
+        "1.16.15",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
@@ -3834,6 +3847,16 @@ function validateReport(
     report.commit !== route.source?.commit
   )
     add(issues, "report", "run_id, mode, and commit must match route");
+  try {
+    assertAttemptArtifactPaths(routeFile.relative, [
+      capturesFile.relative,
+      reportFile.relative,
+      report.reviews?.path,
+      report.human_report?.path,
+    ]);
+  } catch (error) {
+    add(issues, "report.attempt", error.message);
+  }
   validateBinding(report.route, routeFile, "report.route", issues);
   validateBinding(report.captures, capturesFile, "report.captures", issues);
   let reviewState = null;
@@ -4225,6 +4248,11 @@ function validateReviews(
               row.reviews?.some((retained) => isDeepStrictEqual(retained, review))
           ) === true
       );
+      try {
+        assertAttemptArtifactPaths(roundRouteFile.relative, [review.execution?.receipt?.path]);
+      } catch (error) {
+        add(issues, `${at}.execution.receipt`, error.message);
+      }
       const executionState = validateReviewExecution(
         root,
         review,
@@ -4246,7 +4274,15 @@ function validateReviews(
         issues
       );
       if (Object.hasOwn(review.execution || {}, "correction"))
-        validateReviewCorrection(root, review, roundRoute, roundCaptures, at, issues);
+        validateReviewCorrection(
+          root,
+          review,
+          roundRoute,
+          roundCaptures,
+          at,
+          issues,
+          roundRouteFile.relative
+        );
       const row = {
         review,
         round: roundRow.round,
@@ -4311,6 +4347,14 @@ function validateReviewInput(
   if (!object(input)) {
     add(issues, label, "must be an object");
     return state;
+  }
+  try {
+    assertAttemptArtifactPaths(routeFile.relative, [
+      input.context_source?.path,
+      input.capture_manifest?.path,
+    ]);
+  } catch (error) {
+    add(issues, `${label}.attempt`, error.message);
   }
   const common = [
     "prompt_profile",
@@ -4785,7 +4829,7 @@ function validateReviewExecution(
   return state;
 }
 
-function validateReviewCorrection(root, review, route, captures, at, issues) {
+function validateReviewCorrection(root, review, route, captures, at, issues, routePath) {
   const label = `${at}.execution.correction`;
   const binding = review.execution.correction;
   if (!object(binding)) return add(issues, label, "requires a correction proof binding");
@@ -4794,6 +4838,7 @@ function validateReviewCorrection(root, review, route, captures, at, issues) {
   if (!file) return;
   validateBinding(binding, file, label, issues);
   try {
+    assertAttemptArtifactPaths(routePath, [binding.path]);
     checkCorrectionProof(file.value, {
       review,
       commit: route.source.commit,
@@ -4811,6 +4856,7 @@ function validateReviewCorrection(root, review, route, captures, at, issues) {
       if (!Array.isArray(artifacts) || artifacts.length !== 9)
         throw new Error("correction observation must bind its original artifacts");
       for (const item of artifacts) {
+        assertAttemptArtifactPaths(routePath, [item.path]);
         const retained = readBoundFile(root, item.path, label, issues, 4 * 1024 * 1024);
         if (retained) validateBinding(item, retained, label, issues);
       }
@@ -4980,6 +5026,7 @@ function validateReviewResult(review, inputState, route, captureById, evidenceBy
 }
 
 function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspective, round }) {
+  assertAttemptArtifactPaths(routePath, [capturesPath]);
   const issues = [];
   const routeFile = readJsonFile(root, routePath, "route", issues);
   const capturesFile = readJsonFile(root, capturesPath, "captures", issues);

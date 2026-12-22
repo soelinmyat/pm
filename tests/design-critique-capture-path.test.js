@@ -96,3 +96,31 @@ for (const attempt of [1, 4, 50]) {
       assert.equal(isManagedCaptureMemberPath(`${invalid}/capture.json`), false);
   });
 }
+
+test("managed interrupted attempts cannot restart a completed round", () => {
+  assert.equal(
+    isManagedCaptureMemberPath(
+      ".pm/dev-sessions/example/design-critique/runs/dc_example/round-2/attempt-4/round-2/capture-primary-desktop-r2/capture.json"
+    ),
+    false
+  );
+});
+
+test("attempt artifact provenance rejects foreign namespaces and traversal", () => {
+  const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
+  const base = ".pm/dev-sessions/example/design-critique/runs/dc_example/round-1/attempt-4";
+  assert.doesNotThrow(() =>
+    assertAttemptArtifactPaths(`${base}/route.json`, [`${base}/fresh/attempt-1/receipt.json`])
+  );
+  for (const foreign of [
+    base.replace("dc_example", "dc_foreign"),
+    base.replace("round-1", "round-2"),
+    base.replace("attempt-4", "attempt-3"),
+    `${base}/../attempt-3`,
+    `${base}/fresh/../../attempt-3`,
+  ])
+    assert.throws(
+      () => assertAttemptArtifactPaths(`${base}/route.json`, [`${foreign}/receipt.json`]),
+      /selected interrupted attempt/
+    );
+});

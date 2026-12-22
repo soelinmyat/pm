@@ -5745,3 +5745,20 @@ test("interrupted capture planning rejects foreign runs, rounds, assertions and 
     );
   }
 });
+
+test("interrupted attempts reject a coherent later review round", () => {
+  const base = ".pm/dev-sessions/test/design-critique/runs/dc_test_capture/round-2/attempt-4";
+  assert.throws(
+    () =>
+      prepareCapturePlan(
+        route(),
+        `${base}/route.json`,
+        planOptions({
+          captureId: "capture-account-primary-desktop-r2",
+          assertionPath: `${base}/state-assertions/account-primary-desktop.json`,
+          outputDir: `${base}/round-2/capture-account-primary-desktop-r2`,
+        })
+      ),
+    /round 1/
+  );
+});

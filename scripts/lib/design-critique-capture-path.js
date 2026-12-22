@@ -19,6 +19,7 @@ const MANAGED_CAPTURE_ROUNDS = new Set(["round-1", "round-2"]);
 function managedCaptureMember(relativePath) {
   const parts = String(relativePath).replaceAll("\\", "/").split("/");
   if (parts.length === 11 && /^attempt-[1-9][0-9]{0,5}$/.test(parts[7])) {
+    if (parts[6] !== "round-1") return null;
     parts.splice(7, 1);
   }
   const immutableRound = /^round-([1-9][0-9]*)$/.exec(parts[6] || "");
@@ -70,4 +71,28 @@ function isManagedCaptureRawPath(relativePath) {
   return MANAGED_CAPTURE_RAW_MEMBERS.has(managedCaptureMember(relativePath));
 }
 
-module.exports = { isManagedCaptureMemberPath, isManagedCaptureRawPath };
+// Interrupted first-report artifacts share one immutable attempt namespace.
+// Legacy run/round paths retain their existing contracts.
+function assertAttemptArtifactPaths(routePath, paths) {
+  const match = String(routePath).match(
+    /^(\.pm\/dev-sessions\/[^/]+\/design-critique\/runs\/[^/]+\/round-([1-9][0-9]*)\/attempt-([1-9][0-9]{0,5}))\/route\.json$/
+  );
+  if (!match) return;
+  if (match[2] !== "1") throw new Error("interrupted attempts require round 1");
+  const prefix = `${match[1]}/`;
+  for (const artifact of paths) {
+    if (
+      typeof artifact !== "string" ||
+      !artifact.startsWith(prefix) ||
+      artifact.includes("\\") ||
+      artifact.split("/").some((part) => !part || part === "." || part === "..")
+    )
+      throw new Error("artifact must belong to the selected interrupted attempt");
+  }
+}
+
+module.exports = {
+  isManagedCaptureMemberPath,
+  isManagedCaptureRawPath,
+  assertAttemptArtifactPaths,
+};

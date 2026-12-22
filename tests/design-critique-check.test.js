@@ -640,9 +640,13 @@ function attachReviewReceipt(
     completedAt: review.execution.completed_at,
     recordedAt,
   });
+  const contextDirectory = path.posix.dirname(review.input.context_source.path);
+  const receiptDirectory = /\/attempt-[1-9][0-9]*$/.test(contextDirectory)
+    ? `${contextDirectory}/review-receipts`
+    : "evidence/review-receipts";
   review.execution.receipt = write(
     root,
-    `evidence/review-receipts/${review.review_id}.json`,
+    `${receiptDirectory}/${review.review_id}.json`,
     `${JSON.stringify(receipt, null, 2)}\n`
   );
 }
@@ -11916,6 +11920,7 @@ test(
     fixture.capturesPath = `${directory}/captures.json`;
     fixture.reviewsPath = `${directory}/reviews.json`;
     fixture.reportPath = `${directory}/report.json`;
+    fixture.report.human_report.path = `${directory}/report.html`;
     fixture.route.subjects[0].surface = "/accounts/1";
     for (const row of fixture.route.coverage)
       if (row.required) row.reason = "Changed account detail requires native recovery evidence.";
@@ -12052,6 +12057,10 @@ test(
     fixture.report.captures = fixture.reviews.captures;
     fixture.report.checked_at = fixture.reviews.checked_at;
     rewriteReviewsAndReport(fixture);
+    fs.copyFileSync(
+      path.join(fixture.root, "evidence/report.html"),
+      path.join(fixture.root, fixture.report.human_report.path)
+    );
     const checked = check(fixture, commit, {
       verifyGit: true,
       verifyBrowser: true,
@@ -12071,6 +12080,38 @@ test(
       });
       assert.equal(packet.route.run_id, fixture.route.run_id);
     }
+    const fresh = fixture.reviews.rounds[0].reviews[1];
+    const foreignOutput = `${directory.replace("attempt-4", "attempt-3")}/fresh`;
+    await assert.rejects(
+      require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+        perspective: fresh.perspective,
+        review_id: fresh.review_id,
+        input: fresh.input,
+        round: 1,
+        route: fixture.routePath,
+        captures: fixture.capturesPath,
+        output: foreignOutput,
+      }),
+      /selected interrupted attempt/
+    );
+    assert.equal(fs.existsSync(path.join(fixture.root, foreignOutput)), false);
+    const originalReceipt = fresh.execution.receipt;
+    fresh.execution.receipt = write(
+      fixture.root,
+      `${foreignOutput}/receipt.json`,
+      fs.readFileSync(path.join(fixture.root, originalReceipt.path))
+    );
+    rewriteReviewsAndReport(fixture);
+    const foreignReceipt = check(fixture, commit);
+    assert.ok(
+      foreignReceipt.issues.some((issue) => /selected interrupted attempt/.test(issue.message))
+    );
+    fresh.execution.receipt = originalReceipt;
+    rewriteReviewsAndReport(fixture);
+    fs.copyFileSync(
+      path.join(fixture.root, "evidence/report.html"),
+      path.join(fixture.root, fixture.report.human_report.path)
+    );
     const originalRoutePath = fixture.routePath;
     for (const replacement of [
       originalRoutePath.replace("attempt-4", "attempt-5"),
@@ -12109,6 +12150,10 @@ test(
     receipt.input_payload_sha256 = "0".repeat(64);
     primary.execution.receipt = write(fixture.root, receiptPath, JSON.stringify(receipt));
     rewriteReviewsAndReport(fixture);
+    fs.copyFileSync(
+      path.join(fixture.root, "evidence/report.html"),
+      path.join(fixture.root, fixture.report.human_report.path)
+    );
     const reused = check(fixture, commit);
     assert.ok(
       reused.issues.some((issue) => issue.path.endsWith(".receipt.input_payload_sha256")),
@@ -12116,3 +12161,11 @@ test(
     );
   }
 );
+
+for (const version of ["1.16.14", "1.16.15", "1.16.16"]) {
+  test(`attempt-path release preserves only supported native producer ${version}`, (t) => {
+    const { fixture, run } = recertificationReleaseFixture(version, "1.16.15");
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    assert.equal(run().ok, version !== "1.16.16");
+  });
+}
