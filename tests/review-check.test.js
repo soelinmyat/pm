@@ -2537,6 +2537,30 @@ test("structured nine-finding evidence exceeds HTML budget without a false pass"
     writeReport: true,
     verifyBrowser: false,
   };
+  const validDraft = checkReview({
+    ...options,
+    reportStage: "draft",
+    reportPath: fixture.roundReportPath.replace("report.json", "draft-report.json"),
+  });
+  assert.equal(validDraft.ok, true, JSON.stringify(validDraft.issues));
+  const evidence = result.findings[0].evidence;
+  result.findings[0].evidence = [];
+  write(fixture.root, fixture.resultPaths[0], result);
+  const invalidDraft = checkReview({
+    ...options,
+    reportStage: "draft",
+    reportPath: fixture.roundReportPath.replace("report.json", "draft-report.json"),
+  });
+  assert.equal(invalidDraft.ok, false);
+  assert.ok(
+    invalidDraft.issues.some(
+      (issue) =>
+        issue.path.endsWith("findings[0].evidence") && issue.message === "must be non-empty"
+    ),
+    JSON.stringify(invalidDraft.issues)
+  );
+  result.findings[0].evidence = evidence;
+  write(fixture.root, fixture.resultPaths[0], result);
   const checked = checkReview(options);
   assert.equal(checked.ok, true, JSON.stringify(checked.issues));
   assert.notEqual(checked.report.outcome, "passed");
@@ -2558,9 +2582,6 @@ test("structured nine-finding evidence exceeds HTML budget without a false pass"
     priorReportPath: fixture.roundReportPath,
   });
   assert.equal(next.prior_report.sha256, binding(fixture.root, fixture.roundReportPath).sha256);
-  result.findings[0].evidence = [];
-  write(fixture.root, fixture.resultPaths[0], result);
-  assert.equal(checkReview({ ...options, writeReport: false }).ok, false);
 });
 
 test("checker mirrors the target builder's 500-file review budget", () => {
