@@ -12328,6 +12328,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
     "network",
     "state-assertion",
     "normalized-raw",
+    "malformed-observation",
   ])
     test(`attempt provenance rejects foreign ${replacement}/${kind}`, async (t) => {
       const { fixture, directory, commit } = makeInterruptedAttemptFixture(t);
@@ -12383,6 +12384,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
             );
           }
         }
+        if (kind === "malformed-observation") manifest.kind = "invalid";
         capture.observation = write(
           fixture.root,
           `${directory}/mutations/${replacement}-${kind}-capture.json`,
@@ -12415,6 +12417,10 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
       );
       {
         const review = fixture.reviews.rounds[0].reviews[1];
+        const dispatchError =
+          kind === "malformed-observation"
+            ? /product-ui-capture kind/
+            : /selected interrupted attempt/;
         assert.throws(
           () =>
             loadDesignReviewPacket({
@@ -12425,7 +12431,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
               perspective: review.perspective,
               round: 1,
             }),
-          /selected interrupted attempt/
+          dispatchError
         );
         await assert.rejects(
           require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
@@ -12437,7 +12443,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
             review_id: review.review_id,
             round: 1,
           }),
-          /selected interrupted attempt/
+          dispatchError
         );
       }
     });

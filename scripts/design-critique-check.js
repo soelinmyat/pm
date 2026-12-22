@@ -5099,7 +5099,12 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
       if (!file) continue;
       validateBinding(capture.observation, file, "observation", issues);
       const manifest = file.value;
-      if (manifest?.kind !== "product-ui-capture") continue;
+      const coverage = route.coverage.find((row) => row.id === capture.coverage_id);
+      const subject = route.subjects.find((row) => row.id === coverage?.subject_id);
+      if (!subject) throw new Error("capture coverage requires a routed subject");
+      if (subject.platform !== "web") continue;
+      if (manifest?.kind !== "product-ui-capture")
+        throw new Error("web capture observation requires product-ui-capture kind");
       validateCaptureManifestShape(manifest);
       assertAttemptArtifactPaths(
         routePath,

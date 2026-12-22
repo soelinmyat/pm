@@ -110,7 +110,10 @@ test("attempt artifact provenance rejects foreign namespaces and traversal", () 
   const { assertAttemptArtifactPaths } = require("../scripts/lib/design-critique-capture-path");
   const base = ".pm/dev-sessions/example/design-critique/runs/dc_example/round-1/attempt-4";
   assert.doesNotThrow(() =>
-    assertAttemptArtifactPaths(`${base}/route.json`, [`${base}/fresh/attempt-1/receipt.json`])
+    assertAttemptArtifactPaths(`${base}/route.json`, [
+      `${base}/fresh/attempt-1/receipt.json`,
+      `${base}/round-2-diagnostic.json`,
+    ])
   );
   for (const foreign of [
     base.replace("dc_example", "dc_foreign"),

@@ -115,6 +115,7 @@ function assertAttemptArtifactPaths(routePath, paths, { runId, round } = {}) {
       artifact
         .slice(prefix.length)
         .split("/")
+        .slice(0, -1)
         .some((part) => /^round-/.test(part) && part !== `round-${namespace.round}`) ||
       artifact.includes("\\") ||
       artifact.split("/").some((part) => !part || part === "." || part === "..")
