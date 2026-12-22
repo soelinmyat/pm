@@ -6552,7 +6552,7 @@ test("rejects evidence paths that escape the project root", () => {
   rewrite(fixture.root, fixture.capturesPath, fixture.captures);
   const result = check(fixture);
   assert.equal(result.ok, false);
-  assert.match(JSON.stringify(result.issues), /escapes the project root/);
+  assert.match(JSON.stringify(result.issues), /artifact must use a canonical path/);
 });
 
 test("report schema v1 is inspection-only and cannot certify route v2", () => {
