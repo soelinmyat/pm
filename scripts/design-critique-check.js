@@ -5085,6 +5085,8 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
   assertAttemptArtifactPaths(routePath, [], { runId: route.run_id, round });
   validateRawCollectionCardinality(route, captures, issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
+  validateRoute(route, undefined, undefined, undefined, issues);
+  if (issues.length) throw new Error(JSON.stringify(issues));
   assertAttemptArtifactPaths(routePath, [
     ...(captures.captures || []).flatMap((item) => [
       item?.path,

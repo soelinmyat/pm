@@ -12534,3 +12534,73 @@ test("attempt recording rejects whole-attempt reuse while retaining the matching
   assert.equal(anchor.attempt, 4);
   assert.equal(anchor.report.path, fixture.reportPath);
 });
+
+test("attempt dispatch rejects a foreign final round directory", async (t) => {
+  const { fixture, directory } = makeInterruptedAttemptFixture(t);
+  const review = fixture.reviews.rounds[0].reviews[1];
+  for (const suffix of ["round-2", "fresh/round-2", "round-01"]) {
+    const output = `${directory}/${suffix}`;
+    assert.throws(
+      () =>
+        require("../scripts/lib/design-critique-capture-path").assertAttemptArtifactPaths(
+          fixture.routePath,
+          [output]
+        ),
+      /selected interrupted attempt/
+    );
+    await assert.rejects(
+      require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+        route: fixture.routePath,
+        captures: fixture.capturesPath,
+        output,
+        input: review.input,
+        perspective: review.perspective,
+        review_id: review.review_id,
+        round: 1,
+      }),
+      /selected interrupted attempt/
+    );
+  }
+});
+
+test("attempt packet validates routed platforms before observation dispatch", async (t) => {
+  const { fixture, directory } = makeInterruptedAttemptFixture(t);
+  fixture.route.subjects[0].platform = "weeb";
+  rewrite(fixture.root, fixture.routePath, fixture.route);
+  fixture.captures.route = binding(fixture.root, fixture.routePath);
+  rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+  fixture.reviews = makeReviews(
+    fixture.root,
+    fixture.route,
+    fixture.captures,
+    fixture.report.scores,
+    1,
+    fixture.routePath,
+    Date.now()
+  );
+  const review = fixture.reviews.rounds[0].reviews[1];
+  assert.throws(
+    () =>
+      loadDesignReviewPacket({
+        root: fixture.root,
+        routePath: fixture.routePath,
+        capturesPath: fixture.capturesPath,
+        input: review.input,
+        perspective: review.perspective,
+        round: 1,
+      }),
+    /platform/
+  );
+  await assert.rejects(
+    require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+      route: fixture.routePath,
+      captures: fixture.capturesPath,
+      output: `${directory}/fresh`,
+      input: review.input,
+      perspective: review.perspective,
+      review_id: review.review_id,
+      round: 1,
+    }),
+    /platform/
+  );
+});
