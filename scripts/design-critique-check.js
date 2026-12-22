@@ -24,6 +24,7 @@ const {
 } = require("./lib/media-inspect");
 const {
   isManagedCaptureMemberPath,
+  immutableCaptureRoute,
   assertAttemptArtifactPaths,
 } = require("./lib/design-critique-capture-path");
 const { coverageReasonIssue } = require("./lib/design-critique-coverage-reason");
@@ -5091,6 +5092,33 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
     ]),
     ...(captures.evidence || []).map((item) => item?.path),
   ]);
+  if (immutableCaptureRoute(routePath)?.attempt) {
+    for (const capture of captures.captures) {
+      if (!capture.observation) continue;
+      const file = readJsonFile(root, capture.observation.path, "observation", issues);
+      if (!file) continue;
+      validateBinding(capture.observation, file, "observation", issues);
+      const manifest = file.value;
+      if (manifest?.kind !== "product-ui-capture") continue;
+      validateCaptureManifestShape(manifest);
+      assertAttemptArtifactPaths(
+        routePath,
+        [
+          manifest.capture.path,
+          ...Object.values(manifest.raw_evidence).map((binding) => binding.path),
+          manifest.page.state_assertion.path,
+          ...(manifest.page.state_assertion.focus_baseline
+            ? [manifest.page.state_assertion.focus_baseline.screenshot.path]
+            : []),
+        ],
+        { runId: manifest.run_id, round: manifest.capture.round }
+      );
+    }
+    for (const evidence of captures.evidence) {
+      const audit = readEvidenceJson(root, evidence, "audit", issues);
+      assertAttemptArtifactPaths(routePath, audit?.raw ? [audit.raw.path] : []);
+    }
+  }
   validateBinding(captures.route, routeFile, "captures.route", issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
   const captureById = new Map(captures.captures.map((capture) => [capture.id, capture]));

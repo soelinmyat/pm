@@ -12320,7 +12320,15 @@ function makeInterruptedAttemptFixture(t, withGit = false) {
 }
 
 for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-round-2"])
-  for (const kind of ["observation", "normalized-audit", "screenshot", "raw-audit", "network"])
+  for (const kind of [
+    "observation",
+    "normalized-audit",
+    "screenshot",
+    "raw-audit",
+    "network",
+    "state-assertion",
+    "normalized-raw",
+  ])
     test(`attempt provenance rejects foreign ${replacement}/${kind}`, async (t) => {
       const { fixture, directory, commit } = makeInterruptedAttemptFixture(t);
       const { loadDesignReviewPacket } = require("../scripts/design-critique-check");
@@ -12344,8 +12352,18 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
       if (kind === "observation") capture.observation = move(capture.observation);
       else if (kind === "normalized-audit")
         Object.assign(fixture.captures.evidence[0], move(fixture.captures.evidence[0]));
-      else {
-        if (kind === "screenshot") {
+      else if (kind === "normalized-raw") {
+        const evidence = fixture.captures.evidence[0];
+        const audit = JSON.parse(fs.readFileSync(path.join(fixture.root, evidence.path)));
+        audit.raw = move(audit.raw);
+        Object.assign(
+          evidence,
+          write(fixture.root, `${directory}/mutations/normalized-raw.json`, JSON.stringify(audit))
+        );
+      } else {
+        if (kind === "state-assertion") {
+          Object.assign(manifest.page.state_assertion, move(manifest.page.state_assertion));
+        } else if (kind === "screenshot") {
           Object.assign(capture, move(capture));
           manifest.capture.path = capture.path;
         } else {
@@ -12395,7 +12413,7 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-roun
         rejected.issues.some((issue) => /selected interrupted attempt/.test(issue.message)),
         `${replacement}/${kind}: ${JSON.stringify(rejected)}`
       );
-      if (["screenshot", "observation", "normalized-audit"].includes(kind)) {
+      {
         const review = fixture.reviews.rounds[0].reviews[1];
         assert.throws(
           () =>
