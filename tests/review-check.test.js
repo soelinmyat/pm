@@ -2543,6 +2543,18 @@ test("structured nine-finding evidence exceeds HTML budget without a false pass"
     reportPath: fixture.roundReportPath.replace("report.json", "draft-report.json"),
   });
   assert.equal(validDraft.ok, true, JSON.stringify(validDraft.issues));
+  const draftPath = options.reportPath.replace("report.json", "draft-report.json");
+  const draftBytes = fs.readFileSync(path.join(fixture.root, draftPath));
+  const htmlDraft = checkReview({
+    ...options,
+    reportStage: "draft",
+    reportPath: draftPath,
+    humanReportPath: fixture.roundHtmlPath.replace("report.html", "draft-report.html"),
+  });
+  assert.equal(htmlDraft.ok, false);
+  assert.match(JSON.stringify(htmlDraft.issues), /HTML layout limit/);
+  assert.deepEqual(fs.readFileSync(path.join(fixture.root, draftPath)), draftBytes);
+  assert.equal(fs.existsSync(path.join(fixture.root, options.reportPath)), false);
   const evidence = result.findings[0].evidence;
   result.findings[0].evidence = [];
   write(fixture.root, fixture.resultPaths[0], result);
@@ -5609,7 +5621,9 @@ function adjudicationFixture(t, criteria = ADJUDICATION_CRITERIA) {
       reportPath: options.stage === "draft" ? `${dir}/draft-report.json` : `${dir}/report.json`,
       reportStage: options.stage,
       adjudicationPath: options.adjudicate === false ? undefined : adjudicationPath,
-      humanReportPath: options.html ? `${dir}/report.html` : undefined,
+      humanReportPath: options.html
+        ? `${dir}/${options.stage === "draft" ? "draft-report" : "report"}.html`
+        : undefined,
       writeReport: options.write !== false,
       verifyBrowser: false,
     });
@@ -6013,6 +6027,43 @@ test("adjudication prompt must carry each finding body and shares the round text
   ]);
   const ok = fixture.check();
   assert.equal(ok.ok, true, JSON.stringify(ok.issues));
+});
+
+test("combined adjudication HTML draft boundary preserves structured evidence", (t) => {
+  const fixture = adjudicationFixture(t);
+  fixture.finding.impact = "i".repeat(2000);
+  fixture.finding.fix = "f".repeat(1000);
+  for (const relative of fixture.round.resultPaths) {
+    const result = JSON.parse(fs.readFileSync(path.join(fixture.round.root, relative), "utf8"));
+    result.findings = result.findings.map((finding) =>
+      finding.id === fixture.finding.id ? fixture.finding : finding
+    );
+    write(fixture.round.root, relative, result);
+  }
+  const chars = findingRenderChars(fixture.finding);
+  assert.ok(chars < MAX_FINDING_RENDER_CHARS_PER_ROUND);
+  const rationale = "r".repeat(2000);
+  const remedy = "m".repeat(MAX_FINDING_RENDER_CHARS_PER_ROUND - chars - rationale.length);
+  for (const extra of [0, 1]) {
+    fixture.writeAdjudication([
+      { ...fixture.within, rationale, remedy: remedy + "x".repeat(extra) },
+    ]);
+    const structured = fixture.check({ stage: "draft" });
+    assert.equal(structured.ok, true, JSON.stringify(structured.issues));
+    const draftPath = path.join(fixture.round.root, fixture.dir, "draft-report.json");
+    const retained = fs.readFileSync(draftPath);
+    const html = fixture.check({ stage: "draft", html: true });
+    assert.equal(html.ok, extra === 0, JSON.stringify(html.issues));
+    if (extra) {
+      assert.match(JSON.stringify(html.issues), /HTML layout limit/);
+      assert.deepEqual(fs.readFileSync(draftPath), retained);
+    }
+    assert.equal(fs.existsSync(path.join(fixture.round.root, fixture.dir, "report.json")), false);
+  }
+  const final = fixture.check();
+  assert.equal(final.ok, true, JSON.stringify(final.issues));
+  assert.ok(final.report.adjudication);
+  assert.equal(final.report.findings.length, 1);
 });
 
 test("an adjudicator prompt with a second conflicting input block is rejected", (t) => {
