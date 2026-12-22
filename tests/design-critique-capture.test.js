@@ -10,6 +10,7 @@ const test = require("node:test");
 const {
   MAX_VIEWPORT_PIXELS,
   browserIdentity,
+  captureProductUi,
   manifestShape,
   prepareCapturePlan,
   redactedUrlIdentity,
@@ -5721,6 +5722,10 @@ test("interrupted capture planning rejects foreign runs, rounds, assertions and 
     outputDir: `${base}/round-1/capture-account-primary-desktop-r1`,
   });
   assert.equal(prepareCapturePlan(route(), `${base}/route.json`, options).round, 1);
+  const aliasedRoute = `${base}/route.json`.replaceAll("/", "\\");
+  assert.throws(() => prepareCapturePlan(route(), aliasedRoute, options), /canonical/);
+  assert.throws(() => captureProductUi({ routePath: aliasedRoute }), /canonical/);
+
   for (const foreign of [
     base.replace("dc_test_capture", "dc_foreign"),
     base.replace("round-1", "round-2"),

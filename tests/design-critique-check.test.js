@@ -23,6 +23,7 @@ const {
 const {
   checkDesignCritique,
   designReviewInstructions,
+  loadDesignReviewPacket,
   findingId,
   reconciliationId,
   reviewFindingId,
@@ -2835,6 +2836,32 @@ test("malformed route and capture collections return issues instead of throwing"
           (issue) => issue.path === `route.${field}[0]` && issue.message === "must be an object"
         ),
         true
+      );
+    });
+
+  for (const [label, value] of [
+    ["object", {}],
+    ["non-object rows", [null, 1, "bad"]],
+  ])
+    await t.test(`captures.evidence ${label}`, () => {
+      const fixture = makeFixture();
+      fixture.captures.evidence = value;
+      rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+      let result;
+      assert.doesNotThrow(() => {
+        result = check(fixture);
+      });
+      assert.equal(result.ok, false);
+      assert.ok(result.issues.some((issue) => issue.path.startsWith("captures.evidence")));
+      assert.throws(
+        () =>
+          loadDesignReviewPacket({
+            root: fixture.root,
+            routePath: fixture.routePath,
+            capturesPath: fixture.capturesPath,
+            round: 1,
+          }),
+        /captures\.evidence.*must be an (array|object)/
       );
     });
 

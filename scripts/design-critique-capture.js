@@ -762,7 +762,7 @@ function prepareCapturePlan(route, routePath, options) {
   ];
   const uniqueAllowedOrigins = [...new Set(allowedOrigins)].sort();
   const relativeRoute = validateRelative(routePath, "route path");
-  const immutableRoute = immutableCaptureRoute(relativeRoute);
+  const immutableRoute = immutableCaptureRoute(routePath);
   if (immutableRoute && immutableRoute.runId !== route.run_id)
     throw new Error("immutable route path must match the routed run ID");
   if (
@@ -1685,6 +1685,7 @@ function manifestShape(manifest) {
 }
 
 function captureProductUi(options, runtime = {}) {
+  immutableCaptureRoute(options.routePath);
   const root = fs.realpathSync(path.resolve(options.root || process.cwd()));
   const routeFile = readProjectInput(root, options.routePath, MAX_ROUTE_BYTES);
   let route;

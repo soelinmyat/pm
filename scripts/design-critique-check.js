@@ -941,6 +941,8 @@ function validateRawCollectionCardinality(route, captures, issues) {
       `must contain at most ${MAX_CAPTURE_ROWS} rows across the retained review lineage`
     );
   else validateCollectionRowObjects(captures.captures, "captures.captures", issues);
+  if (!Array.isArray(captures?.evidence)) add(issues, "captures.evidence", "must be an array");
+  else validateCollectionRowObjects(captures.evidence, "captures.evidence", issues);
   if (!object(captures)) add(issues, "captures", "must be an object");
 }
 
@@ -973,8 +975,12 @@ function boundedInputViews(route, captures) {
         }
       : { subjects: [], coverage: [] },
     captures: object(captures)
-      ? { ...captures, captures: boundedArrayView(captures.captures, MAX_CAPTURE_ROWS) }
-      : { captures: [] },
+      ? {
+          ...captures,
+          captures: boundedArrayView(captures.captures, MAX_CAPTURE_ROWS),
+          evidence: boundedArrayView(captures.evidence, Infinity),
+        }
+      : { captures: [], evidence: [] },
   };
 }
 
@@ -5077,6 +5083,7 @@ function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspect
   const captures = capturesFile.value;
   assertAttemptArtifactPaths(routePath, [], { runId: route.run_id, round });
   validateRawCollectionCardinality(route, captures, issues);
+  if (issues.length) throw new Error(JSON.stringify(issues));
   assertAttemptArtifactPaths(routePath, [
     ...(captures.captures || []).flatMap((item) => [
       item?.path,
