@@ -12319,16 +12319,18 @@ function makeInterruptedAttemptFixture(t, withGit = false) {
   return { fixture, directory, commit };
 }
 
-for (const replacement of ["attempt-3", "round-2", "dc-foreign-run"])
+for (const replacement of ["attempt-3", "round-2", "dc-foreign-run", "inner-round-2"])
   for (const kind of ["observation", "normalized-audit", "screenshot", "raw-audit", "network"])
-    test(`attempt provenance rejects foreign ${replacement}/${kind}`, (t) => {
+    test(`attempt provenance rejects foreign ${replacement}/${kind}`, async (t) => {
       const { fixture, directory, commit } = makeInterruptedAttemptFixture(t);
       const { loadDesignReviewPacket } = require("../scripts/design-critique-check");
       const foreign = replacement.startsWith("attempt-")
         ? directory.replace("attempt-4", replacement)
         : replacement.startsWith("round-")
           ? directory.replace("round-1", replacement)
-          : directory.replace(fixture.route.run_id, replacement);
+          : replacement === "inner-round-2"
+            ? `${directory}/round-2`
+            : directory.replace(fixture.route.run_id, replacement);
       const capture = fixture.captures.captures[0];
       const manifest = JSON.parse(
         fs.readFileSync(path.join(fixture.root, capture.observation.path))
@@ -12407,10 +12409,22 @@ for (const replacement of ["attempt-3", "round-2", "dc-foreign-run"])
             }),
           /selected interrupted attempt/
         );
+        await assert.rejects(
+          require("../scripts/design-review-dispatch").runDesignReview(fixture.root, {
+            route: fixture.routePath,
+            captures: fixture.capturesPath,
+            output: `${directory}/fresh`,
+            input: review.input,
+            perspective: review.perspective,
+            review_id: review.review_id,
+            round: 1,
+          }),
+          /selected interrupted attempt/
+        );
       }
     });
 
-for (const aliasKind of ["duplicate-separator", "dot-component", "backslash"])
+for (const aliasKind of ["duplicate-separator", "dot-component", "backslash", "inserted-component"])
   test(`packet and dispatch reject attempt route alias ${aliasKind}`, async (t) => {
     const { fixture, directory } = makeInterruptedAttemptFixture(t);
     const route =
@@ -12418,7 +12432,9 @@ for (const aliasKind of ["duplicate-separator", "dot-component", "backslash"])
         ? fixture.routePath.replace("design-critique/", "design-critique//")
         : aliasKind === "dot-component"
           ? fixture.routePath.replace("design-critique/", "design-critique/./")
-          : fixture.routePath.replaceAll("/", "\\");
+          : aliasKind === "inserted-component"
+            ? fixture.routePath.replace("design-critique/", "design-critique/archive/")
+            : fixture.routePath.replaceAll("/", "\\");
     const fresh = fixture.reviews.rounds[0].reviews[1];
     const captures = fixture.capturesPath.replace("attempt-4", "attempt-3");
     assert.throws(

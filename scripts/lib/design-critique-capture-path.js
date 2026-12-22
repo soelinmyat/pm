@@ -79,7 +79,8 @@ function immutableCaptureRoute(routePath) {
     value.split("/").some((part) => !part || part === "." || part === "..")
   )
     throw new Error("route must use a canonical project-relative path");
-  if (!value.includes("/design-critique/runs/")) return null;
+  if (!value.includes("/design-critique/")) return null;
+  if (/^\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/route\.json$/.test(value)) return null;
   const match =
     /^(\.pm\/dev-sessions\/[a-z0-9._-]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]{0,127})\/round-([1-9][0-9]*)(?:\/attempt-([1-9][0-9]{0,5}))?)\/route\.json$/.exec(
       value
@@ -111,6 +112,10 @@ function assertAttemptArtifactPaths(routePath, paths, { runId, round } = {}) {
     if (
       typeof artifact !== "string" ||
       !artifact.startsWith(prefix) ||
+      artifact
+        .slice(prefix.length)
+        .split("/")
+        .some((part) => /^round-/.test(part) && part !== `round-${namespace.round}`) ||
       artifact.includes("\\") ||
       artifact.split("/").some((part) => !part || part === "." || part === "..")
     )
