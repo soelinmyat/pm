@@ -544,6 +544,13 @@ When source advanced during that interruption:
    attempts. Put the new round-1 artifacts in a new attempt directory, such as
    `runs/{same-run-id}/round-1/attempt-{current-attempt}/`; never overwrite the
    interrupted files merely because their directory already says `round-1`.
+   Native web capture accepts that attempt's `route.json`; keep its assertions
+   at `state-assertions/{coverage-id}.json` and bundles at
+   `round-1/{capture-id}-r1/` below the same attempt directory. Attempt numbers
+   are positive integers of at most six digits, matching the gate's path bound.
+   Managed bundle reads retain their inventory checks. Reviewer inputs and
+   native receipts bind the new route, capture manifest and payload; never reuse
+   an earlier attempt's captures or reviewer receipts.
 3. Recompute the route for actual current HEAD and the authoritative current
    base. Obtain fresh current-source captures and both real reviewers with new
    context/invocation identities, current hash-bound inputs, and actual execution

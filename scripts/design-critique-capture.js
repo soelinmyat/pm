@@ -763,7 +763,7 @@ function prepareCapturePlan(route, routePath, options) {
   const uniqueAllowedOrigins = [...new Set(allowedOrigins)].sort();
   const relativeRoute = validateRelative(routePath, "route path");
   const immutableRoute = relativeRoute.match(
-    /^\.pm\/dev-sessions\/[^/]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]*)\/round-([1-9][0-9]*)\/route\.json$/
+    /^\.pm\/dev-sessions\/[^/]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]*)\/round-([1-9][0-9]*)(?:\/attempt-([1-9][0-9]{0,5}))?\/route\.json$/
   );
   if (immutableRoute && Number(immutableRoute[2]) > MAX_RECOVERY_ROUNDS)
     throw new Error("immutable route round exceeds the scoped recovery round budget");

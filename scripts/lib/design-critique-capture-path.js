@@ -18,6 +18,9 @@ const MANAGED_CAPTURE_ROUNDS = new Set(["round-1", "round-2"]);
 
 function managedCaptureMember(relativePath) {
   const parts = String(relativePath).replaceAll("\\", "/").split("/");
+  if (parts.length === 11 && /^attempt-[1-9][0-9]{0,5}$/.test(parts[7])) {
+    parts.splice(7, 1);
+  }
   const immutableRound = /^round-([1-9][0-9]*)$/.exec(parts[6] || "");
   let immutable = false;
   if (

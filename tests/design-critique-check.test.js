@@ -11892,3 +11892,227 @@ test("localized Maestro state evidence requires a bound added app label and visi
   ])
     assert.match(JSON.stringify(stateIssues(invalid)), distance, invalid);
 });
+
+let attemptBrowser;
+try {
+  attemptBrowser = require("../scripts/design-critique-capture").resolveBrowser();
+} catch {
+  // Native integration remains explicitly unavailable without Chromium.
+}
+test(
+  "native interrupted attempt captures pass the complete checker and review input contract",
+  {
+    skip: process.env.PM_SKIP_BROWSER_TESTS || (!attemptBrowser && "Chromium is unavailable"),
+  },
+  async (t) => {
+    const { spawn } = require("node:child_process");
+    const { once } = require("node:events");
+    const fixture = makeFixture();
+    fixture.root = fs.realpathSync(fixture.root);
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    const { base, oldCommit: commit } = bindRecoveryDCSource(fixture, t);
+    const directory = `.pm/dev-sessions/example/design-critique/runs/${fixture.route.run_id}/round-1/attempt-4`;
+    fixture.routePath = `${directory}/route.json`;
+    fixture.capturesPath = `${directory}/captures.json`;
+    fixture.reviewsPath = `${directory}/reviews.json`;
+    fixture.reportPath = `${directory}/report.json`;
+    fixture.route.subjects[0].surface = "/accounts/1";
+    for (const row of fixture.route.coverage)
+      if (row.required) row.reason = "Changed account detail requires native recovery evidence.";
+    write(fixture.root, fixture.routePath, JSON.stringify(fixture.route));
+    const server = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+    require('node:http').createServer((req,res) => {
+      res.setHeader('content-type','text/html');
+      res.end('<!doctype html><html lang="en"><head><title>Account detail</title><link rel="icon" href="data:,"><style>body{margin:0;background:#eef2f7;color:#17233b;font:18px Arial}main{margin:24px;padding:24px;background:white;border:2px solid #294972}h1{font-size:32px}button{width:100%;padding:14px 24px;background:#184d9b;color:white;border:0;font:inherit}button:focus-visible{outline:4px solid #bf3700;outline-offset:4px}p{line-height:1.6}</style></head><body><main id="account-state" data-pm-state="primary"><h1>Account detail</h1><p>Review your saved account details and update your preferences.</p><p>Current plan: Professional</p><button>Save account</button></main></body></html>');
+    }).listen(0,'127.0.0.1',function(){process.stdout.write(String(this.address().port))});
+  `,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    t.after(() => server.kill());
+    const [port] = await once(server.stdout, "data");
+    const url = `http://127.0.0.1:${String(port)}/accounts/1`;
+    fixture.captures.captures = [];
+    fixture.captures.evidence = [];
+    for (const row of fixture.route.coverage.filter((item) => item.required)) {
+      const assertionPath = `${directory}/state-assertions/${row.id}.json`;
+      write(
+        fixture.root,
+        assertionPath,
+        JSON.stringify({
+          schema_version: 2,
+          subject_id: row.subject_id,
+          coverage_id: row.id,
+          state: row.state,
+          state_marker: {
+            locator: { by: "id", value: "account-state" },
+            attribute: "data-pm-state",
+            value: row.state,
+          },
+          all: [
+            {
+              locator: { by: "role-name", value: "button:Save account" },
+              expect: { kind: "visible" },
+            },
+          ],
+        })
+      );
+      const id = `capture-${row.id}-r1`;
+      const outputDir = `${directory}/round-1/${id}`;
+      const args = [
+        path.join(__dirname, "../scripts/design-critique-capture.js"),
+        "--root",
+        fixture.root,
+        "--route",
+        fixture.routePath,
+        "--subject",
+        row.subject_id,
+        "--coverage",
+        row.id,
+        "--capture",
+        id,
+        "--url",
+        url,
+        "--state-assertion",
+        assertionPath,
+        "--width",
+        row.viewport === "narrow" ? "390" : "1024",
+        "--height",
+        "812",
+        "--out-dir",
+        outputDir,
+        "--browser",
+        attemptBrowser,
+        "--settle-ms",
+        "100",
+        "--json",
+      ];
+      const result = JSON.parse(
+        execFileSync(process.execPath, args, { cwd: fixture.root, encoding: "utf8" })
+      );
+      const { visual_metrics: metrics, ...capture } = result.capture;
+      assert.ok(metrics);
+      fixture.captures.captures.push({
+        ...capture,
+        coverage_id: row.id,
+        kind: "screenshot",
+        active: true,
+        observation: result.manifest,
+      });
+      for (const [kind, rawKey] of [
+        ["accessibility-tree", "accessibility_tree"],
+        ["dom-audit", "dom_audit"],
+      ]) {
+        const raw = result.raw_evidence[rawKey];
+        const audit = normalizeAuditBytes(fs.readFileSync(path.join(fixture.root, raw.path)), raw);
+        assert.ok(Object.values(audit.checks).every(Boolean), JSON.stringify(audit));
+        fixture.captures.evidence.push({
+          id: `evidence-${kind}-${id}`,
+          subject_id: row.subject_id,
+          kind,
+          ...write(fixture.root, `${directory}/${kind}-${id}.json`, JSON.stringify(audit)),
+        });
+      }
+      const before = fs.readFileSync(path.join(fixture.root, result.manifest.path));
+      assert.throws(
+        () => execFileSync(process.execPath, args, { cwd: fixture.root, stdio: "pipe" }),
+        /Command failed/
+      );
+      assert.deepEqual(fs.readFileSync(path.join(fixture.root, result.manifest.path)), before);
+    }
+    fixture.captures.route = binding(fixture.root, fixture.routePath);
+    fixture.captures.checked_at = new Date().toISOString();
+    write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
+    for (const [key, score] of Object.entries(fixture.report.scores))
+      score.evidence_ids = scoreEvidenceIds(
+        fixture.root,
+        key,
+        fixture.route.mode,
+        fixture.route.coverage,
+        fixture.captures.captures,
+        fixture.captures.evidence
+      );
+    // Synthetic reviewers test receipt validation only; these are never delivery receipts.
+    fixture.reviews = makeReviews(
+      fixture.root,
+      fixture.route,
+      fixture.captures,
+      fixture.report.scores,
+      1,
+      fixture.routePath,
+      Date.now()
+    );
+    fixture.reviews.route = fixture.captures.route;
+    fixture.reviews.captures = binding(fixture.root, fixture.capturesPath);
+    fixture.report.route = fixture.captures.route;
+    fixture.report.captures = fixture.reviews.captures;
+    fixture.report.checked_at = fixture.reviews.checked_at;
+    rewriteReviewsAndReport(fixture);
+    const checked = check(fixture, commit, {
+      verifyGit: true,
+      verifyBrowser: true,
+      baseRef: "origin/main",
+      baseCommit: base,
+    });
+    assert.deepEqual(checked, { ok: true, issues: [] });
+    const { loadDesignReviewPacket } = require("../scripts/design-critique-check");
+    for (const review of fixture.reviews.rounds[0].reviews) {
+      const packet = loadDesignReviewPacket({
+        root: fixture.root,
+        routePath: fixture.routePath,
+        capturesPath: fixture.capturesPath,
+        input: review.input,
+        perspective: review.perspective,
+        round: 1,
+      });
+      assert.equal(packet.route.run_id, fixture.route.run_id);
+    }
+    const originalRoutePath = fixture.routePath;
+    for (const replacement of [
+      originalRoutePath.replace("attempt-4", "attempt-5"),
+      originalRoutePath.replace("round-1", "round-2"),
+      originalRoutePath.replace(fixture.route.run_id, "dc-foreign-run"),
+    ]) {
+      // Even identical route bytes cannot authorize reusing another attempt's
+      // real native bundles or the old review input/receipt payload.
+      write(fixture.root, replacement, JSON.stringify(fixture.route));
+      fixture.routePath = replacement;
+      fixture.captures.route = binding(fixture.root, replacement);
+      write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
+      const rejected = check(fixture, commit);
+      assert.ok(
+        rejected.issues.some((issue) => issue.path.endsWith(".observation.route")),
+        JSON.stringify(rejected)
+      );
+      const review = fixture.reviews.rounds[0].reviews[0];
+      assert.throws(() =>
+        loadDesignReviewPacket({
+          root: fixture.root,
+          routePath: replacement,
+          capturesPath: fixture.capturesPath,
+          input: review.input,
+          perspective: review.perspective,
+          round: 1,
+        })
+      );
+    }
+    fixture.routePath = originalRoutePath;
+    fixture.captures.route = binding(fixture.root, originalRoutePath);
+    write(fixture.root, fixture.capturesPath, JSON.stringify(fixture.captures));
+    const primary = fixture.reviews.rounds[0].reviews[0];
+    const receiptPath = primary.execution.receipt.path;
+    const receipt = JSON.parse(fs.readFileSync(path.join(fixture.root, receiptPath)));
+    receipt.input_payload_sha256 = "0".repeat(64);
+    primary.execution.receipt = write(fixture.root, receiptPath, JSON.stringify(receipt));
+    rewriteReviewsAndReport(fixture);
+    const reused = check(fixture, commit);
+    assert.ok(
+      reused.issues.some((issue) => issue.path.endsWith(".receipt.input_payload_sha256")),
+      JSON.stringify(reused)
+    );
+  }
+);

@@ -3203,85 +3203,88 @@ test(
   }
 );
 
-test(
-  "capture CLI publishes a closed trusted evidence bundle after keyboard probing",
-  { skip: browserSkip },
-  async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-capture-cli-"));
-    const { server, requestsPath, port } = await startLoopbackWebSocketServer(root);
-    try {
-      execFileSync("git", ["init", "-q"], { cwd: root });
-      execFileSync("git", ["config", "user.name", "PM Test"], { cwd: root });
-      execFileSync("git", ["config", "user.email", "pm-test@example.invalid"], { cwd: root });
-      fs.writeFileSync(path.join(root, "source.txt"), "trusted capture source\n");
-      execFileSync("git", ["add", "source.txt"], { cwd: root });
-      execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: root });
-      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-      }).trim();
-      const routePath = ".pm/dev-sessions/cli-test/design-critique/route.json";
-      const assertionPath =
-        ".pm/dev-sessions/cli-test/design-critique/state-assertions/account-primary-desktop.json";
-      const outputDir =
-        ".pm/dev-sessions/cli-test/design-critique/round-1/capture-account-primary-desktop-r1";
-      const routeValue = route(commit);
-      routeValue.source.base_commit = commit;
-      routeValue.subjects[0].surface = "/capture";
-      fs.mkdirSync(path.join(root, path.dirname(assertionPath)), { recursive: true });
-      fs.writeFileSync(path.join(root, routePath), `${JSON.stringify(routeValue, null, 2)}\n`);
-      fs.writeFileSync(path.join(root, assertionPath), `${JSON.stringify(assertion(), null, 2)}\n`);
-      const url = `http://127.0.0.1:${port}/capture?directSocket=0`;
-      const child = spawn(
-        process.execPath,
-        [
-          path.join(__dirname, "../scripts/design-critique-capture.js"),
-          "--root",
-          root,
-          "--route",
-          routePath,
-          "--subject",
-          "account-detail",
-          "--coverage",
-          "account-primary-desktop",
-          "--capture",
-          "capture-account-primary-desktop-r1",
-          "--url",
-          url,
-          "--expect-url",
-          url,
-          "--state-assertion",
-          assertionPath,
-          "--width",
-          "1024",
-          "--height",
-          "600",
-          "--out-dir",
-          outputDir,
-          "--browser",
-          installedBrowser,
-          "--settle-ms",
-          "100",
-          "--json",
-        ],
-        { cwd: root, stdio: ["ignore", "pipe", "pipe"] }
-      );
-      const executed = await waitForChildResult(child);
-      assert.deepEqual(JSON.parse(fs.readFileSync(requestsPath, "utf8")), ["/capture"]);
-      assert.equal(executed.code, 0, executed.stderr);
-      const result = JSON.parse(executed.stdout);
-      assert.equal(result.ok, true);
-      assert.equal(result.manifest.path, `${outputDir}/capture.json`);
-      const raw = JSON.parse(
-        fs.readFileSync(path.join(root, outputDir, "accessibility-tree-raw.json"), "utf8")
-      );
-      assert.ok(raw.observations.controls.every((control) => control.focus_context));
-    } finally {
-      await stopChild(server);
-      fs.rmSync(root, { recursive: true, force: true });
+for (const attempt of [false, true])
+  test(
+    `capture CLI publishes a closed trusted evidence bundle${attempt ? " in interrupted attempt-4" : ""} after keyboard probing`,
+    { skip: browserSkip },
+    async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-capture-cli-"));
+      const { server, requestsPath, port } = await startLoopbackWebSocketServer(root);
+      try {
+        execFileSync("git", ["init", "-q"], { cwd: root });
+        execFileSync("git", ["config", "user.name", "PM Test"], { cwd: root });
+        execFileSync("git", ["config", "user.email", "pm-test@example.invalid"], { cwd: root });
+        fs.writeFileSync(path.join(root, "source.txt"), "trusted capture source\n");
+        execFileSync("git", ["add", "source.txt"], { cwd: root });
+        execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: root });
+        const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+          cwd: root,
+          encoding: "utf8",
+        }).trim();
+        const directory = `.pm/dev-sessions/cli-test/design-critique${attempt ? "/runs/dc_test_capture/round-1/attempt-4" : ""}`;
+        const routePath = `${directory}/route.json`;
+        const assertionPath = `${directory}/state-assertions/account-primary-desktop.json`;
+        const outputDir = `${directory}/round-1/capture-account-primary-desktop-r1`;
+        const routeValue = route(commit);
+        routeValue.source.base_commit = commit;
+        routeValue.subjects[0].surface = "/capture";
+        fs.mkdirSync(path.join(root, path.dirname(assertionPath)), { recursive: true });
+        fs.writeFileSync(path.join(root, routePath), `${JSON.stringify(routeValue, null, 2)}\n`);
+        fs.writeFileSync(
+          path.join(root, assertionPath),
+          `${JSON.stringify(assertion(), null, 2)}\n`
+        );
+        const url = `http://127.0.0.1:${port}/capture?directSocket=0`;
+        const child = spawn(
+          process.execPath,
+          [
+            path.join(__dirname, "../scripts/design-critique-capture.js"),
+            "--root",
+            root,
+            "--route",
+            routePath,
+            "--subject",
+            "account-detail",
+            "--coverage",
+            "account-primary-desktop",
+            "--capture",
+            "capture-account-primary-desktop-r1",
+            "--url",
+            url,
+            "--expect-url",
+            url,
+            "--state-assertion",
+            assertionPath,
+            "--width",
+            "1024",
+            "--height",
+            "600",
+            "--out-dir",
+            outputDir,
+            "--browser",
+            installedBrowser,
+            "--settle-ms",
+            "100",
+            "--json",
+          ],
+          { cwd: root, stdio: ["ignore", "pipe", "pipe"] }
+        );
+        const executed = await waitForChildResult(child);
+        assert.equal(executed.code, 0, executed.stderr);
+        assert.deepEqual(JSON.parse(fs.readFileSync(requestsPath, "utf8")), ["/capture"]);
+        const result = JSON.parse(executed.stdout);
+        assert.equal(result.ok, true);
+        assert.equal(result.manifest.path, `${outputDir}/capture.json`);
+        const raw = JSON.parse(
+          fs.readFileSync(path.join(root, outputDir, "accessibility-tree-raw.json"), "utf8")
+        );
+        assert.ok(raw.observations.controls.every((control) => control.focus_context));
+      } finally {
+        await stopChild(server);
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     }
-  }
-);
+  );
 
 test(
   "browser helper fails closed when the declarative state assertion is false",
@@ -5710,3 +5713,35 @@ test(
     assert.ok(metrics.sparse_content.nodes.every((node) => node.contrast_pixel_support >= 32));
   }
 );
+
+test("interrupted capture planning rejects foreign runs, rounds, assertions and attempts", () => {
+  const base = ".pm/dev-sessions/test/design-critique/runs/dc_test_capture/round-1/attempt-4";
+  const options = planOptions({
+    assertionPath: `${base}/state-assertions/account-primary-desktop.json`,
+    outputDir: `${base}/round-1/capture-account-primary-desktop-r1`,
+  });
+  assert.equal(prepareCapturePlan(route(), `${base}/route.json`, options).round, 1);
+  for (const foreign of [
+    base.replace("dc_test_capture", "dc_foreign"),
+    base.replace("round-1", "round-2"),
+    base.replace("round-1", "round-51"),
+    base.replace("attempt-4", "attempt-0"),
+    base.replace("attempt-4", "attempt-1000000"),
+    `${base}/../attempt-5`,
+  ])
+    assert.throws(() => prepareCapturePlan(route(), `${foreign}/route.json`, options));
+  for (const foreign of ["attempt-3", "attempt-5", "../attempt-4"]) {
+    assert.throws(() =>
+      prepareCapturePlan(route(), `${base}/route.json`, {
+        ...options,
+        assertionPath: options.assertionPath.replace("attempt-4", foreign),
+      })
+    );
+    assert.throws(() =>
+      prepareCapturePlan(route(), `${base}/route.json`, {
+        ...options,
+        outputDir: options.outputDir.replace("attempt-4", foreign),
+      })
+    );
+  }
+});

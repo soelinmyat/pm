@@ -54,26 +54,45 @@ test("immutable managed paths reject foreign members, round mismatch and overflo
     assert.equal(isManagedCaptureMemberPath(`${invalid}/capture.json`), false);
   assert.equal(isManagedCaptureMemberPath(`${base}/foreign.json`), false);
 });
-test("immutable managed reads validate the actual branded bundle and reject mutation", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-immutable-bundle-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const base =
-    ".pm/dev-sessions/example/design-critique/runs/dc_example/round-1/round-1/capture-primary-desktop-r1";
-  writeProjectDirectoryAtomic(
-    root,
-    base,
-    [
-      ["capture.json", "manifest"],
-      ["dom-audit-raw.json", "raw"],
-    ],
-    { commitFile: "capture.json" }
-  );
-  const file = `${base}/dom-audit-raw.json`;
-  const read = () =>
-    readProjectInput(root, file, 1024, {
-      allowManagedDirectoryPointers: isManagedCaptureRawPath(file),
-    });
-  assert.equal(read().bytes.toString(), "raw");
-  fs.writeFileSync(path.join(fs.realpathSync(path.join(root, base)), "dom-audit-raw.json"), "bad");
-  assert.throws(read, /inventory|changed/);
-});
+for (const attempt of ["", "/attempt-4"])
+  test(`immutable managed reads${attempt} validate the actual branded bundle and reject mutation`, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-immutable-bundle-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const base = `.pm/dev-sessions/example/design-critique/runs/dc_example/round-1${attempt}/round-1/capture-primary-desktop-r1`;
+    writeProjectDirectoryAtomic(
+      root,
+      base,
+      [
+        ["capture.json", "manifest"],
+        ["dom-audit-raw.json", "raw"],
+      ],
+      { commitFile: "capture.json" }
+    );
+    const file = `${base}/dom-audit-raw.json`;
+    const read = () =>
+      readProjectInput(root, file, 1024, {
+        allowManagedDirectoryPointers: isManagedCaptureRawPath(file),
+      });
+    assert.equal(read().bytes.toString(), "raw");
+    fs.writeFileSync(
+      path.join(fs.realpathSync(path.join(root, base)), "dom-audit-raw.json"),
+      "bad"
+    );
+    assert.throws(read, /inventory|changed/);
+  });
+
+for (const attempt of [1, 4, 50]) {
+  test(`managed interrupted capture reads attempt ${attempt}`, () => {
+    const base = `.pm/dev-sessions/example/design-critique/runs/dc_example/round-1/attempt-${attempt}/round-1/capture-primary-desktop-r1`;
+    assert.equal(isManagedCaptureMemberPath(`${base}/capture.json`), true);
+    assert.equal(isManagedCaptureRawPath(`${base}/dom-audit-raw.json`), true);
+    for (const invalid of [
+      base.replace(`attempt-${attempt}`, "attempt-0"),
+      base.replace(`attempt-${attempt}`, "attempt-01"),
+      base.replace(`attempt-${attempt}`, "attempt-9007199254740992"),
+      base.replace(`attempt-${attempt}`, "../attempt-4"),
+      base.replace("round-1/attempt", "round-2/attempt"),
+    ])
+      assert.equal(isManagedCaptureMemberPath(`${invalid}/capture.json`), false);
+  });
+}
