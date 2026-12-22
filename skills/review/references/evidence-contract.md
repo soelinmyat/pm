@@ -313,3 +313,5 @@ The first response must cover every assigned lens. The second can add findings
 but must retain every original finding unchanged.
 The normal result hash covers the observation. This is trusted local evidence,
 not a cryptographic attestation. Historical records retain their original shape.
+
+Structured Review retains complete validated findings independently of the optional HTML 7,200-character aggregate prose budget. Per-field, finding-count, evidence, identity, JSON and I/O limits still apply. Publish structured JSON first; if explicitly requested HTML exceeds its layout budget, retain that machine report and report the HTML layout limit. Do not truncate reviewer findings. HTML structural and browser safeguards, including the 16,000px height limit, remain required.

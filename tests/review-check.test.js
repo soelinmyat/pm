@@ -2513,6 +2513,56 @@ test("finding prose budgets reject one oversized field and aggregate wrapping te
   );
 });
 
+test("structured nine-finding evidence exceeds HTML budget without a false pass", () => {
+  const fixture = makeFixture({ maxWorkers: 6 });
+  const absolute = path.join(fixture.root, fixture.resultPaths[0]);
+  const result = JSON.parse(fs.readFileSync(absolute, "utf8"));
+  const lens = result.lenses[0];
+  result.findings = uniqueFindings(lens, 9, "structured-budget").map((finding) => {
+    finding.impact = "Synthetic impact. ".repeat(70);
+    finding.id = findingId(finding);
+    return finding;
+  });
+  result.verdicts.find((verdict) => verdict.lens === lens).outcome = "findings";
+  write(fixture.root, fixture.resultPaths[0], result);
+  assert.ok(
+    result.findings.reduce((sum, finding) => sum + findingRenderChars(finding), 0) >
+      MAX_FINDING_RENDER_CHARS_PER_ROUND
+  );
+  const options = {
+    root: fixture.root,
+    targetPath: fixture.targetPath,
+    resultPaths: fixture.resultPaths,
+    reportPath: fixture.roundReportPath,
+    writeReport: true,
+    verifyBrowser: false,
+  };
+  const checked = checkReview(options);
+  assert.equal(checked.ok, true, JSON.stringify(checked.issues));
+  assert.notEqual(checked.report.outcome, "passed");
+  assert.equal(checked.report.findings.length, 9);
+  const retained = fs.readFileSync(path.join(fixture.root, fixture.roundReportPath));
+  const html = checkReview({ ...options, humanReportPath: fixture.roundHtmlPath });
+  assert.equal(html.ok, false);
+  assert.match(JSON.stringify(html.issues), /HTML layout limit/);
+  assert.deepEqual(fs.readFileSync(path.join(fixture.root, fixture.roundReportPath)), retained);
+  fs.writeFileSync(path.join(fixture.root, "src/example.js"), "module.exports = { value: 3 };\n");
+  git(fixture.root, ["add", "src/example.js"]);
+  git(fixture.root, ["commit", "-qm", "synthetic next round"]);
+  const next = buildReviewTarget({
+    root: fixture.root,
+    maxWorkers: 3,
+    profile: "codex-workhorse",
+    runId: fixture.target.run_id,
+    round: 2,
+    priorReportPath: fixture.roundReportPath,
+  });
+  assert.equal(next.prior_report.sha256, binding(fixture.root, fixture.roundReportPath).sha256);
+  result.findings[0].evidence = [];
+  write(fixture.root, fixture.resultPaths[0], result);
+  assert.equal(checkReview({ ...options, writeReport: false }).ok, false);
+});
+
 test("checker mirrors the target builder's 500-file review budget", () => {
   const fixture = makeFixture({ maxWorkers: 3 });
   const original = fixture.target.changed_files[0];

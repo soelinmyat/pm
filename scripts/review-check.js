@@ -317,6 +317,34 @@ function checkReview(options) {
           "adjudication",
           `decision-required finding ${finding.id} needs an independent adjudication against the approved acceptance criteria before finalization`
         );
+  if (options.humanReportPath) {
+    const findingChars = merged.findings
+      .flatMap((finding) => finding.signals)
+      .reduce((sum, signal) => sum + findingRenderChars(signal), 0);
+    const adjudicationChars = (
+      Array.isArray(adjudicationFile?.value?.verdicts) ? adjudicationFile.value.verdicts : []
+    )
+      .filter(object)
+      .reduce(
+        (sum, verdict) =>
+          sum +
+          [
+            verdict.remedy,
+            verdict.rationale,
+            verdict.question,
+            ...(Array.isArray(verdict.options) ? verdict.options : []),
+          ]
+            .filter((item) => typeof item === "string")
+            .reduce((total, item) => total + item.length, 0),
+        0
+      );
+    if (findingChars + adjudicationChars > MAX_FINDING_RENDER_CHARS_PER_ROUND)
+      add(
+        issues,
+        "report.human_report",
+        `HTML layout limit: findings and adjudication text together must not exceed ${MAX_FINDING_RENDER_CHARS_PER_ROUND} rendered characters`
+      );
+  }
   const structured = !options.humanReportPath;
   if (structured && options.validateOnly !== true) {
     let session = null;
@@ -1098,7 +1126,6 @@ function validateResult(
   label,
   issues
 ) {
-  const renderCharsBefore = signals.reduce((sum, finding) => sum + findingRenderChars(finding), 0);
   if (!object(result)) return add(issues, label, "must be an object");
   closed(
     result,
@@ -1169,16 +1196,6 @@ function validateResult(
       });
     }
   }
-  const renderCharsAfter = signals.reduce((sum, finding) => sum + findingRenderChars(finding), 0);
-  if (
-    renderCharsBefore <= MAX_FINDING_RENDER_CHARS_PER_ROUND &&
-    renderCharsAfter > MAX_FINDING_RENDER_CHARS_PER_ROUND
-  )
-    add(
-      issues,
-      `${label}.findings`,
-      `round finding text must not exceed ${MAX_FINDING_RENDER_CHARS_PER_ROUND} rendered characters`
-    );
   validateVerdicts(
     result.verdicts,
     plan?.lenses || [],
@@ -2176,31 +2193,6 @@ function validateAdjudication(
   for (const id of decisionIds)
     if (!seen.has(id))
       add(issues, "adjudication.verdicts", `must cover decision-required finding ${id}`);
-  // Adjudication prose renders beside the findings, so it shares their round budget.
-  const findingChars = merged.findings
-    .flatMap((finding) => finding.signals)
-    .reduce((sum, signal) => sum + findingRenderChars(signal), 0);
-  const adjudicationChars = value.verdicts
-    .filter(object)
-    .reduce(
-      (sum, verdict) =>
-        sum +
-        [
-          verdict.remedy,
-          verdict.rationale,
-          verdict.question,
-          ...(Array.isArray(verdict.options) ? verdict.options : []),
-        ]
-          .filter((item) => typeof item === "string")
-          .reduce((total, item) => total + item.length, 0),
-      0
-    );
-  if (findingChars + adjudicationChars > MAX_FINDING_RENDER_CHARS_PER_ROUND)
-    add(
-      issues,
-      "adjudication.verdicts",
-      `findings and adjudication text together must not exceed ${MAX_FINDING_RENDER_CHARS_PER_ROUND} rendered characters`
-    );
   return issues.some((issue) => issue.path.startsWith("adjudication")) ? [] : accepted;
 }
 
