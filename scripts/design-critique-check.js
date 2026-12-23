@@ -22,12 +22,17 @@ const {
   inspectPngVisualBytes,
   visualDifference,
 } = require("./lib/media-inspect");
-const { isManagedCaptureMemberPath } = require("./lib/design-critique-capture-path");
+const {
+  isManagedCaptureMemberPath,
+  immutableCaptureRoute,
+  assertAttemptArtifactPaths,
+} = require("./lib/design-critique-capture-path");
 const { coverageReasonIssue } = require("./lib/design-critique-coverage-reason");
 const { validateScenarios, coverageIdentity } = require("./lib/design-critique-scenarios");
 const { hasNativeFocusBandChange } = require("./lib/native-focus-pixels");
 const { createNativeRegionCache } = require("./lib/native-region-cache");
 const {
+  MAX_EVIDENCE_ROWS,
   REVIEW_ASSURANCE,
   SCORE_KEYS,
   canonicalJson,
@@ -273,6 +278,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.14",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.13"), "1.16.13"])
 );
+// 1.16.15 adds attempt-local paths without changing native evidence bytes.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.15",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.14"), "1.16.14"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -514,6 +524,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.14",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.13"), "1.16.14"])
 );
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.15",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.14"), "1.16.15"])
+);
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
   "1.14.7",
@@ -621,6 +635,13 @@ const STATES = new Set([...PRODUCT_UI_STATES, "responsive", "print"]);
 const MAX_ROUTE_SUBJECTS = 100;
 const MAX_ROUTE_COVERAGE_ROWS = 1_000;
 const MAX_CAPTURE_ROWS = MAX_ROUTE_COVERAGE_ROWS * 2;
+const EVIDENCE_KINDS = new Set([
+  "accessibility-tree",
+  "dom-audit",
+  "artifact-structural",
+  "artifact-render",
+  "pdf-document",
+]);
 const MAX_RULE_DIAGNOSTICS = 25;
 const MAX_NETWORK_ORIGINS = 100;
 const MAX_NETWORK_REQUESTS = 2_000;
@@ -661,7 +682,7 @@ ${findingVocabulary(perspective)}
 `;
 }
 
-function checkDesignCritique(options) {
+function withEvidenceReadCache(operation) {
   const previousCache = activeReadCache;
   activeReadCache = {
     files: new Map(),
@@ -675,15 +696,25 @@ function checkDesignCritique(options) {
     projectInputVerificationContext: createProjectInputVerificationContext(),
   };
   try {
-    return checkDesignCritiqueUncached(options);
+    return operation();
   } finally {
     activeReadCache = previousCache;
   }
 }
 
+function checkDesignCritique(options) {
+  return withEvidenceReadCache(() => checkDesignCritiqueUncached(options));
+}
+
 function checkDesignCritiqueUncached(options, frozenPredecessor = false) {
   const root = fs.realpathSync(path.resolve(options.root || process.cwd()));
   const issues = [];
+  try {
+    assertAttemptArtifactPaths(options.routePath, [options.capturesPath, options.reportPath]);
+  } catch (error) {
+    add(issues, "paths", error.message);
+    return { ok: false, issues };
+  }
   const routeFile = readJsonFile(root, options.routePath, "route", issues);
   const capturesFile = readJsonFile(root, options.capturesPath, "captures", issues);
   const reportFile = readJsonFile(root, options.reportPath, "report", issues);
@@ -929,6 +960,10 @@ function validateRawCollectionCardinality(route, captures, issues) {
       `must contain at most ${MAX_CAPTURE_ROWS} rows across the retained review lineage`
     );
   else validateCollectionRowObjects(captures.captures, "captures.captures", issues);
+  if (!Array.isArray(captures?.evidence)) add(issues, "captures.evidence", "must be an array");
+  else if (captures.evidence.length > MAX_EVIDENCE_ROWS)
+    add(issues, "captures.evidence", `must contain at most ${MAX_EVIDENCE_ROWS} evidence rows`);
+  else validateCollectionRowObjects(captures.evidence, "captures.evidence", issues);
   if (!object(captures)) add(issues, "captures", "must be an object");
 }
 
@@ -961,8 +996,12 @@ function boundedInputViews(route, captures) {
         }
       : { subjects: [], coverage: [] },
     captures: object(captures)
-      ? { ...captures, captures: boundedArrayView(captures.captures, MAX_CAPTURE_ROWS) }
-      : { captures: [] },
+      ? {
+          ...captures,
+          captures: boundedArrayView(captures.captures, MAX_CAPTURE_ROWS),
+          evidence: boundedArrayView(captures.evidence, MAX_EVIDENCE_ROWS),
+        }
+      : { captures: [], evidence: [] },
   };
 }
 
@@ -1370,6 +1409,22 @@ function validateCoverage(route, subjects, subjectIds, issues) {
 }
 
 function validateCaptures(root, captures, route, routeFile, runtime, issues) {
+  try {
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [
+        ...(captures.captures || []).flatMap((item) => [
+          item?.path,
+          ...(item?.observation ? [item.observation.path] : []),
+        ]),
+        ...(captures.evidence || []).map((item) => item?.path),
+      ],
+      { runId: route.run_id, allowHistoricalArtifacts: Boolean(runtime.history) }
+    );
+  } catch (error) {
+    add(issues, "captures.attempt", error.message);
+    return new Map();
+  }
   closed(
     captures,
     ["schema_version", "run_id", "mode", "commit", "route", "captures", "evidence", "checked_at"],
@@ -1589,7 +1644,8 @@ function validateCaptures(root, captures, route, routeFile, runtime, issues) {
     observationByCapture,
     issues,
     runtime.history,
-    runtime.retainFailedAuditChecks
+    runtime.retainFailedAuditChecks,
+    routeFile.relative
   );
   const latest = Array.isArray(runtime.reviews?.rounds) ? runtime.reviews.rounds.at(-1) : null;
   if (Array.isArray(latest?.reviews) && latest.reviews.length === 2) {
@@ -2496,6 +2552,18 @@ function validateTrustedCaptureObservation(
   try {
     manifest = JSON.parse(file.bytes.toString("utf8"));
     validateCaptureManifestShape(manifest);
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [
+        manifest.capture.path,
+        ...Object.values(manifest.raw_evidence).map((binding) => binding.path),
+        manifest.page.state_assertion.path,
+        ...(manifest.page.state_assertion.focus_baseline
+          ? [manifest.page.state_assertion.focus_baseline.screenshot.path]
+          : []),
+      ],
+      { runId: manifest.run_id, round: manifest.capture.round }
+    );
   } catch (error) {
     add(issues, at, `invalid trusted capture manifest: ${error.message}`);
     return null;
@@ -2806,6 +2874,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.12",
         "1.16.13",
         "1.16.14",
+        "1.16.15",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
@@ -3184,7 +3253,8 @@ function validateAuditEvidence(
   label,
   issues,
   history,
-  retainFailedAuditChecks
+  retainFailedAuditChecks,
+  routePath
 ) {
   const startIssues = issues.length;
   const audit = readEvidenceJson(root, entry, label, issues);
@@ -3195,11 +3265,18 @@ function validateAuditEvidence(
     const historical = history?.captures.get(id);
     if (capture?.active === false && historical) {
       route = historical.route;
+      routePath = historical.routeFile.relative;
       retainFailedAuditChecks =
         ["failed", "blocked", "deferred"].includes(historical.outcome) &&
         Array.isArray(historical.captures.evidence) &&
         historical.captures.evidence.some((retained) => isDeepStrictEqual(retained, entry));
     }
+  }
+  try {
+    assertAttemptArtifactPaths(routePath, audit.raw ? [audit.raw.path] : []);
+  } catch (error) {
+    add(issues, `${label}.raw`, error.message);
+    return null;
   }
   const normalizedAuditRequired = route.schema_version === 2;
   const nativeAudit = audit.platform === "maestro-ios";
@@ -3406,7 +3483,8 @@ function validateEvidence(
   observationByCapture,
   issues,
   history,
-  retainFailedAuditChecks
+  retainFailedAuditChecks,
+  routePath
 ) {
   if (!Array.isArray(evidence)) return add(issues, "captures.evidence", "must be an array");
   const ids = new Set();
@@ -3420,16 +3498,7 @@ function validateEvidence(
     if (object(item)) closed(item, ["id", "subject_id", "kind", "path", "sha256"], at, issues);
     if (!(route.subjects || []).some((subject) => subject.id === item?.subject_id))
       add(issues, `${at}.subject_id`, "must reference a subject");
-    if (
-      ![
-        "accessibility-tree",
-        "dom-audit",
-        "artifact-structural",
-        "artifact-render",
-        "pdf-document",
-      ].includes(item?.kind)
-    )
-      add(issues, `${at}.kind`, "is invalid");
+    if (!EVIDENCE_KINDS.has(item?.kind)) add(issues, `${at}.kind`, "is invalid");
     validateFileBinding(root, item, at, issues);
     if (["accessibility-tree", "dom-audit"].includes(item?.kind)) {
       const audit = validateAuditEvidence(
@@ -3441,7 +3510,8 @@ function validateEvidence(
         at,
         issues,
         history,
-        retainFailedAuditChecks
+        retainFailedAuditChecks,
+        routePath
       );
       if (audit) {
         audits.push({ entry: item, audit });
@@ -3834,6 +3904,15 @@ function validateReport(
     report.commit !== route.source?.commit
   )
     add(issues, "report", "run_id, mode, and commit must match route");
+  try {
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [capturesFile.relative, reportFile.relative, report.reviews?.path, report.human_report?.path],
+      { runId: route.run_id, round: report.rounds }
+    );
+  } catch (error) {
+    add(issues, "report.attempt", error.message);
+  }
   validateBinding(report.route, routeFile, "report.route", issues);
   validateBinding(report.captures, capturesFile, "report.captures", issues);
   let reviewState = null;
@@ -4225,6 +4304,14 @@ function validateReviews(
               row.reviews?.some((retained) => isDeepStrictEqual(retained, review))
           ) === true
       );
+      try {
+        assertAttemptArtifactPaths(roundRouteFile.relative, [review.execution?.receipt?.path], {
+          runId: roundRoute.run_id,
+          round: roundRow.round,
+        });
+      } catch (error) {
+        add(issues, `${at}.execution.receipt`, error.message);
+      }
       const executionState = validateReviewExecution(
         root,
         review,
@@ -4246,7 +4333,15 @@ function validateReviews(
         issues
       );
       if (Object.hasOwn(review.execution || {}, "correction"))
-        validateReviewCorrection(root, review, roundRoute, roundCaptures, at, issues);
+        validateReviewCorrection(
+          root,
+          review,
+          roundRoute,
+          roundCaptures,
+          at,
+          issues,
+          roundRouteFile.relative
+        );
       const row = {
         review,
         round: roundRow.round,
@@ -4311,6 +4406,15 @@ function validateReviewInput(
   if (!object(input)) {
     add(issues, label, "must be an object");
     return state;
+  }
+  try {
+    assertAttemptArtifactPaths(
+      routeFile.relative,
+      [input.context_source?.path, input.capture_manifest?.path],
+      { runId: route.run_id, round }
+    );
+  } catch (error) {
+    add(issues, `${label}.attempt`, error.message);
   }
   const common = [
     "prompt_profile",
@@ -4785,7 +4889,7 @@ function validateReviewExecution(
   return state;
 }
 
-function validateReviewCorrection(root, review, route, captures, at, issues) {
+function validateReviewCorrection(root, review, route, captures, at, issues, routePath) {
   const label = `${at}.execution.correction`;
   const binding = review.execution.correction;
   if (!object(binding)) return add(issues, label, "requires a correction proof binding");
@@ -4794,6 +4898,7 @@ function validateReviewCorrection(root, review, route, captures, at, issues) {
   if (!file) return;
   validateBinding(binding, file, label, issues);
   try {
+    assertAttemptArtifactPaths(routePath, [binding.path]);
     checkCorrectionProof(file.value, {
       review,
       commit: route.source.commit,
@@ -4811,6 +4916,7 @@ function validateReviewCorrection(root, review, route, captures, at, issues) {
       if (!Array.isArray(artifacts) || artifacts.length !== 9)
         throw new Error("correction observation must bind its original artifacts");
       for (const item of artifacts) {
+        assertAttemptArtifactPaths(routePath, [item.path]);
         const retained = readBoundFile(root, item.path, label, issues, 4 * 1024 * 1024);
         if (retained) validateBinding(item, retained, label, issues);
       }
@@ -4979,14 +5085,55 @@ function validateReviewResult(review, inputState, route, captureById, evidenceBy
   return state;
 }
 
-function loadDesignReviewPacket({ root, routePath, capturesPath, input, perspective, round }) {
+function loadDesignReviewPacket(options) {
+  // Integrity rechecks must start with fresh disk reads, never a cross-call cache.
+  return withEvidenceReadCache(() => loadDesignReviewPacketUncached(options));
+}
+
+function loadDesignReviewPacketUncached({
+  root,
+  routePath,
+  capturesPath,
+  input,
+  perspective,
+  round,
+}) {
+  assertAttemptArtifactPaths(routePath, [capturesPath], { round, allowHistorical: false });
   const issues = [];
   const routeFile = readJsonFile(root, routePath, "route", issues);
   const capturesFile = readJsonFile(root, capturesPath, "captures", issues);
   if (!routeFile || !capturesFile) throw new Error(JSON.stringify(issues));
   const route = routeFile.value;
   const captures = capturesFile.value;
+  assertAttemptArtifactPaths(routePath, [], { runId: route.run_id, round });
   validateRawCollectionCardinality(route, captures, issues);
+  if (issues.length) throw new Error(JSON.stringify(issues));
+  validateRoute(route, undefined, undefined, undefined, issues);
+  if (issues.length) throw new Error(JSON.stringify(issues));
+  assertAttemptArtifactPaths(
+    routePath,
+    [
+      ...(captures.captures || []).flatMap((item) => [
+        item?.path,
+        ...(item?.observation ? [item.observation.path] : []),
+      ]),
+      ...(captures.evidence || []).map((item) => item?.path),
+    ],
+    { allowHistoricalArtifacts: round > 1 }
+  );
+  if (immutableCaptureRoute(routePath)?.attempt) {
+    const currentSource = currentGitTreeIdentity(root, "before", issues);
+    validateRoute(route, currentSource?.head, undefined, undefined, issues);
+    validateDiffIdentity(root, route, route.source.base_commit, issues);
+    validateCaptures(
+      root,
+      captures,
+      route,
+      routeFile,
+      { options: { verifyBrowser: false }, currentSource },
+      issues
+    );
+  }
   validateBinding(captures.route, routeFile, "captures.route", issues);
   if (issues.length) throw new Error(JSON.stringify(issues));
   const captureById = new Map(captures.captures.map((capture) => [capture.id, capture]));

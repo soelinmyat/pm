@@ -21,7 +21,7 @@ const {
   createPngRegionInspector,
 } = require("./lib/media-inspect");
 const { readProjectInput } = require("./lib/project-file");
-const { MAX_RECOVERY_ROUNDS } = require("./lib/scoped-recovery");
+const { immutableCaptureRoute } = require("./lib/design-critique-capture-path");
 const { writeProjectDirectoryAtomic } = require("./lib/project-atomic-write");
 const {
   MAX_VIEWPORT_PIXELS,
@@ -762,12 +762,8 @@ function prepareCapturePlan(route, routePath, options) {
   ];
   const uniqueAllowedOrigins = [...new Set(allowedOrigins)].sort();
   const relativeRoute = validateRelative(routePath, "route path");
-  const immutableRoute = relativeRoute.match(
-    /^\.pm\/dev-sessions\/[^/]+\/design-critique\/runs\/([a-z0-9][a-z0-9._-]*)\/round-([1-9][0-9]*)\/route\.json$/
-  );
-  if (immutableRoute && Number(immutableRoute[2]) > MAX_RECOVERY_ROUNDS)
-    throw new Error("immutable route round exceeds the scoped recovery round budget");
-  if (immutableRoute && immutableRoute[1] !== route.run_id)
+  const immutableRoute = immutableCaptureRoute(routePath);
+  if (immutableRoute && immutableRoute.runId !== route.run_id)
     throw new Error("immutable route path must match the routed run ID");
   if (
     !immutableRoute &&
@@ -788,7 +784,7 @@ function prepareCapturePlan(route, routePath, options) {
       "output directory must be round-1/<capture-id> or round-2/<capture-id> below the route"
     );
   const round = Number(roundMatch[1]);
-  if (immutableRoute && Number(immutableRoute[2]) !== round)
+  if (immutableRoute && immutableRoute.round !== round)
     throw new Error("immutable route round must match the output round");
   if (!options.captureId.endsWith(`-r${round}`))
     throw new Error(`capture ID must end in -r${round}`);
@@ -1689,6 +1685,7 @@ function manifestShape(manifest) {
 }
 
 function captureProductUi(options, runtime = {}) {
+  immutableCaptureRoute(options.routePath);
   const root = fs.realpathSync(path.resolve(options.root || process.cwd()));
   const routeFile = readProjectInput(root, options.routePath, MAX_ROUTE_BYTES);
   let route;
