@@ -5303,7 +5303,7 @@ function validateFreshObservations(observations, inputState, route, captureById,
       validateFreshVisualProse(normalized, `${rowAt}.observation`, issues, {
         minimumBytes: 40,
         requireVisualDetail: true,
-        additionalSubstance: substanceKey,
+        additionalSubstance: freshObservationSubstanceKey(normalized, observation, coverage, true),
         pdfDocument: (route.subjects || []).some(
           (subject) =>
             subject.id ===
@@ -5367,16 +5367,19 @@ function validateFreshVisualProse(
     );
 }
 
-function freshObservationSubstanceKey(value, observation, coverage) {
+function freshObservationSubstanceKey(value, observation, coverage, longestFirst = false) {
   let normalized = value.toLowerCase();
-  for (const token of [
+  const tokens = [
     observation.capture_id,
     observation.coverage_id,
     observation.state,
     observation.viewport,
     coverage?.id,
-  ]) {
-    const candidate = normalizeText(String(token || "")).toLowerCase();
+  ].map((token) => normalizeText(String(token || "")).toLowerCase());
+  // Only the vocabulary extension needs overlap-safe metadata removal.
+  // Keep the legacy duplicate-substance key in its original removal order.
+  if (longestFirst) tokens.sort((a, b) => b.length - a.length);
+  for (const candidate of tokens) {
     if (candidate) normalized = normalized.replace(new RegExp(escapeRegex(candidate), "g"), " ");
   }
   return normalized
