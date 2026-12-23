@@ -1936,7 +1936,8 @@ async function nonpaintingPopoverBackdropHit(
   backendNodeId,
   coordinates,
   matchesHit,
-  targetBackendId
+  targetBackendId,
+  textBackendId
 ) {
   try {
     const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
@@ -2030,6 +2031,28 @@ async function nonpaintingPopoverBackdropHit(
     const hitLayout = layout.nodeIndex.indexOf(hitIndex);
     const hitOrder = layout.paintOrders?.[hitLayout];
     if (hitIndex < 0 || !validOrder(hitOrder)) return false;
+    const hitBounds = layout.bounds[hitLayout];
+    if (
+      hitBounds?.length !== 4 ||
+      !hitBounds.every(Number.isFinite) ||
+      hitBounds[2] <= 0 ||
+      hitBounds[3] <= 0 ||
+      coordinates.x < hitBounds[0] ||
+      coordinates.x >= hitBounds[0] + hitBounds[2] ||
+      coordinates.y < hitBounds[1] ||
+      coordinates.y >= hitBounds[1] + hitBounds[3]
+    )
+      return false;
+    // A text host is only a proxy for the original, still-attached text node.
+    if (textBackendId !== null) {
+      const textIndex = nodes.backendNodeId.indexOf(textBackendId);
+      if (
+        textIndex < 0 ||
+        nodes.nodeType?.[textIndex] !== 3 ||
+        nodes.backendNodeId[nodes.parentIndex[textIndex]] !== targetBackendId
+      )
+        return false;
+    }
     const ancestors = new Set();
     for (let index = hitIndex; index !== -1; index = nodes.parentIndex[index]) {
       if (
@@ -2155,7 +2178,14 @@ async function verifyAssertionHitTargets(
       isNodeOrDescendant(backendNodeId, requirement.node, model);
     const accepted = [];
     let encounteredBackdrop = false;
-    for (const point of points) {
+    const rejectBackdrop = () => {
+      throw new Error(
+        accepted.length === 0
+          ? `${requirement.label} is fully occluded`
+          : `${requirement.label} has incomplete backdrop hit proof`
+      );
+    };
+    for (const [pointIndex, point] of points.entries()) {
       let hit = await client
         .send("DOM.getNodeForLocation", {
           // CDP takes document coordinates; evidence retains viewport coordinates.
@@ -2176,11 +2206,18 @@ async function verifyAssertionHitTargets(
         const described = await client
           .send("DOM.describeNode", { backendNodeId: hit.backendNodeId })
           .catch(() => null);
+        const node = described?.node;
         if (
-          described?.node?.pseudoType === "backdrop" &&
-          described.node.nodeName === "::backdrop"
-        ) {
+          !node ||
+          node.backendNodeId !== hit.backendNodeId ||
+          typeof node.nodeName !== "string" ||
+          !node.nodeName
+        )
+          rejectBackdrop();
+        if (node.pseudoType === "backdrop" || node.nodeName === "::backdrop") {
           encounteredBackdrop = true;
+          if (accepted.length !== pointIndex) rejectBackdrop();
+          if (node.pseudoType !== "backdrop" || node.nodeName !== "::backdrop") rejectBackdrop();
           const ordinary = await nonpaintingPopoverBackdropHit(
             client,
             hit.backendNodeId,
@@ -2189,14 +2226,15 @@ async function verifyAssertionHitTargets(
               y: Math.floor(point.y + pageY),
             },
             matchesHit,
-            textHost?.backendNodeId || requirement.node.backendNodeId
+            textHost?.backendNodeId || requirement.node.backendNodeId,
+            textHost ? requirement.node.backendNodeId : null
           );
-          if (ordinary) {
-            hit = ordinary;
-            acceptedHit = true;
-          }
+          if (!ordinary) rejectBackdrop();
+          hit = ordinary;
+          acceptedHit = true;
         }
       }
+      if (encounteredBackdrop && !acceptedHit) rejectBackdrop();
       if (acceptedHit) accepted.push({ ...point, backend_node_id: hit.backendNodeId });
     }
     if (accepted.length === 0) throw new Error(`${requirement.label} is fully occluded`);

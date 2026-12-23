@@ -118,7 +118,10 @@ function protocolFixture(change = () => {}) {
             ? (state.strictHits?.shift() ?? 3)
             : state.ordinary,
         };
-      if (method === "DOM.describeNode") return { node: state.pseudo };
+      if (method === "DOM.describeNode") {
+        if (state.failDescribe) throw new Error("native description unavailable");
+        return { node: state.pseudo };
+      }
       if (method === "DOM.getDocument") return { root: state.root };
       if (method === "DOM.querySelectorAll") return { nodeIds: state.open };
       if (method === "CSS.getComputedStyleForNode")
@@ -420,4 +423,96 @@ test("popover fallback rejects ordinary mismatch before requesting a paint snaps
   });
   await assert.rejects(verify, /occluded/);
   assert.equal(state.snapshots, 0);
+});
+
+for (const [name, mutate] of [
+  [
+    "failed description",
+    (s) => {
+      s.failDescribe = true;
+    },
+  ],
+  [
+    "wrong described identity",
+    (s) => {
+      s.pseudo.backendNodeId = 99;
+    },
+  ],
+  [
+    "missing description",
+    (s) => {
+      s.pseudo = null;
+    },
+  ],
+  [
+    "missing backdrop name",
+    (s) => {
+      delete s.pseudo.nodeName;
+    },
+  ],
+  [
+    "contradictory backdrop type",
+    (s) => {
+      s.pseudo.pseudoType = "before";
+    },
+  ],
+]) {
+  test(`fresh native proof rejects mixed hits with ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        s.strictHits = [1, 3, 3, 3, 3];
+        mutate(s);
+      }).verify,
+      /occluded|incomplete backdrop/
+    );
+  });
+}
+for (const bounds of [
+  [300, 300, 40, 40],
+  undefined,
+  [10, 10],
+  [10, 10, NaN, 40],
+  [10, 10, 0, 40],
+]) {
+  test(`fresh native proof rejects hit bounds ${JSON.stringify(bounds)}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        s.snapshot.documents[0].layout.bounds[0] = bounds;
+      }).verify,
+      /occluded/
+    );
+  });
+}
+for (const variant of ["unchanged", "removed", "reparented"]) {
+  test(`fresh native proof text-host pair ${variant}`, async () => {
+    const { verify } = protocolFixture((s) => {
+      const text = s.model[0];
+      text.nodeType = 3;
+      text.parentIndex = 1;
+      s.model.push({ ...text, index: 1, backendNodeId: 2, nodeType: 1, parentIndex: -1 });
+      s.ordinary = 2;
+      const doc = s.snapshot.documents[0];
+      doc.nodes.backendNodeId = variant === "removed" ? [2] : [2, 1];
+      doc.nodes.nodeType = variant === "removed" ? [1] : [1, 3];
+      doc.nodes.parentIndex =
+        variant === "removed" ? [-1] : [-1, variant === "reparented" ? -1 : 0];
+    });
+    if (variant === "unchanged") assert.equal((await verify()).verified_nodes, 1);
+    else await assert.rejects(verify, /occluded/);
+  });
+}
+test("fresh native proof stops after first failed backdrop proof", async () => {
+  const { state, verify } = protocolFixture((s) => {
+    s.ordinary = 99;
+  });
+  await assert.rejects(verify, /occluded/);
+  assert.equal(state.calls.filter(([method]) => method === "DOM.getDocument").length, 1);
+});
+
+test("fresh native proof preserves strict partial hits on an identified ordinary element", async () => {
+  const { verify } = protocolFixture((s) => {
+    s.strictHits = [1, 3, 3, 3, 3];
+    s.pseudo = { backendNodeId: 3, nodeName: "DIV", nodeType: 1 };
+  });
+  assert.equal((await verify()).verified_nodes, 1);
 });
