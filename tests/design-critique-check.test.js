@@ -11666,6 +11666,260 @@ test("the shipped Fresh Eyes prose example passes actual nested validation", (t)
   );
 });
 
+for (const viewport of ["desktop", "narrow"]) {
+  test(`Fresh Eyes accepts concrete chevrons and notifications without generic prose (${viewport})`, (t) => {
+    const fixture = makeFixture();
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    const fresh = fixture.reviews.rounds[0].reviews.find((row) => row.perspective === "fresh-eyes");
+    const observation = fresh.result.observations[0];
+    observation.viewport = viewport;
+    fixture.route.coverage.find((row) => row.id === observation.coverage_id).viewport = viewport;
+    const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+    const inspect = (text) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = text;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route: fixture.route,
+        captures: fixture.captures,
+        input: fresh.input,
+      }).issues;
+    };
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
+    // Sanitized observations that exposed the missing interface vocabulary.
+    for (const description of [
+      "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
+      "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
+    ]) {
+      assert.deepEqual(inspect(prefix + description), []);
+    }
+    // Existing terms retain baseline direction and metadata handling. This is
+    // compatibility coverage, not a new claim that lexical checks prove quality.
+    for (const description of [
+      "the navigation icon points right and opens the account settings.",
+      "the footer lies on the left and contains the account settings for the selected member.",
+      "the notification helps users choose the right message for their intended task.",
+    ]) {
+      assert.deepEqual(inspect(prefix + description), []);
+    }
+    if (viewport === "narrow") {
+      assert.deepEqual(
+        inspect(prefix + "the button opens the account settings for the selected member."),
+        []
+      );
+    }
+    for (const description of [
+      "the presentation has enough space above and below everything for the intended task.",
+      "the chevron and notification communicate the intended task to everyone using this experience.",
+      "the blue notification looks good above the chevron and was inspected directly.",
+      "the blue notification with clear purpose shows current rendered evidence above the chevron.",
+      "the notification communicates the right information to everyone using this experience.",
+      "the notification has left everyone with enough information to complete the intended task.",
+    ]) {
+      assert.ok(
+        inspect(prefix + description).some(
+          (issue) =>
+            issue.path === "review.result.observations[0].observation" &&
+            /concrete interface element/.test(issue.message)
+        ),
+        description
+      );
+    }
+    // Routed metadata never supplies the extra vocabulary's visual cue, whether
+    // it is a heading, a prefix, or a suffix. No English metadata parser is needed.
+    for (const metadata of [
+      prefix,
+      `${observation.state} / ${viewport}: `,
+      `For state (${observation.state}) and viewport (${viewport}), `,
+    ]) {
+      assert.ok(
+        inspect(metadata + "the notification helps users complete their intended task.").some(
+          (issue) => /concrete interface element/.test(issue.message)
+        )
+      );
+      assert.ok(
+        inspect("the notification helps users complete their intended task. " + metadata).some(
+          (issue) => /concrete interface element/.test(issue.message)
+        )
+      );
+    }
+  });
+}
+
+test("Fresh Eyes additional vocabulary requires detail outside exact capture metadata", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  for (const field of ["capture_id", "coverage_id"]) {
+    const oldId = original.result.observations[0][field];
+    const id = `${field}-blue-notification`;
+    const renamed = (value) => JSON.parse(JSON.stringify(value).split(oldId).join(id));
+    const fresh = renamed(original);
+    const route = renamed(fixture.route);
+    const captures = renamed(fixture.captures);
+    const observation = fresh.result.observations[0];
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, ${id} `;
+    const inspect = (description) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = prefix + description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route,
+        captures,
+        input: fresh.input,
+      }).issues;
+    };
+    assert.ok(
+      inspect("helps users complete their intended task.").some((issue) =>
+        /concrete interface element/.test(issue.message)
+      ),
+      field
+    );
+    assert.deepEqual(
+      inspect("shows the blue notification naming the member above the invitation details."),
+      []
+    );
+  }
+});
+
+test("Fresh Eyes additional vocabulary removes overlapping exact metadata identifiers longest-first", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  {
+    const oldCaptureId = original.result.observations[0].capture_id;
+    const oldCoverageId = original.result.observations[0].coverage_id;
+    const id = "ui-primary-blue-notification";
+    const renamed = (value) =>
+      JSON.parse(JSON.stringify(value), (_key, item) =>
+        item === oldCaptureId ? "ui-primary" : item === oldCoverageId ? id : item
+      );
+    const fresh = renamed(original);
+    const route = renamed(fixture.route);
+    const captures = renamed(fixture.captures);
+    const observation = fresh.result.observations[0];
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, ${id} `;
+    const inspect = (description) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = prefix + description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route,
+        captures,
+        input: fresh.input,
+      }).issues;
+    };
+    assert.ok(
+      inspect("helps users complete their intended task.").some((issue) =>
+        /concrete interface element/.test(issue.message)
+      ),
+      "overlapping capture and coverage identifiers"
+    );
+    assert.deepEqual(
+      inspect("shows the blue notification naming the member above the invitation details."),
+      []
+    );
+  }
+});
+
+test("Fresh Eyes additional vocabulary does not manufacture color by removing metadata inside words", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  for (const captureId of ["print", "other"]) {
+    const oldCaptureId = original.result.observations[0].capture_id;
+    const oldCoverageId = original.result.observations[0].coverage_id;
+    const id = "ui-primary";
+    const renamed = (value) =>
+      JSON.parse(JSON.stringify(value), (_key, item) =>
+        item === oldCaptureId ? captureId : item === oldCoverageId ? id : item
+      );
+    const fresh = renamed(original);
+    const route = renamed(fixture.route);
+    const captures = renamed(fixture.captures);
+    const observation = fresh.result.observations[0];
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
+    const inspect = (description) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = prefix + description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route,
+        captures,
+        input: fresh.input,
+      }).issues;
+    };
+    assert.ok(
+      inspect(
+        "the notification helps everyone understand the blueprint for the intended task."
+      ).some((issue) => /concrete interface element/.test(issue.message)),
+      captureId
+    );
+    assert.deepEqual(
+      inspect("shows the blue notification naming the member above the invitation details."),
+      []
+    );
+  }
+});
+
+test("Fresh Eyes vocabulary extension leaves first impressions and answers at baseline", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const oldId = original.result.observations[0].capture_id;
+  const renamed = (value) =>
+    JSON.parse(JSON.stringify(value).split(oldId).join("capture-blue-notification"));
+  const fresh = renamed(original);
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  for (const field of ["first_impression", "purpose", "visual_focus", "inconsistencies"]) {
+    for (const description of [
+      "In capture-blue-notification everyone can easily complete their intended task without any confusion.",
+      "The blue notification appears above the invitation details and names the member who was invited.",
+    ]) {
+      const result = structuredClone(fresh.result);
+      const expectedPath =
+        field === "first_impression"
+          ? `review.result.${field}`
+          : `review.result.answers.${field}.text`;
+      if (field === "first_impression") result.first_impression = description;
+      else result.answers[field].text = description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      const issues = inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route: fixture.route,
+        captures: renamed(fixture.captures),
+        input: fresh.input,
+      }).issues;
+      assert.ok(
+        issues.some(
+          (issue) => issue.path === expectedPath && /concrete interface element/.test(issue.message)
+        ),
+        field
+      );
+    }
+  }
+});
+
 test("previous Design prompts require the exact frozen report anchor for current certification", (t) => {
   const fixture = makeFixture();
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
@@ -12938,48 +13192,54 @@ test("discovery packet and checker reject aliased attempt payload paths", (t) =>
     }
 });
 
-for (const version of ["1.16.15", "1.16.16", "1.16.17", "1.16.18"]) {
-  for (const proof of ["ordinary", "sparse", "file-label"]) {
-    test(`popover-hit release preserves supported native producer ${version}/${proof}`, (t) => {
-      const { fixture, refresh, run, rewriteProducerVersion } = recertificationReleaseFixture(
-        version,
-        "1.16.17"
-      );
-      t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
-      if (proof === "sparse") {
-        fixture.nativeStateProof = "sparse-static";
-        addRequiredStateCapture(fixture, "empty", sparseLoadingPixels(true));
-      } else if (proof === "file-label") {
-        fixture.nativeFocusProof = "file-label";
-        addRequiredStateCapture(fixture, "keyboard", validPng(1440, 1000, 0, 0, null, 1, true));
-      }
-      fixture.producerVersionByCapture = Object.fromEntries(
-        fixture.captures.captures.map((capture) => [capture.id, version])
-      );
-      refresh();
-      if (proof === "file-label") {
-        const fresh = fixture.reviews.rounds[0].reviews.find(
-          (row) => row.perspective === "fresh-eyes"
+for (const [release, future] of [
+  ["1.16.17", "1.16.18"],
+  ["1.16.18", "1.16.19"],
+  ["1.16.19", "1.16.20"],
+]) {
+  for (const version of new Set(["1.16.15", "1.16.16", "1.16.17", release, future])) {
+    for (const proof of ["ordinary", "sparse", "file-label"]) {
+      test(`release ${release} preserves supported native producer ${version}/${proof}`, (t) => {
+        const { fixture, refresh, run, rewriteProducerVersion } = recertificationReleaseFixture(
+          version,
+          release
         );
-        fresh.result.observations.find(
-          (row) => row.capture_id === "capture-ui-keyboard"
-        ).observation =
-          "The keyboard state at the desktop viewport shows a thin mint rectangle around the upload control at the upper left of the dark blue header; the wide white card remains centered below.";
-        attachReviewReceipt(fixture.root, fresh, 1);
-        rewriteReviewsAndReport(fixture);
-        rewriteProducerVersion();
-      }
-      const files = [
-        fixture.capturesPath,
-        ...fixture.captures.captures.map((c) => c.observation.path),
-      ];
-      const before = files.map((file) => fs.readFileSync(path.join(fixture.root, file)));
-      const result = run();
-      assert.equal(result.ok, version !== "1.16.18", JSON.stringify(result.issues));
-      files.forEach((file, index) =>
-        assert.deepEqual(fs.readFileSync(path.join(fixture.root, file)), before[index])
-      );
-    });
+        t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+        if (proof === "sparse") {
+          fixture.nativeStateProof = "sparse-static";
+          addRequiredStateCapture(fixture, "empty", sparseLoadingPixels(true));
+        } else if (proof === "file-label") {
+          fixture.nativeFocusProof = "file-label";
+          addRequiredStateCapture(fixture, "keyboard", validPng(1440, 1000, 0, 0, null, 1, true));
+        }
+        fixture.producerVersionByCapture = Object.fromEntries(
+          fixture.captures.captures.map((capture) => [capture.id, version])
+        );
+        refresh();
+        if (proof === "file-label") {
+          const fresh = fixture.reviews.rounds[0].reviews.find(
+            (row) => row.perspective === "fresh-eyes"
+          );
+          fresh.result.observations.find(
+            (row) => row.capture_id === "capture-ui-keyboard"
+          ).observation =
+            "The keyboard state at the desktop viewport shows a thin mint rectangle around the upload control at the upper left of the dark blue header; the wide white card remains centered below.";
+          attachReviewReceipt(fixture.root, fresh, 1);
+          rewriteReviewsAndReport(fixture);
+          rewriteProducerVersion();
+        }
+        const files = [
+          fixture.capturesPath,
+          ...fixture.captures.captures.map((c) => c.observation.path),
+        ];
+        const before = files.map((file) => fs.readFileSync(path.join(fixture.root, file)));
+        const result = run();
+        assert.equal(result.ok, version !== future, JSON.stringify(result.issues));
+        files.forEach((file, index) =>
+          assert.deepEqual(fs.readFileSync(path.join(fixture.root, file)), before[index])
+        );
+      });
+    }
   }
 }
 

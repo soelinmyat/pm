@@ -298,6 +298,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.18",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.17"), "1.16.17"])
 );
+// 1.16.19 expands Fresh Eyes vocabulary; capture and prompt formats are unchanged.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.19",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.18"), "1.16.18"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -555,6 +560,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.18",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.17"), "1.16.18"])
 );
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.19",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.18"), "1.16.19"])
+);
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
   "1.14.7",
@@ -628,6 +637,14 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
   String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|left|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|right|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
   "i"
 );
+// Additional observation nouns need a bounded visual cue. These
+// cues exclude ambiguous left/right and every routed state/viewport label;
+// metadata alone therefore cannot admit the new vocabulary. Keep the legacy
+// predicate unchanged instead of attempting to parse arbitrary English.
+// First impressions and answers retain only the baseline vocabulary.
+const FRESH_ADDITIONAL_INTERFACE_TERM = /\b(?:chevrons?|notifications?)\b/i;
+const FRESH_ADDITIONAL_VISUAL_DETAIL_TERM =
+  /\b(?:above|below|beneath|beside|blue|bold|cropped|gray|green|grey|misaligned|red|separated|truncated|whitespace)\b/i;
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
   String.raw`(?:\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
   "i"
@@ -2905,6 +2922,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.16",
         "1.16.17",
         "1.16.18",
+        "1.16.19",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
@@ -5295,6 +5313,7 @@ function validateFreshObservations(observations, inputState, route, captureById,
       validateFreshVisualProse(normalized, `${rowAt}.observation`, issues, {
         minimumBytes: 40,
         requireVisualDetail: true,
+        additionalSubstance: freshObservationSubstanceKey(normalized, observation, coverage, true),
         pdfDocument: (route.subjects || []).some(
           (subject) =>
             subject.id ===
@@ -5335,20 +5354,20 @@ function validateFreshVisualProse(
   value,
   label,
   issues,
-  { minimumBytes, requireVisualDetail, pdfDocument = false }
+  { minimumBytes, requireVisualDetail, pdfDocument = false, additionalSubstance = "" }
 ) {
   const normalized = normalizeText(value);
+  const legacyVisualProse =
+    (FRESH_INTERFACE_TERM.test(normalized) ||
+      (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))) &&
+    (!requireVisualDetail || FRESH_VISUAL_DETAIL_TERM.test(normalized));
+  const additionalVisualProse =
+    FRESH_ADDITIONAL_INTERFACE_TERM.test(additionalSubstance) &&
+    FRESH_ADDITIONAL_VISUAL_DETAIL_TERM.test(additionalSubstance);
   const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
   if (Buffer.byteLength(normalized, "utf8") < minimumBytes || words.length < 8)
     add(issues, label, "must contain substantive visual reasoning, not a short conclusion");
-  if (
-    FRESH_PLACEHOLDER_PROSE.test(normalized) ||
-    !(
-      FRESH_INTERFACE_TERM.test(normalized) ||
-      (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))
-    ) ||
-    (requireVisualDetail && !FRESH_VISUAL_DETAIL_TERM.test(normalized))
-  )
+  if (FRESH_PLACEHOLDER_PROSE.test(normalized) || !(legacyVisualProse || additionalVisualProse))
     add(
       issues,
       label,
@@ -5358,17 +5377,24 @@ function validateFreshVisualProse(
     );
 }
 
-function freshObservationSubstanceKey(value, observation, coverage) {
+function freshObservationSubstanceKey(value, observation, coverage, longestFirst = false) {
   let normalized = value.toLowerCase();
-  for (const token of [
+  const tokens = [
     observation.capture_id,
     observation.coverage_id,
     observation.state,
     observation.viewport,
     coverage?.id,
-  ]) {
-    const candidate = normalizeText(String(token || "")).toLowerCase();
-    if (candidate) normalized = normalized.replace(new RegExp(escapeRegex(candidate), "g"), " ");
+  ].map((token) => normalizeText(String(token || "")).toLowerCase());
+  // Only the vocabulary extension needs whole-token, overlap-safe metadata removal.
+  // Keep the legacy duplicate-substance key in its original removal order.
+  if (longestFirst) tokens.sort((a, b) => b.length - a.length);
+  for (const candidate of tokens) {
+    if (!candidate) continue;
+    const pattern = longestFirst
+      ? `(?<![\\p{L}\\p{N}_-])${escapeRegex(candidate)}(?![\\p{L}\\p{N}_-])`
+      : escapeRegex(candidate);
+    normalized = normalized.replace(new RegExp(pattern, longestFirst ? "gu" : "g"), " ");
   }
   return normalized
     .replace(/\b(?:capture|coverage|state|viewport)\b/g, " ")
