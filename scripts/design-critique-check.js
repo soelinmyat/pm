@@ -610,7 +610,7 @@ const FINDING_STATUSES = new Set(["open", "resolved", "deferred", "dismissed"]);
 const REVIEW_PERSPECTIVES = new Set(["primary", "fresh-eyes"]);
 const REVIEW_EXECUTION_MODES = new Set(["delegated", "same-runtime-isolated"]);
 const FRESH_INTERFACE_TERM = new RegExp(
-  String.raw`\b(?:badge|banner|breadcrumb|button|card|chart|column|dialog|field|footer|form|header|heading|icon|image|input|label|link|list|menu|message|modal|navigation|panel|row|sidebar|tab|table|title)s?\b`,
+  String.raw`\b(?:badge|banner|breadcrumb|button|card|chart|chevron|column|dialog|field|footer|form|header|heading|icon|image|input|label|link|list|menu|message|modal|navigation|notification|panel|row|sidebar|tab|table|title)s?\b`,
   "i"
 );
 const FRESH_PDF_ELEMENT_TERM =

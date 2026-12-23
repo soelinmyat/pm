@@ -11666,6 +11666,50 @@ test("the shipped Fresh Eyes prose example passes actual nested validation", (t)
   );
 });
 
+test("Fresh Eyes accepts concrete chevrons and notifications without accepting generic prose", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const fresh = fixture.reviews.rounds[0].reviews.find((row) => row.perspective === "fresh-eyes");
+  const observation = fresh.result.observations[0];
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  const inspect = (text) => {
+    const result = structuredClone(fresh.result);
+    result.observations[0].observation = text;
+    result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+    return inspectDesignReviewResult(result, {
+      perspective: fresh.perspective,
+      reviewId: fresh.review_id,
+      route: fixture.route,
+      captures: fixture.captures,
+      input: fresh.input,
+    }).issues;
+  };
+  const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
+  const concreteDescriptions = [
+    "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
+    "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
+  ];
+  assert.deepEqual(
+    concreteDescriptions.map((text) => inspect(prefix + text)),
+    [[], []]
+  );
+  for (const text of [
+    "the presentation has enough space above and below everything for the intended task.",
+    "the chevron and notification communicate the intended task to everyone using this experience.",
+    "the blue notification looks good above the chevron and was inspected directly.",
+    "the blue notification with clear purpose shows current rendered evidence above the chevron.",
+  ]) {
+    assert.ok(
+      inspect(prefix + text).some(
+        (issue) =>
+          issue.path === "review.result.observations[0].observation" &&
+          /concrete interface element/.test(issue.message)
+      ),
+      text
+    );
+  }
+});
+
 test("previous Design prompts require the exact frozen report anchor for current certification", (t) => {
   const fixture = makeFixture();
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
