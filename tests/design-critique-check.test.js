@@ -11704,6 +11704,8 @@ for (const viewport of ["desktop", "narrow"]) {
       "the right panel contains the team name and account settings.",
       "the footer lies on the left and contains the account settings for the selected member.",
       "the navigation icon stays on the right and opens the account settings for the selected member.",
+      "the navigation icon stays to the right and opens the account settings for the selected member.",
+      "the navigation icon lies toward the left and opens the account settings for the selected member.",
       "the navigation icon occupies the upper-left of the account settings panel.",
       "the right-facing navigation icon opens the account settings for the selected member.",
       "the left-facing chevron opens the account settings for the selected member.",

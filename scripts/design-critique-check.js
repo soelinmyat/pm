@@ -635,7 +635,8 @@ const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
     String.raw`\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b`,
     String.raw`\b(?:on|at)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
     String.raw`(?:^|[,;.!?]|\band\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
-    String.raw`(?:${FRESH_INTERFACE_TERM.source}|\b(?:is|are|was|were|sits?|appears?|remains?|located|positioned|placed|displayed|shown))\s+(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
+    String.raw`(?:${FRESH_INTERFACE_TERM.source})\s+(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
+    String.raw`\b(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)(?=\s*(?:[,;.!?]|$|\b(?:and|but|of)\b))`,
     String.raw`\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:(?:to|towards?)\s+(?:the\s+)?)?(?:left|right)\b`,
   ].join("|"),
   "i"
