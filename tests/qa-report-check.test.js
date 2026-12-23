@@ -2493,6 +2493,232 @@ test("Dev QA phase and later recertification require the bound report artifact",
   );
 });
 
+test("design reopen retains an ancestor failure as history without granting a gate", (t) => {
+  const repo = makeRepo();
+  t.after(repo.cleanup);
+  const director = require("./helpers/design-director-fixture");
+  let session = createSession({ slug: "qa-reopen-history", sourceDir: repo.root });
+  session.task.acceptance_criteria = ["The approved workflow completes"];
+  session.phase = "design-critique";
+  session.routing.required_phases = ["design-critique", "qa", "review", "retro"];
+  session.routing.required_gates = ["qa"];
+  const approve = (runId) => {
+    const report = director.write(
+      repo.root,
+      1,
+      director.approval({
+        session_run_id: session.run_id,
+        run_id: runId,
+        commit: repo.head(),
+      }),
+      session.slug
+    );
+    const result = phaseResult(session, repo.head(), report.absolutePath);
+    result.phase = "design-critique";
+    result.evidence[0].kind = "review";
+    result.evidence[0].command = "node scripts/design-director-check.js";
+    session = recordResult(session, result);
+  };
+  approve("initial");
+  const { reportPath } = writePassingReport(session, repo.head());
+  session = recordResult(session, phaseResult(session, repo.head(), reportPath));
+  // Five immutable predecessors, as in the interrupted real lifecycle.
+  for (let run = 2; run <= 5; run++) {
+    writeReverifiedReport(session, repo.head());
+    session = recertifyEvidence(session, ["qa"], repo.head(), {
+      qa: [recertificationRecord(reportPath)],
+    });
+  }
+  const commit = (message) => {
+    fs.appendFileSync(path.join(repo.root, "README.md"), `${message}\n`);
+    execFileSync("git", ["add", "README.md"], { cwd: repo.root });
+    execFileSync("git", ["commit", "-m", message], { cwd: repo.root });
+    return repo.head();
+  };
+  const failingCommit = commit("regression found during design recovery");
+  const sessionPath = path.join(repo.root, ".pm/dev-sessions", session.slug, "session.json");
+  writeSession(sessionPath, session);
+  const cli = path.resolve(__dirname, "../scripts/dev-session.js");
+  const reopened = spawnSync(
+    process.execPath,
+    [
+      cli,
+      "reopen-design",
+      "--session",
+      sessionPath,
+      "--commit",
+      failingCommit,
+      "--reason",
+      "Recheck changed UI",
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.equal(reopened.status, 0, reopened.stderr);
+  session = JSON.parse(fs.readFileSync(sessionPath));
+  assert.equal(session.phase, "design-critique");
+  assert.equal(session.evidence.qa.commit, null);
+  writeReverifiedReport(session, failingCommit);
+  const passingBytes = fs.readFileSync(reportPath);
+  // Restore QA5 before finalizing the genuine failed QA6 candidate.
+  fs.copyFileSync(JSON.parse(passingBytes).runs[5].previous_report.path, reportPath);
+  writeFailingReverifiedReport(session, failingCommit);
+  const bytes = fs.readFileSync(reportPath);
+  const record = nonPassingCandidateRecord(reportPath);
+  assert.equal(
+    checkQaReport({
+      session,
+      reportPath,
+      expectedCommit: failingCommit,
+      requirePassing: false,
+      qaCandidate: "required",
+    }).ok,
+    true
+  );
+  const duringDesign = recordNonPassingQaCandidate(session, "failed", failingCommit, [record]);
+  assert.equal(duringDesign.phase, "design-critique");
+  assert.equal(duringDesign.evidence.qa.qa_run_count, 6);
+  commit("visible identity fix");
+  approve("reopened");
+  assert.equal(session.phase, "qa");
+  const before = structuredClone(session);
+  for (const status of ["failed", "blocked"]) {
+    const incomplete = JSON.parse(status === "failed" ? bytes : passingBytes);
+    for (const rows of Object.values(incomplete.coverage)) {
+      for (const row of rows) row.assertion_ids = [];
+    }
+    if (status === "blocked") {
+      incomplete.receipts = incomplete.receipts.filter((receipt) => receipt.run < 6);
+      incomplete.runs.at(-1).receipt_ids = [];
+      for (const entry of [incomplete, incomplete.runs.at(-1)]) {
+        entry.verdict = "blocked";
+        entry.assertions = { passed: 0, total: 0 };
+      }
+    }
+    const incompleteBytes = Buffer.from(JSON.stringify(incomplete));
+    fs.writeFileSync(reportPath, incompleteBytes);
+    const candidateCheck = checkQaReport({
+      session,
+      reportPath,
+      expectedCommit: failingCommit,
+      requirePassing: false,
+      qaCandidate: "required",
+    });
+    assert.equal(candidateCheck.ok, true, JSON.stringify(candidateCheck.issues));
+    const retained = recordNonPassingQaCandidate(session, status, failingCommit, [record]);
+    const expectedRetained = structuredClone(before);
+    expectedRetained.evidence.qa.qa_run_count = 6;
+    expectedRetained.evidence.qa.qa_run_anchors = retained.evidence.qa.qa_run_anchors;
+    expectedRetained.updated_at = retained.updated_at;
+    assert.deepEqual(retained, expectedRetained);
+    assert.equal(retained.evidence.qa.qa_run_anchors[5].report_sha256, digest(incompleteBytes));
+    assert.deepEqual(fs.readFileSync(reportPath), incompleteBytes);
+  }
+  fs.writeFileSync(reportPath, passingBytes);
+  assert.throws(
+    () => recordNonPassingQaCandidate(session, "failed", failingCommit, [record]),
+    /contradicts failed/
+  );
+  fs.writeFileSync(reportPath, bytes);
+  const result = phaseResult(session, failingCommit, reportPath);
+  result.status = "failed";
+  result.evidence = [record];
+  assert.ok(validateResult(session, result).some((e) => /is stale/.test(e.message)));
+  writeSession(sessionPath, session);
+  const evidencePath = path.join(path.dirname(sessionPath), "history-evidence.json");
+  fs.writeFileSync(evidencePath, JSON.stringify({ qa: [record] }));
+  const cliResult = spawnSync(
+    process.execPath,
+    [
+      cli,
+      "record-qa-nonpassing",
+      "--session",
+      sessionPath,
+      "--status",
+      "failed",
+      "--commit",
+      failingCommit,
+      "--evidence",
+      evidencePath,
+    ],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.equal(cliResult.status, 0, cliResult.stderr);
+  const recovered = JSON.parse(fs.readFileSync(sessionPath));
+  const expected = structuredClone(before);
+  expected.evidence.qa.qa_run_count = 6;
+  expected.evidence.qa.qa_run_anchors = recovered.evidence.qa.qa_run_anchors;
+  expected.updated_at = recovered.updated_at;
+  assert.deepEqual(recovered, expected);
+  assert.deepEqual(
+    recovered.evidence.qa.qa_run_anchors.slice(0, 5),
+    before.evidence.qa.qa_run_anchors
+  );
+  assert.equal(recovered.evidence.qa.qa_run_anchors[5].report_sha256, digest(bytes));
+  assert.deepEqual(fs.readFileSync(reportPath), bytes);
+  assert.throws(
+    () => recordNonPassingQaCandidate(recovered, "failed", failingCommit, [record]),
+    /exactly 7 runs/
+  );
+  assert.throws(
+    () => recordNonPassingQaCandidate(session, "failed", "a".repeat(40), [record]),
+    /not reachable/
+  );
+  const noReopen = structuredClone(session);
+  noReopen.history = noReopen.history.filter((h) => h.next_phase !== "design-critique");
+  assert.throws(
+    () => recordNonPassingQaCandidate(noReopen, "failed", failingCommit, [record]),
+    /post-QA/
+  );
+  const changedScope = structuredClone(session);
+  changedScope.task.acceptance_criteria = ["Different approved requirement"];
+  assert.throws(
+    () => recordNonPassingQaCandidate(changedScope, "failed", failingCommit, [record]),
+    /coverage/
+  );
+  fs.writeFileSync(reportPath, "{}");
+  assert.throws(
+    () => recordNonPassingQaCandidate(session, "failed", failingCommit, [record]),
+    /invalid/
+  );
+  fs.writeFileSync(reportPath, bytes);
+  const priorPath = JSON.parse(bytes).runs[5].previous_report.path;
+  const priorBytes = fs.readFileSync(priorPath);
+  fs.appendFileSync(priorPath, " ");
+  assert.throws(
+    () => recordNonPassingQaCandidate(session, "failed", failingCommit, [record]),
+    /invalid/
+  );
+  fs.writeFileSync(priorPath, priorBytes);
+  const gate = spawnSync(
+    process.execPath,
+    [cli, "gate", "--session", sessionPath, "--name", "qa"],
+    { cwd: repo.root, encoding: "utf8" }
+  );
+  assert.notEqual(gate.status, 0, "history append must not grant the current QA gate");
+  const stalePostQa = structuredClone(before);
+  stalePostQa.phase = "review";
+  stalePostQa.evidence.qa.commit = before.evidence.qa.qa_run_anchors[0].commit;
+  assert.throws(
+    () => recordNonPassingQaCandidate(stalePostQa, "failed", failingCommit, [record]),
+    /is stale/
+  );
+  writeFixedCandidateReport(recovered, repo.head());
+  const fixedReport = JSON.parse(fs.readFileSync(reportPath));
+  fixedReport.coverage.acceptance_criteria[0].assertion_ids = ["fixed-1"];
+  fixedReport.runs.at(-1).recovery = recoveryDiagnosis({
+    evidence_receipt_ids: ["qa-run-6-tests"],
+    observed: "QA6 retained the failing regression assertion",
+    cause: "Visible identity was lost during the earlier change",
+    change: "Restore the full visible identity within approved scope",
+    next_check: "Check the restored identity and adjacent acceptance assertions",
+  });
+  fs.writeFileSync(reportPath, JSON.stringify(fixedReport));
+  const completed = recordResult(recovered, phaseResult(recovered, repo.head(), reportPath));
+  assert.equal(completed.evidence.qa.qa_run_count, 7);
+  assert.equal(completed.evidence.qa.commit, repo.head());
+  assert.equal(completed.phase, "review");
+});
+
 test("post-QA non-passing candidates advance only the history anchor before a fixed candidate recertifies", (t) => {
   const repo = makeRepo();
   t.after(repo.cleanup);

@@ -293,6 +293,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.17",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.16"), "1.16.16"])
 );
+// 1.16.18 repairs QA history recording without changing native evidence format.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.18",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.17"), "1.16.17"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -545,6 +550,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.17",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.16"), "1.16.17"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.18",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.17"), "1.16.18"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2895,6 +2904,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.15",
         "1.16.16",
         "1.16.17",
+        "1.16.18",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
