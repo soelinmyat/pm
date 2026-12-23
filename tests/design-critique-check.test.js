@@ -12266,6 +12266,14 @@ for (const version of ["1.16.14", "1.16.15", "1.16.16"]) {
   });
 }
 
+for (const version of ["1.16.15", "1.16.16", "1.16.17"]) {
+  test(`structured-review budget release preserves only supported native producer ${version}`, (t) => {
+    const { fixture, run } = recertificationReleaseFixture(version, "1.16.16");
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    assert.equal(run().ok, version !== "1.16.17");
+  });
+}
+
 test("interrupted review dispatch rejects a later semantic round before collection", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-attempt-round-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
