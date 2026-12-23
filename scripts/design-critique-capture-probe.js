@@ -1937,17 +1937,35 @@ async function nonpaintingPopoverBackdropHit(
   coordinates,
   matchesHit,
   targetBackendId,
-  textBackendId
+  textBackendId,
+  model
 ) {
   try {
     const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
     const backdrops = [];
     const pending = [{ parent: root, treeRoot: root.nodeId }];
     let visited = 0;
+    const frontendIds = new Set();
+    const backendIds = new Set();
+    const validId = (id) => Number.isSafeInteger(id) && id > 0;
+    const recordIdentity = (node) => {
+      if (
+        !validId(node.nodeId) ||
+        !validId(node.backendNodeId) ||
+        frontendIds.has(node.nodeId) ||
+        backendIds.has(node.backendNodeId)
+      )
+        return false;
+      frontendIds.add(node.nodeId);
+      backendIds.add(node.backendNodeId);
+      return true;
+    };
     while (pending.length) {
       if (++visited > 50_000) return false;
       const { parent, treeRoot } = pending.pop();
+      if (!recordIdentity(parent)) return false;
       for (const pseudo of parent.pseudoElements || []) {
+        if (!recordIdentity(pseudo)) return false;
         if (pseudo.pseudoType === "backdrop") backdrops.push({ parent, pseudo, treeRoot });
       }
       for (const child of parent.children || []) pending.push({ parent: child, treeRoot });
@@ -1957,15 +1975,30 @@ async function nonpaintingPopoverBackdropHit(
     const owners = backdrops.filter(({ pseudo }) => pseudo.backendNodeId === backendNodeId);
     if (owners.length !== 1) return false;
     const { parent, pseudo, treeRoot } = owners[0];
+    if (pseudo.nodeName !== "::backdrop") return false;
     const { nodeIds } = await client.send("DOM.querySelectorAll", {
       nodeId: treeRoot,
       selector: ":popover-open",
     });
-    if (!nodeIds.includes(parent.nodeId)) return false;
+    if (
+      !Array.isArray(nodeIds) ||
+      !nodeIds.every(validId) ||
+      new Set(nodeIds).size !== nodeIds.length ||
+      !nodeIds.includes(parent.nodeId)
+    )
+      return false;
     const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
       nodeId: pseudo.nodeId,
     });
     const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
+    if (css.size !== computedStyle.length) return false;
+    for (const alias of [
+      "mask-border-source",
+      "-webkit-mask-box-image-source",
+      "-webkit-mask-image",
+    ]) {
+      if (css.has(alias) && css.get(alias) !== "none") return false;
+    }
     // Deliberately recognize only unambiguous native defaults. Unknown colors,
     // images, masks and effects fail closed, even if they might be transparent.
     const expected = {
@@ -1999,18 +2032,22 @@ async function nonpaintingPopoverBackdropHit(
     if (!matchesHit(ordinary.backendNodeId)) return false;
     // An ordinary hit also skips unrelated pointer-events:none or inert overlays. Never
     // let this exception hide one beneath the transparent top-layer backdrop.
+    const paintProperties = [
+      "pointer-events",
+      "visibility",
+      "box-shadow",
+      "outline-style",
+      "filter",
+      "text-shadow",
+      "backdrop-filter",
+      "border-image-source",
+      "-webkit-box-reflect",
+      "-webkit-text-stroke-width",
+      "text-decoration-line",
+      "text-emphasis-style",
+    ];
     const snapshot = await client.send("DOMSnapshot.captureSnapshot", {
-      computedStyles: [
-        "pointer-events",
-        "visibility",
-        "box-shadow",
-        "outline-style",
-        "filter",
-        "text-shadow",
-        "backdrop-filter",
-        "border-image-source",
-        "-webkit-box-reflect",
-      ],
+      computedStyles: paintProperties,
       includePaintOrder: true,
     });
     if (snapshot.documents.length !== 1) return false;
@@ -2018,6 +2055,10 @@ async function nonpaintingPopoverBackdropHit(
     const validOrder = (order) => Number.isSafeInteger(order) && order >= 0;
     if (
       nodes.backendNodeId.length !== nodes.parentIndex.length ||
+      !nodes.parentIndex.every(
+        (index) => Number.isInteger(index) && index >= -1 && index < nodes.backendNodeId.length
+      ) ||
+      new Set(layout.nodeIndex).size !== layout.nodeIndex.length ||
       !nodes.backendNodeId.every((id) => Number.isSafeInteger(id) && id > 0) ||
       new Set(nodes.backendNodeId).size !== nodes.backendNodeId.length ||
       layout.paintOrders?.length !== layout.nodeIndex.length ||
@@ -2027,25 +2068,32 @@ async function nonpaintingPopoverBackdropHit(
       )
     )
       return false;
-    const hitIndex = nodes.backendNodeId.indexOf(ordinary.backendNodeId);
-    const hitLayout = layout.nodeIndex.indexOf(hitIndex);
+    const backendIndices = new Map(nodes.backendNodeId.map((id, index) => [id, index]));
+    const layoutIndices = new Map(layout.nodeIndex.map((index, row) => [index, row]));
+    if (!backendIndices.has(parent.backendNodeId)) return false;
+    const hitIndex = backendIndices.get(ordinary.backendNodeId);
+    const hitLayout = layoutIndices.get(hitIndex);
     const hitOrder = layout.paintOrders?.[hitLayout];
     if (hitIndex < 0 || !validOrder(hitOrder)) return false;
-    const hitBounds = layout.bounds[hitLayout];
+    const containsPoint = (bounds) =>
+      Array.isArray(bounds) &&
+      bounds.length === 4 &&
+      bounds.every(Number.isFinite) &&
+      bounds[2] > 0 &&
+      bounds[3] > 0 &&
+      coordinates.x >= bounds[0] &&
+      coordinates.x < bounds[0] + bounds[2] &&
+      coordinates.y >= bounds[1] &&
+      coordinates.y < bounds[1] + bounds[3];
+    const assertedIndex = backendIndices.get(textBackendId ?? targetBackendId);
     if (
-      hitBounds?.length !== 4 ||
-      !hitBounds.every(Number.isFinite) ||
-      hitBounds[2] <= 0 ||
-      hitBounds[3] <= 0 ||
-      coordinates.x < hitBounds[0] ||
-      coordinates.x >= hitBounds[0] + hitBounds[2] ||
-      coordinates.y < hitBounds[1] ||
-      coordinates.y >= hitBounds[1] + hitBounds[3]
+      !containsPoint(layout.bounds[hitLayout]) ||
+      !containsPoint(layout.bounds[layoutIndices.get(assertedIndex)])
     )
       return false;
     // A text host is only a proxy for the original, still-attached text node.
     if (textBackendId !== null) {
-      const textIndex = nodes.backendNodeId.indexOf(textBackendId);
+      const textIndex = backendIndices.get(textBackendId);
       if (
         textIndex < 0 ||
         nodes.nodeType?.[textIndex] !== 3 ||
@@ -2064,12 +2112,22 @@ async function nonpaintingPopoverBackdropHit(
         return false;
       ancestors.add(index);
     }
-    if (![...ancestors].some((index) => nodes.backendNodeId[index] === targetBackendId))
+    const freshChain = [...ancestors].map((index) => nodes.backendNodeId[index]);
+    const targetPosition = freshChain.indexOf(targetBackendId);
+    const originalTarget = model.find((node) => node.backendNodeId === targetBackendId);
+    if (targetPosition < 0 || !originalTarget) return false;
+    const originalChain = [
+      ...descendantChain(ordinary.backendNodeId, originalTarget, model).map(
+        (node) => node.backendNodeId
+      ),
+      targetBackendId,
+    ];
+    if (JSON.stringify(freshChain.slice(0, targetPosition + 1)) !== JSON.stringify(originalChain))
       return false;
     for (let i = 0; i < layout.nodeIndex.length; i++) {
       const index = layout.nodeIndex[i];
       if (
-        ancestors.has(index) ||
+        (ancestors.has(index) && layout.paintOrders[i] <= hitOrder) ||
         (nodes.nodeType?.[index] === 3 && nodes.parentIndex[index] === hitIndex)
       )
         continue;
@@ -2083,34 +2141,31 @@ async function nonpaintingPopoverBackdropHit(
       )
         return false;
       const values = indices.map((index) => snapshot.strings[index]);
-      if (values?.length !== 9 || values.some((value) => typeof value !== "string" || !value))
-        return false;
-      const [
-        pointer,
-        visibility,
-        shadow,
-        outline,
-        filter,
-        textShadow,
-        backdropFilter,
-        borderImage,
-        reflection,
-      ] = values;
       if (
-        !["auto", "none"].includes(pointer) ||
-        !["visible", "hidden", "collapse"].includes(visibility)
+        values.length !== paintProperties.length ||
+        values.some((value) => typeof value !== "string" || !value)
       )
         return false;
-      // Paint effects can extend beyond layout bounds. Do not guess their
-      // extents when the ordinary hit would skip this element.
+      const paint = Object.fromEntries(paintProperties.map((name, index) => [name, values[index]]));
       if (
-        [shadow, filter, textShadow, backdropFilter, borderImage, reflection].some(
-          (value) => value !== "none"
-        ) ||
-        !["none", "hidden"].includes(outline)
+        !["auto", "none"].includes(paint["pointer-events"]) ||
+        !["visible", "hidden", "collapse"].includes(paint.visibility)
       )
         return false;
-      if (visibility !== "visible") continue;
+      // Unsupported overflow paint remains conservative even outside layout bounds.
+      if (
+        paintProperties
+          .slice(2)
+          .some((name) =>
+            name === "outline-style"
+              ? !["none", "hidden"].includes(paint[name])
+              : name === "-webkit-text-stroke-width"
+                ? paint[name] !== "0px"
+                : paint[name] !== "none"
+          )
+      )
+        return false;
+      if (paint.visibility !== "visible") continue;
       const bounds = layout.bounds[i];
       if (bounds?.length !== 4 || !bounds.every(Number.isFinite) || bounds[2] < 0 || bounds[3] < 0)
         return false;
@@ -2127,8 +2182,8 @@ async function nonpaintingPopoverBackdropHit(
     // separately rather than assuming the strict hit was the only backdrop.
     for (const other of backdrops) {
       if (other.pseudo.backendNodeId === backendNodeId) continue;
-      const index = nodes.backendNodeId.indexOf(other.parent.backendNodeId);
-      const order = layout.paintOrders[layout.nodeIndex.indexOf(index)];
+      const index = backendIndices.get(other.parent.backendNodeId);
+      const order = layout.paintOrders[layoutIndices.get(index)];
       if (!validOrder(order) || order > hitOrder) return false;
     }
     return ordinary;
@@ -2215,8 +2270,8 @@ async function verifyAssertionHitTargets(
         )
           rejectBackdrop();
         if (node.pseudoType === "backdrop" || node.nodeName === "::backdrop") {
+          if (!encounteredBackdrop && accepted.length !== pointIndex) rejectBackdrop();
           encounteredBackdrop = true;
-          if (accepted.length !== pointIndex) rejectBackdrop();
           if (node.pseudoType !== "backdrop" || node.nodeName !== "::backdrop") rejectBackdrop();
           const ordinary = await nonpaintingPopoverBackdropHit(
             client,
@@ -2227,7 +2282,8 @@ async function verifyAssertionHitTargets(
             },
             matchesHit,
             textHost?.backendNodeId || requirement.node.backendNodeId,
-            textHost ? requirement.node.backendNodeId : null
+            textHost ? requirement.node.backendNodeId : null,
+            model
           );
           if (!ordinary) rejectBackdrop();
           hit = ordinary;
@@ -2238,8 +2294,6 @@ async function verifyAssertionHitTargets(
       if (acceptedHit) accepted.push({ ...point, backend_node_id: hit.backendNodeId });
     }
     if (accepted.length === 0) throw new Error(`${requirement.label} is fully occluded`);
-    if (encounteredBackdrop && accepted.length !== points.length)
-      throw new Error(`${requirement.label} has incomplete backdrop hit proof`);
     if (requirement.label === "state marker" && accepted.length === points.length) {
       const chains = accepted.map((hit) =>
         descendantChain(hit.backend_node_id, requirement.node, model)

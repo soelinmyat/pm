@@ -72,7 +72,11 @@ function protocolFixture(change = () => {}) {
   const pseudo = { nodeId: 3, backendNodeId: 3, pseudoType: "backdrop", nodeName: "::backdrop" };
   const state = {
     pseudo,
-    root: { nodeId: 10, children: [{ nodeId: 2, backendNodeId: 2, pseudoElements: [pseudo] }] },
+    root: {
+      nodeId: 10,
+      backendNodeId: 10,
+      children: [{ nodeId: 2, backendNodeId: 20, pseudoElements: [pseudo] }],
+    },
     open: [2],
     css: {
       display: "block",
@@ -109,6 +113,12 @@ function protocolFixture(change = () => {}) {
     },
   };
   change(state);
+  if (!state.omitOwner) {
+    const nodes = state.snapshot.documents[0].nodes;
+    nodes.backendNodeId.push(20);
+    nodes.parentIndex.push(-1);
+    if (nodes.nodeType) nodes.nodeType.push(1);
+  }
   const client = {
     send: async (method, params) => {
       state.calls.push([method, params]);
@@ -126,7 +136,10 @@ function protocolFixture(change = () => {}) {
       if (method === "DOM.querySelectorAll") return { nodeIds: state.open };
       if (method === "CSS.getComputedStyleForNode")
         return {
-          computedStyle: Object.entries(state.css).map(([name, value]) => ({ name, value })),
+          computedStyle: [
+            ...Object.entries(state.css).map(([name, value]) => ({ name, value })),
+            ...(state.duplicateStyle ? [{ name: "background-color", value: "rgb(0, 0, 0)" }] : []),
+          ],
         };
       if (method === "DOMSnapshot.captureSnapshot") {
         if (++state.snapshots === state.failSnapshot)
@@ -275,12 +288,12 @@ for (const opaque of [false, true]) {
 }
 function addSkippedCandidate(state) {
   const doc = state.snapshot.documents[0];
-  state.snapshot.strings = ["auto", "none", "visible"];
+  state.snapshot.strings = ["auto", "none", "visible", "0px"];
   doc.nodes.backendNodeId.push(2);
   doc.nodes.parentIndex.push(-1);
   doc.layout.nodeIndex.push(1);
   doc.layout.paintOrders.push(2);
-  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1, 1]);
+  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1]);
   doc.layout.bounds.push([0, 0, 100, 100]);
   return doc;
 }
@@ -305,15 +318,22 @@ for (const [name, corrupt] of [
   ],
 ]) {
   test(`popover fallback rejects ${name}`, async () => {
+    const control = (s) => {
+      addSkippedCandidate(s).layout.bounds[1] = [200, 200, 10, 10];
+    };
+    assert.equal((await protocolFixture(control).verify()).verified_nodes, 1);
     await assert.rejects(
-      protocolFixture((s) => corrupt(addSkippedCandidate(s))).verify,
+      protocolFixture((s) => {
+        control(s);
+        corrupt(s.snapshot.documents[0]);
+      }).verify,
       /occluded/
     );
   });
 }
 for (const failSnapshot of [0, 1]) {
   test(`popover fallback rejects a covering descendant with snapshot failure=${failSnapshot}`, async () => {
-    const { verify } = protocolFixture((s) => {
+    const { state, verify } = protocolFixture((s) => {
       s.failSnapshot = failSnapshot;
       s.ordinary = 2;
       s.model.push({
@@ -331,17 +351,17 @@ for (const failSnapshot of [0, 1]) {
       doc.layout.styles.push([0]);
       doc.layout.bounds.push([10, 10, 40, 40]);
     });
-    await assert.rejects(
-      verify,
-      /occluded|incomplete backdrop hit proof|covered by a positioned descendant/
-    );
+    await assert.rejects(verify, failSnapshot ? /occluded/ : /covered by a positioned descendant/);
+    assert.equal(state.snapshots, failSnapshot ? 1 : 5);
   });
 }
 for (const parents of [[0], [1, 0], [999], [undefined]]) {
   test(`popover fallback rejects malformed ancestry ${JSON.stringify(parents)}`, async () => {
     await assert.rejects(
       protocolFixture((s) => {
-        s.snapshot.documents[0].nodes.parentIndex = parents;
+        const nodes = s.snapshot.documents[0].nodes;
+        nodes.backendNodeId = parents.map((_, index) => index + 1);
+        nodes.parentIndex = parents;
       }).verify,
       /occluded/
     );
@@ -387,7 +407,9 @@ for (const order of [-1, Number.MAX_SAFE_INTEGER + 1]) {
   test(`popover fallback rejects invalid candidate paint order ${order}`, async () => {
     await assert.rejects(
       protocolFixture((s) => {
-        addSkippedCandidate(s).layout.paintOrders[1] = order;
+        const doc = addSkippedCandidate(s);
+        doc.layout.bounds[1] = [200, 200, 10, 10];
+        doc.layout.paintOrders[1] = order;
       }).verify,
       /occluded/
     );
@@ -496,6 +518,12 @@ for (const variant of ["unchanged", "removed", "reparented"]) {
       doc.nodes.nodeType = variant === "removed" ? [1] : [1, 3];
       doc.nodes.parentIndex =
         variant === "removed" ? [-1] : [-1, variant === "reparented" ? -1 : 0];
+      if (variant !== "removed") {
+        doc.layout.nodeIndex.push(1);
+        doc.layout.paintOrders.push(1);
+        doc.layout.bounds.push([10, 10, 40, 40]);
+        doc.layout.styles.push([0]);
+      }
     });
     if (variant === "unchanged") assert.equal((await verify()).verified_nodes, 1);
     else await assert.rejects(verify, /occluded/);
@@ -515,4 +543,188 @@ test("fresh native proof preserves strict partial hits on an identified ordinary
     s.pseudo = { backendNodeId: 3, nodeName: "DIV", nodeType: 1 };
   });
   assert.equal((await verify()).verified_nodes, 1);
+});
+
+for (const [name, mutate] of [
+  [
+    "selector response string",
+    (s) => {
+      s.open = "12";
+    },
+  ],
+  [
+    "contradictory document pseudo",
+    (s) => {
+      s.root.children[0].pseudoElements = [{ ...s.pseudo, nodeName: "::before" }];
+    },
+  ],
+  [
+    "conflicting mask alias",
+    (s) => {
+      s.css["mask-border-source"] = "none";
+      s.css["-webkit-mask-box-image-source"] = "url(image)";
+    },
+  ],
+  [
+    "conflicting image alias",
+    (s) => {
+      s.css["-webkit-mask-image"] = "url(image)";
+    },
+  ],
+]) {
+  test(`sweep native proof rejects ${name}`, async () => {
+    await assert.rejects(protocolFixture(mutate).verify, /occluded/);
+  });
+}
+test("sweep native proof rejects a foreground ancestor", async () => {
+  const { verify } = protocolFixture((s) => {
+    const doc = addSkippedCandidate(s);
+    doc.nodes.parentIndex = [1, -1];
+    doc.layout.paintOrders = [1, 2];
+  });
+  await assert.rejects(verify, /occluded/);
+});
+test("sweep native proof rejects an inserted intermediate ancestor", async () => {
+  const { verify } = protocolFixture((s) => {
+    s.ordinary = 4;
+    s.model.push({ ...s.model[0], index: 1, parentIndex: 0, backendNodeId: 4 });
+    const doc = s.snapshot.documents[0];
+    doc.nodes.backendNodeId = [1, 4, 5];
+    doc.nodes.parentIndex = [-1, 2, 0];
+    doc.layout.nodeIndex = [0, 1, 2];
+    doc.layout.paintOrders = [1, 1, 1];
+    doc.layout.bounds = Array.from({ length: 3 }, () => [10, 10, 40, 40]);
+    doc.layout.styles = [[0], [0], [0]];
+  });
+  await assert.rejects(verify, /occluded/);
+});
+test("sweep native proof rejects text moved inside its unchanged host", async () => {
+  const { verify } = protocolFixture((s) => {
+    const text = s.model[0];
+    text.nodeType = 3;
+    text.parentIndex = 1;
+    s.model.push({ ...text, index: 1, backendNodeId: 2, nodeType: 1, parentIndex: -1 });
+    s.ordinary = 2;
+    const doc = s.snapshot.documents[0];
+    doc.nodes.backendNodeId = [2, 1];
+    doc.nodes.nodeType = [1, 3];
+    doc.nodes.parentIndex = [-1, 0];
+    doc.layout.nodeIndex = [0, 1];
+    doc.layout.paintOrders = [1, 1];
+    doc.layout.bounds = [
+      [10, 10, 40, 40],
+      [75, 75, 10, 10],
+    ];
+    doc.layout.styles = [[0], [0]];
+  });
+  await assert.rejects(verify, /occluded/);
+});
+test(
+  "sweep native backdrop rejects opaque foreground ancestor over negative target",
+  { skip },
+  (t) => {
+    assert.throws(
+      () =>
+        capture(
+          t,
+          html(
+            "",
+            `const wrapper=document.createElement('div');fixture.before(wrapper);wrapper.append(fixture);wrapper.style='position:relative;background:black;pointer-events:none';fixture.style='position:relative;z-index:-1';`
+          ),
+          guards
+        ),
+      /occluded/
+    );
+  }
+);
+
+test("sweep native proof rejects missing selected owner", async () => {
+  await assert.rejects(
+    protocolFixture((s) => {
+      s.omitOwner = true;
+    }).verify,
+    /occluded/
+  );
+});
+test("sweep native proof accepts an unchanged noncovering descendant", async () => {
+  const { verify } = protocolFixture((s) => {
+    s.ordinary = 4;
+    s.model.push({ ...s.model[0], index: 1, parentIndex: 0, backendNodeId: 4 });
+    const doc = s.snapshot.documents[0];
+    doc.nodes.backendNodeId.push(4);
+    doc.nodes.parentIndex.push(0);
+    doc.layout.nodeIndex.push(1);
+    doc.layout.paintOrders.push(1);
+    doc.layout.bounds.push([10, 10, 40, 40]);
+    doc.layout.styles.push([0]);
+  });
+  assert.equal((await verify()).verified_nodes, 1);
+});
+for (const setup of [
+  "cover.textContent='X';cover.style='position:fixed;left:0;top:0;font-size:20px;-webkit-text-stroke:1000px black;pointer-events:none'",
+  "cover.textContent='X';cover.style='position:fixed;left:0;top:0;font-size:20px;text-decoration:underline;text-decoration-thickness:1000px;pointer-events:none'",
+]) {
+  test(`sweep native proof rejects glyph overflow: ${setup}`, { skip }, (t) => {
+    assert.throws(
+      () =>
+        capture(
+          t,
+          html("", `const cover=document.createElement('div');${setup};owner.append(cover);`),
+          guards
+        ),
+      /occluded/
+    );
+  });
+}
+
+for (const [name, mutate] of [
+  [
+    "duplicate computed style",
+    (s) => {
+      s.duplicateStyle = true;
+    },
+  ],
+  [
+    "aliased frontend identity",
+    (s) => {
+      s.root.children[0].nodeId = 3;
+    },
+  ],
+  [
+    "duplicate layout mapping",
+    (s) => {
+      addSkippedCandidate(s).layout.nodeIndex[1] = 0;
+    },
+  ],
+  [
+    "string parent index",
+    (s) => {
+      s.snapshot.documents[0].nodes.parentIndex[0] = "-1";
+    },
+  ],
+]) {
+  test(`sweep native proof rejects ${name}`, async () => {
+    await assert.rejects(protocolFixture(mutate).verify, /occluded/);
+  });
+}
+for (const variant of ["standard-only", "legacy-only", "matching-aliases"]) {
+  test(`sweep native proof accepts unambiguous mask family ${variant}`, async () => {
+    const { verify } = protocolFixture((s) => {
+      if (variant !== "legacy-only") s.css["mask-border-source"] = "none";
+      if (variant === "standard-only") delete s.css["-webkit-mask-box-image-source"];
+      if (variant === "matching-aliases") s.css["-webkit-mask-image"] = "none";
+    });
+    assert.equal((await verify()).verified_nodes, 1);
+  });
+}
+test("native popover recovery preserves visible static text geometry", { skip }, (t) => {
+  assert.equal(
+    capture(t, html(), [
+      {
+        locator: { by: "role-name", value: "statictext:Synthetic modal evidence" },
+        expect: { kind: "visible" },
+      },
+    ]).assertion_passed,
+    true
+  );
 });
