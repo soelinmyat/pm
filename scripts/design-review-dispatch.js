@@ -32,9 +32,12 @@ const {
 } = require("./lib/project-file");
 const { compareRfc3339DateTimes } = require("./lib/iso-time");
 
+const { assertAttemptArtifactPaths } = require("./lib/design-critique-capture-path");
+
 const MAX_INPUT = 4 * 1024 * 1024;
 const MAX_IMAGES = 64 * 1024 * 1024;
-const NAMESPACE = /^\.pm\/dev-sessions\/[a-z0-9-]+\/design-critique(?:\/[a-zA-Z0-9_-]+)+$/;
+const NAMESPACE =
+  /^\.pm\/dev-sessions\/(?!\.\.?(?:\/|$))[a-z0-9._-]+\/design-critique(?:\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+)+$/;
 const REVIEW_RUNTIME = "codex";
 const NO_WRITES = "Read only. Do not write files, change worktree state, or take external action.";
 
@@ -223,6 +226,10 @@ async function reviewInIsolatedDirectory(root, request, correctEnums, executionD
     Object.hasOwn(request, "correct_enums")
   )
     throw new Error("invalid design review dispatch request");
+  assertAttemptArtifactPaths(request.route, [request.captures, output], {
+    round,
+    allowHistorical: false,
+  });
   const packetInput = {
     root,
     perspective,

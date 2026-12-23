@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { loadDevSession } = require("./dev-session-location");
 const { readProjectInput } = require("./project-file");
-const { MAX_RECOVERY_ROUNDS } = require("./scoped-recovery");
+const { immutableCaptureRoute } = require("./design-critique-capture-path");
 
 // Gate names and statuses come from the checker so the writer can never
 // accept a row the checker rejects. Required lazily: the checker is heavy and
@@ -182,20 +182,17 @@ function reviewRowFields(layout) {
 }
 
 function retainedDesignPath(base, relative, basename, report) {
-  const prefix = `${base}/runs/`;
-  const parts = relative.startsWith(prefix) ? relative.slice(prefix.length).split("/") : [];
-  const round = /^round-([1-9][0-9]*)$/.exec(parts[1] || "");
-  const attempt =
-    parts.length === 4 ? /^attempt-[1-9][0-9]{0,5}$/.test(parts[2]) : parts.length === 3;
-  if (
-    !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(parts[0] || "") ||
-    !round ||
-    Number(round[1]) > MAX_RECOVERY_ROUNDS ||
-    !attempt ||
-    parts.at(-1) !== basename
-  )
+  if (!relative.startsWith(`${base}/runs/`) || path.posix.basename(relative) !== basename)
     return false;
-  return !report || (report.run_id === parts[0] && report.rounds === Number(round[1]));
+  try {
+    const namespace = immutableCaptureRoute(`${path.posix.dirname(relative)}/route.json`);
+    return Boolean(
+      namespace &&
+      (!report || (report.run_id === namespace.runId && report.rounds === namespace.round))
+    );
+  } catch {
+    return false;
+  }
 }
 
 // The critique chain is always rerun. A fresh critique is checked at HEAD
@@ -286,7 +283,7 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
       );
     if (
       finalized &&
-      (!/\/attempt-[1-9][0-9]*$/.test(path.posix.dirname(relative)) ||
+      (!/\/attempt-[1-9][0-9]{0,5}$/.test(path.posix.dirname(relative)) ||
         anchor?.outcome !== "passed" ||
         anchor.report?.path !== relative)
     )
@@ -305,6 +302,16 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
   let reportOutcome;
   let retainedReviewReport;
   const reportDirectory = path.posix.dirname(paths.reportPath);
+  const namespace = immutableCaptureRoute(`${reportDirectory}/route.json`);
+  if (namespace?.attempt) {
+    const anchored = anchor?.report?.path === paths.reportPath;
+    if (
+      (session.phase === "design-critique" && namespace.attempt !== session.phase_attempt) ||
+      (anchored && namespace.attempt !== anchor.attempt) ||
+      (session.phase !== "design-critique" && !anchored)
+    )
+      throw gateError("interrupted report must match its recorded Dev attempt");
+  }
   const htmlArtifact = `${reportDirectory}/${finalized ? "report-final.html" : "report.html"}`;
   if (fs.existsSync(path.join(layout.root, paths.reportPath))) {
     const bytes = readProjectInput(layout.root, paths.reportPath, 4 * 1024 * 1024).bytes;
@@ -326,10 +333,7 @@ function designCritiqueRowFields(layout, head, context, evidence, deps, session)
         throw gateError("retained passing Design Critique report binding changed");
       retainedReviewReport = anchor.report;
     }
-    if (
-      /\/attempt-[1-9][0-9]*$/.test(reportDirectory) &&
-      report.human_report?.path !== htmlArtifact
-    )
+    if (namespace?.attempt && report.human_report?.path !== htmlArtifact)
       throw gateError("Design Critique HTML must belong to the selected attempt");
     if (phaseHtmlArtifact && report.human_report?.path !== phaseHtmlArtifact)
       throw gateError(

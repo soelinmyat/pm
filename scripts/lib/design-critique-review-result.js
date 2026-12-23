@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 
+const MAX_EVIDENCE_ROWS = 10_000;
 const REVIEW_ASSURANCE = "workflow-attested-non-cryptographic";
 const SCORE_KEYS = Object.freeze({
   "product-ui": Object.freeze([
@@ -106,7 +107,10 @@ function validateFindings(findings, context, issues) {
     ])
   );
   const evidenceSubjects = new Map(
-    boundedArray(context.captures?.evidence, 2_000).map((item) => [item?.id, item?.subject_id])
+    boundedArray(context.captures?.evidence, MAX_EVIDENCE_ROWS).map((item) => [
+      item?.id,
+      item?.subject_id,
+    ])
   );
   const allowedEvidence = new Set([
     ...boundedArray(context.input?.capture_ids, 200),
@@ -254,6 +258,7 @@ function uniqueSorted(value) {
 }
 
 module.exports = {
+  MAX_EVIDENCE_ROWS,
   RAW_FINDING_FIELDS,
   REVIEW_ASSURANCE,
   SCORE_KEYS,

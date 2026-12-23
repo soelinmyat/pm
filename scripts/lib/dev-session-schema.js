@@ -1595,6 +1595,11 @@ function validateScopedGateEvidence(session, result, errors, memo = null) {
       round = report.review;
       previous = report.prior_report;
     } else {
+      const namespace = require("./design-critique-capture-path").immutableCaptureRoute(
+        `${path.posix.dirname(relative)}/route.json`
+      );
+      if (namespace?.attempt && namespace.attempt !== result.attempt)
+        throw new Error("interrupted report must match its recorded Dev attempt");
       const { checkDesignCritique } = require("../design-critique-check");
       const base = require("../review-target").resolveTrustedBase(
         root,
