@@ -630,7 +630,7 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
 );
 // Directional words need spatial context; correctness and remaining state are not visual detail.
 const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:left|right)(?:-hand)?\s+(?:${FRESH_INTERFACE_TERM.source}|of\b|side\b|edge\b)|\b(?:on|at|to|toward)\s+(?:the|its|their)\s+(?:left|right)\b`,
+  String.raw`\b(?:left|right)(?:-hand)?\s+(?:${FRESH_INTERFACE_TERM.source}|of\b|side\b|edge\b)|\b(?:on|at|to|toward)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(

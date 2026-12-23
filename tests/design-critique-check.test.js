@@ -11692,6 +11692,10 @@ test("Fresh Eyes accepts concrete chevrons and notifications without accepting g
     "the left chevron remains available for opening the member details without changing the saved invitation.",
     "the notification appears to the right of the invitation details and names the member who was invited.",
     "the notification appears on the left of the invitation details and names the member who was invited.",
+    "the navigation icon points right and opens the account settings.",
+    "the navigation icon points left and returns to the account settings.",
+    "the navigation icon faces right and opens the account settings.",
+    "the navigation icon appears at right and opens the account settings.",
   ];
   assert.deepEqual(
     concreteDescriptions.map((text) => inspect(prefix + text)),
