@@ -528,3 +528,5 @@ the effective classification becomes behavioral. The owning
 `review-classification.js` writer validates frozen evidence and records the
 agreement separately. Successor targets recheck that record and still require
 fresh complete Review; genuine decisions and other disagreements remain blocked.
+
+Structured Review retains complete validated findings independently of the optional HTML 7,200-character aggregate prose budget. Per-field, finding-count, evidence, identity, JSON and I/O limits still apply. Validate a mutable structured draft first, then check explicitly requested HTML eligibility and choose its binding before the single final publication. If HTML exceeds its layout budget, publish complete structured JSON and report the HTML layout limit. Do not truncate reviewer findings. HTML structural and browser safeguards, including the 16,000px height limit, remain required.

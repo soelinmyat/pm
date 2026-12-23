@@ -177,3 +177,5 @@ node -e 'const {adjudicationInputEnvelope}=require("'"$PM_PLUGIN_ROOT"'/scripts/
  and the adjudicator's raw JSON reply, unedited, as `round-{N}/adjudication/output.txt`; its `verdicts` must equal the recorded ones. Every decision-required finding needs exactly one verdict. The checker rejects an adjudicator that is a planned reviewer, criteria that differ from the bound acceptance contract, uncited, out-of-range or blank cited criteria, a malformed question, fewer than 2 or more than 4 named options, more than one ADJUDICATION-INPUT line, and missing coverage.
 
 **Done when:** `review-check.js --adjudication round-{N}/adjudication.json` accepts the file and every decision-required finding carries an `adjudication`.
+
+Formal review defaults to structured evidence: no aggregate prose character allocation. Preserve the round finding-count, individual field and evidence limits. The combined HTML layout budget applies only to explicitly requested HTML and never justifies shortening structured findings.
