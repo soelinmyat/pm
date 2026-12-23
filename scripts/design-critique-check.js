@@ -288,6 +288,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.16",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.15"), "1.16.15"])
 );
+// 1.16.17 repairs native popover hit testing without changing evidence format.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.17",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.16"), "1.16.16"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -536,6 +541,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.16",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.15"), "1.16.16"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.17",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.16"), "1.16.17"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2885,6 +2894,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.14",
         "1.16.15",
         "1.16.16",
+        "1.16.17",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
