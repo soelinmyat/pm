@@ -1928,6 +1928,106 @@ function nativeFileLabelTarget(
   };
 }
 
+// Chromium's strict hit test can return a nonpainting native popover backdrop.
+// Prove the exact pseudo-element and its live owner using browser-owned CDP data;
+// author attributes or page JavaScript cannot supply this exception.
+async function nonpaintingPopoverBackdropHit(client, backendNodeId, coordinates) {
+  try {
+    const { node } = await client.send("DOM.describeNode", { backendNodeId });
+    if (node.pseudoType !== "backdrop" || node.nodeName !== "::backdrop") return false;
+    const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
+    const backdrops = [];
+    const visit = (parent) => {
+      for (const pseudo of parent.pseudoElements || []) {
+        if (pseudo.pseudoType === "backdrop") backdrops.push({ parent, pseudo });
+      }
+      for (const child of [...(parent.children || []), ...(parent.shadowRoots || [])]) visit(child);
+    };
+    visit(root);
+    const owners = backdrops.filter(({ pseudo }) => pseudo.backendNodeId === backendNodeId);
+    if (owners.length !== 1) return false;
+    const { parent, pseudo } = owners[0];
+    const { nodeIds } = await client.send("DOM.querySelectorAll", {
+      nodeId: root.nodeId,
+      selector: ":popover-open",
+    });
+    if (!nodeIds.includes(parent.nodeId)) return false;
+    const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
+      nodeId: pseudo.nodeId,
+    });
+    const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
+    // Deliberately recognize only unambiguous native defaults. Unknown colors,
+    // images, masks and effects fail closed, even if they might be transparent.
+    const expected = {
+      display: "block",
+      appearance: "none",
+      "pointer-events": "none",
+      "background-color": "rgba(0, 0, 0, 0)",
+      "background-image": "none",
+      "border-image-source": "none",
+      "box-shadow": "none",
+      "outline-style": "none",
+      filter: "none",
+      "backdrop-filter": "none",
+      "mask-image": "none",
+      "mask-border-source": "none",
+      "mix-blend-mode": "normal",
+      content: "normal",
+    };
+    // Chromium exposes mask-border-source under its legacy property name.
+    if (!css.has("mask-border-source")) {
+      delete expected["mask-border-source"];
+      expected["-webkit-mask-box-image-source"] = "none";
+    }
+    for (const side of ["top", "right", "bottom", "left"]) expected[`border-${side}-width`] = "0px";
+    if (!Object.entries(expected).every(([name, value]) => css.get(name) === value)) return false;
+    const ordinary = await client.send("DOM.getNodeForLocation", {
+      ...coordinates,
+      includeUserAgentShadowDOM: false,
+      ignorePointerEventsNone: false,
+    });
+    // An ordinary hit also skips unrelated pointer-events:none overlays. Never
+    // let this exception hide one beneath the transparent top-layer backdrop.
+    const snapshot = await client.send("DOMSnapshot.captureSnapshot", {
+      computedStyles: ["pointer-events"],
+      includePaintOrder: true,
+    });
+    if (snapshot.documents.length !== 1) return false;
+    const { nodes, layout } = snapshot.documents[0];
+    const hitIndex = nodes.backendNodeId.indexOf(ordinary.backendNodeId);
+    const hitLayout = layout.nodeIndex.indexOf(hitIndex);
+    const hitOrder = layout.paintOrders?.[hitLayout];
+    if (hitIndex < 0 || !Number.isInteger(hitOrder)) return false;
+    const ancestors = new Set();
+    for (let index = hitIndex; index >= 0; index = nodes.parentIndex[index]) ancestors.add(index);
+    for (let i = 0; i < layout.nodeIndex.length; i++) {
+      if (ancestors.has(layout.nodeIndex[i])) continue;
+      if (!Number.isInteger(layout.paintOrders[i])) return false;
+      if (layout.paintOrders[i] < hitOrder) continue;
+      if (snapshot.strings[layout.styles[i]?.[0]] !== "none") continue;
+      const [x, y, width, height] = layout.bounds[i];
+      if (
+        coordinates.x >= x &&
+        coordinates.x < x + width &&
+        coordinates.y >= y &&
+        coordinates.y < y + height
+      )
+        return false;
+    }
+    // DOMSnapshot omits native backdrops. Account for other top-layer owners
+    // separately rather than assuming the strict hit was the only backdrop.
+    for (const other of backdrops) {
+      if (other.pseudo.backendNodeId === backendNodeId) continue;
+      const index = nodes.backendNodeId.indexOf(other.parent.backendNodeId);
+      const order = layout.paintOrders[layout.nodeIndex.indexOf(index)];
+      if (!Number.isInteger(order) || order > hitOrder) return false;
+    }
+    return ordinary;
+  } catch {
+    return false;
+  }
+}
+
 async function verifyAssertionHitTargets(
   client,
   requirements,
@@ -1964,7 +2064,7 @@ async function verifyAssertionHitTargets(
     }));
     const accepted = [];
     for (const point of points) {
-      const hit = await client
+      let hit = await client
         .send("DOM.getNodeForLocation", {
           // CDP takes document coordinates; evidence retains viewport coordinates.
           x: Math.floor(point.x + pageX),
@@ -1979,6 +2079,13 @@ async function verifyAssertionHitTargets(
             `${error.message} (${requirement.label}, x=${point.x}, y=${point.y}, scroll=${pageX},${pageY})`
           );
         });
+      if (!isNodeOrDescendant(hit.backendNodeId, requirement.node, model)) {
+        const ordinary = await nonpaintingPopoverBackdropHit(client, hit.backendNodeId, {
+          x: Math.floor(point.x + pageX),
+          y: Math.floor(point.y + pageY),
+        });
+        if (ordinary) hit = ordinary;
+      }
       // Native hit-testing returns a text node's author element host. Accept
       // that exact host, but never an overlay descended from the same element.
       const textHost = requirement.node.nodeType === 3 ? model[requirement.node.parentIndex] : null;
