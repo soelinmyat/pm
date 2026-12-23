@@ -11702,6 +11702,8 @@ for (const viewport of ["desktop", "narrow"]) {
       "the navigation icon on the right opens the account settings for the selected member.",
       "the left sidebar contains the team name and account settings.",
       "the right panel contains the team name and account settings.",
+      "the account name sits in the left sidebar and identifies the selected member.",
+      "the account name sits within the right panel and identifies the selected member.",
       "the footer lies on the left and contains the account settings for the selected member.",
       "the navigation icon stays on the right and opens the account settings for the selected member.",
       "the navigation icon stays to the right and opens the account settings for the selected member.",
@@ -11741,6 +11743,23 @@ for (const viewport of ["desktop", "narrow"]) {
         inspect(
           metadata +
             "the narrow notification contains the member name and confirms their invitation to the team."
+        ),
+        []
+      );
+    }
+    for (const suffix of [
+      `(${observation.state}, ${viewport})`,
+      `${observation.state} / ${viewport}`,
+      `(${viewport}, ${observation.state})`,
+    ]) {
+      assert.ok(
+        inspect(`The notification helps users complete their intended task ${suffix}.`).some(
+          (issue) => /concrete interface element/.test(issue.message)
+        )
+      );
+      assert.deepEqual(
+        inspect(
+          `The narrow notification contains the member name and confirms their invitation ${suffix}.`
         ),
         []
       );

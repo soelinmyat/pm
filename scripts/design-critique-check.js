@@ -634,7 +634,7 @@ const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
     String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:far|upper|lower)[- ](?:left|right)\b`,
     String.raw`\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b`,
     String.raw`\b(?:on|at)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
-    String.raw`(?:^|[,;.!?]|\band\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
+    String.raw`(?:^|[,;.!?]|\b(?:and|in|within)\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
     String.raw`(?:${FRESH_INTERFACE_TERM.source})\s+(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
     String.raw`\b(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)(?=\s*(?:[,;.!?]|$|\b(?:and|but|of)\b))`,
     String.raw`\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:(?:to|towards?)\s+(?:the\s+)?)?(?:left|right)\b`,
@@ -5357,26 +5357,16 @@ function validateFreshVisualProse(
   const normalized = normalizeText(value);
   // Required capture labels do not describe a visual property of the interface.
   let visualSubstance = normalized.replace(/\bon (?:the )?right track\b/gi, " ");
-  for (const boundary of visualSubstance.matchAll(/[,:;.!?)]/g)) {
-    const prefix = visualSubstance.slice(0, boundary.index + 1);
-    const metadataFreePrefix = metadata.reduce(
-      (text, [, value]) =>
-        value
-          ? text.replace(
-              new RegExp(String.raw`\b${escapeRegex(normalizeText(value))}\b`, "gi"),
-              " "
-            )
-          : text,
-      prefix
+  const metadataTokens = metadata.map(([, value]) => escapeRegex(normalizeText(value || "")));
+  if (metadataTokens.length === 2 && metadataTokens.every(Boolean)) {
+    const [state, viewport] = metadataTokens;
+    visualSubstance = visualSubstance.replace(
+      new RegExp(
+        String.raw`\b(?:${state}\s*[,/]\s*${viewport}|${viewport}\s*[,/]\s*${state})\b`,
+        "gi"
+      ),
+      " "
     );
-    if (FRESH_INTERFACE_TERM.test(metadataFreePrefix)) break;
-    if (
-      metadata.length &&
-      metadata.every(([, value]) => value && containsObservationToken(prefix.toLowerCase(), value))
-    ) {
-      visualSubstance = metadataFreePrefix + visualSubstance.slice(boundary.index + 1);
-      break;
-    }
   }
   for (const [label, value] of metadata) {
     if (!value) continue;
