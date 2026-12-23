@@ -113,7 +113,11 @@ function protocolFixture(change = () => {}) {
     send: async (method, params) => {
       state.calls.push([method, params]);
       if (method === "DOM.getNodeForLocation")
-        return { backendNodeId: params.ignorePointerEventsNone ? 3 : state.ordinary };
+        return {
+          backendNodeId: params.ignorePointerEventsNone
+            ? (state.strictHits?.shift() ?? 3)
+            : state.ordinary,
+        };
       if (method === "DOM.describeNode") return { node: state.pseudo };
       if (method === "DOM.getDocument") return { root: state.root };
       if (method === "DOM.querySelectorAll") return { nodeIds: state.open };
@@ -273,7 +277,7 @@ function addSkippedCandidate(state) {
   doc.nodes.parentIndex.push(-1);
   doc.layout.nodeIndex.push(1);
   doc.layout.paintOrders.push(2);
-  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1]);
+  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1, 1]);
   doc.layout.bounds.push([0, 0, 100, 100]);
   return doc;
 }
@@ -316,7 +320,13 @@ for (const failSnapshot of [0, 1]) {
         backendNodeId: 2,
         styles: { position: "fixed" },
       });
-      s.snapshot.documents[0].nodes.backendNodeId[0] = 2;
+      const doc = s.snapshot.documents[0];
+      doc.nodes.backendNodeId.push(2);
+      doc.nodes.parentIndex.push(0);
+      doc.layout.nodeIndex.push(1);
+      doc.layout.paintOrders.push(2);
+      doc.layout.styles.push([0]);
+      doc.layout.bounds.push([10, 10, 40, 40]);
     });
     await assert.rejects(
       verify,
@@ -334,3 +344,80 @@ for (const parents of [[0], [1, 0], [999], [undefined]]) {
     );
   });
 }
+
+for (const [name, setup] of [
+  [
+    "reflection",
+    "cover.style='position:fixed;left:0;top:-700px;width:1200px;height:700px;background:black;pointer-events:none;-webkit-box-reflect:below 0px'",
+  ],
+  [
+    "hidden filtered parent with visible child",
+    "cover.style='position:fixed;inset:0;visibility:hidden;pointer-events:none;filter:drop-shadow(1100px 0 black)';cover.innerHTML='<div style=\"position:fixed;left:-1100px;top:0;width:1100px;height:700px;visibility:visible;background:black\"></div>'",
+  ],
+  [
+    "inert opaque sibling",
+    "cover.inert=true;cover.style='position:fixed;inset:0;pointer-events:auto;background:black'",
+  ],
+]) {
+  test(`native backdrop recovery rejects ${name}`, { skip }, (t) => {
+    assert.throws(
+      () =>
+        capture(
+          t,
+          html("", `const cover=document.createElement('div');${setup};owner.append(cover);`),
+          guards
+        ),
+      /occluded|incomplete backdrop/
+    );
+  });
+}
+test("popover fallback rejects mixed direct hits and entirely failed backdrop proof", async () => {
+  await assert.rejects(
+    protocolFixture((s) => {
+      s.strictHits = [1, 3, 3, 3, 3];
+      s.css["background-color"] = "rgb(0, 0, 0)";
+    }).verify,
+    /incomplete backdrop/
+  );
+});
+for (const order of [-1, Number.MAX_SAFE_INTEGER + 1]) {
+  test(`popover fallback rejects invalid candidate paint order ${order}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        addSkippedCandidate(s).layout.paintOrders[1] = order;
+      }).verify,
+      /occluded/
+    );
+  });
+}
+test("popover fallback rejects an ancestor without a native backend identity", async () => {
+  await assert.rejects(
+    protocolFixture((s) => {
+      const doc = s.snapshot.documents[0];
+      doc.nodes.parentIndex = [1, -1];
+      doc.layout.nodeIndex.push(1);
+      doc.layout.paintOrders.push(2);
+      doc.layout.styles.push([]);
+      doc.layout.bounds.push([0, 0, 100, 100]);
+    }).verify,
+    /occluded/
+  );
+});
+test("popover fallback rejects fresh reparenting of a former target descendant", async () => {
+  await assert.rejects(
+    protocolFixture((s) => {
+      s.ordinary = 2;
+      s.model.push({ ...s.model[0], index: 1, parentIndex: 0, backendNodeId: 2 });
+      const doc = addSkippedCandidate(s);
+      doc.layout.styles[1] = [0];
+    }).verify,
+    /occluded/
+  );
+});
+test("popover fallback rejects ordinary mismatch before requesting a paint snapshot", async () => {
+  const { state, verify } = protocolFixture((s) => {
+    s.ordinary = 99;
+  });
+  await assert.rejects(verify, /occluded/);
+  assert.equal(state.snapshots, 0);
+});
