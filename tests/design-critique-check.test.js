@@ -11700,6 +11700,9 @@ for (const viewport of ["desktop", "narrow"]) {
       "the navigation icon faces right and opens the account settings.",
       "the navigation icon appears at right and opens the account settings.",
       "the navigation icon on the right opens the account settings for the selected member.",
+      "the left sidebar contains the team name and account settings.",
+      "the right panel contains the team name and account settings.",
+      "the navigation icon occupies the upper-left of the account settings panel.",
       "the right-facing navigation icon opens the account settings for the selected member.",
       "the left-facing chevron opens the account settings for the selected member.",
       "the right-pointing chevron opens the account settings for the selected member.",
@@ -11715,6 +11718,8 @@ for (const viewport of ["desktop", "narrow"]) {
       `For state ${observation.state} and viewport ${viewport}, `,
       `For state: ${observation.state} and viewport: ${viewport}, `,
       `For state (${observation.state}) and viewport (${viewport}), `,
+      `${observation.state} / ${viewport}: `,
+      `(${observation.state}, ${viewport}) `,
     ]) {
       assert.ok(
         inspect(metadata + "the notification helps users complete their intended task.").some(
@@ -11741,6 +11746,8 @@ for (const viewport of ["desktop", "narrow"]) {
       "the notification helps users choose the right message for their intended task.",
       "the notification helps users select the right notification for their intended task.",
       "the notification keeps the team on the right track for the intended task.",
+      "the notification directs users to the right person for help.",
+      "the notification directs users to the right destination for help.",
     ]) {
       assert.ok(
         inspect(prefix + text).some(

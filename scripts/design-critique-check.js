@@ -630,7 +630,13 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
 );
 // Directional words need spatial context; correctness and remaining state are not visual detail.
 const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b|\b(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
+  [
+    String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:far|upper|lower)[- ](?:left|right)\b`,
+    String.raw`\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b`,
+    String.raw`(?:^|[,;.!?]|\band\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
+    String.raw`(?:${FRESH_INTERFACE_TERM.source}|\b(?:is|are|was|were|sits?|appears?|remains?|located|positioned|placed|displayed|shown))\s+(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
+    String.raw`\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:(?:to|towards?)\s+(?:the\s+)?)?(?:left|right)\b`,
+  ].join("|"),
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
@@ -5349,6 +5355,17 @@ function validateFreshVisualProse(
   const normalized = normalizeText(value);
   // Required capture labels do not describe a visual property of the interface.
   let visualSubstance = normalized.replace(/\bon (?:the )?right track\b/gi, " ");
+  for (const boundary of visualSubstance.matchAll(/[,:;.!?)]/g)) {
+    const prefix = visualSubstance.slice(0, boundary.index + 1);
+    if (FRESH_INTERFACE_TERM.test(prefix)) break;
+    if (
+      metadata.length &&
+      metadata.every(([, value]) => value && containsObservationToken(prefix.toLowerCase(), value))
+    ) {
+      visualSubstance = visualSubstance.slice(boundary.index + 1);
+      break;
+    }
+  }
   for (const [label, value] of metadata) {
     if (!value) continue;
     const token = escapeRegex(normalizeText(value));
