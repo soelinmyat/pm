@@ -103,18 +103,24 @@ function protocolFixture(change = () => {}) {
     snapshots: 0,
     calls: [],
     snapshot: {
-      strings: ["auto"],
+      strings: ["auto", "none", "visible", "0px"],
       documents: [
         {
           nodes: { backendNodeId: [1], parentIndex: [-1] },
-          layout: { nodeIndex: [0], paintOrders: [1], styles: [[0]], bounds: [[10, 10, 40, 40]] },
+          layout: {
+            nodeIndex: [0],
+            paintOrders: [1],
+            styles: [[0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]],
+            bounds: [[10, 10, 40, 40]],
+          },
         },
       ],
     },
   };
   change(state);
+  const nodes = state.snapshot.documents[0].nodes;
+  if (!nodes.nodeType) nodes.nodeType = nodes.backendNodeId.map(() => 1);
   if (!state.omitOwner) {
-    const nodes = state.snapshot.documents[0].nodes;
     nodes.backendNodeId.push(20);
     nodes.parentIndex.push(-1);
     if (nodes.nodeType) nodes.nodeType.push(1);
@@ -138,7 +144,9 @@ function protocolFixture(change = () => {}) {
         return {
           computedStyle: [
             ...Object.entries(state.css).map(([name, value]) => ({ name, value })),
-            ...(state.duplicateStyle ? [{ name: "background-color", value: "rgb(0, 0, 0)" }] : []),
+            ...(state.duplicateStyle
+              ? [{ name: "background-color", value: "rgba(0, 0, 0, 0)" }]
+              : []),
           ],
         };
       if (method === "DOMSnapshot.captureSnapshot") {
@@ -293,7 +301,7 @@ function addSkippedCandidate(state) {
   doc.nodes.parentIndex.push(-1);
   doc.layout.nodeIndex.push(1);
   doc.layout.paintOrders.push(2);
-  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1]);
+  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
   doc.layout.bounds.push([0, 0, 100, 100]);
   return doc;
 }
@@ -348,7 +356,7 @@ for (const failSnapshot of [0, 1]) {
       doc.nodes.parentIndex.push(0);
       doc.layout.nodeIndex.push(1);
       doc.layout.paintOrders.push(2);
-      doc.layout.styles.push([0]);
+      doc.layout.styles.push([0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
       doc.layout.bounds.push([10, 10, 40, 40]);
     });
     await assert.rejects(verify, failSnapshot ? /occluded/ : /covered by a positioned descendant/);
@@ -434,7 +442,7 @@ test("popover fallback rejects fresh reparenting of a former target descendant",
       s.ordinary = 2;
       s.model.push({ ...s.model[0], index: 1, parentIndex: 0, backendNodeId: 2 });
       const doc = addSkippedCandidate(s);
-      doc.layout.styles[1] = [0];
+      doc.layout.styles[1] = [0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0];
     }).verify,
     /occluded/
   );
@@ -522,7 +530,7 @@ for (const variant of ["unchanged", "removed", "reparented"]) {
         doc.layout.nodeIndex.push(1);
         doc.layout.paintOrders.push(1);
         doc.layout.bounds.push([10, 10, 40, 40]);
-        doc.layout.styles.push([0]);
+        doc.layout.styles.push([0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
       }
     });
     if (variant === "unchanged") assert.equal((await verify()).verified_nodes, 1);
@@ -594,7 +602,7 @@ test("sweep native proof rejects an inserted intermediate ancestor", async () =>
     doc.layout.nodeIndex = [0, 1, 2];
     doc.layout.paintOrders = [1, 1, 1];
     doc.layout.bounds = Array.from({ length: 3 }, () => [10, 10, 40, 40]);
-    doc.layout.styles = [[0], [0], [0]];
+    doc.layout.styles = Array.from({ length: 3 }, () => [0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
   });
   await assert.rejects(verify, /occluded/);
 });
@@ -615,7 +623,7 @@ test("sweep native proof rejects text moved inside its unchanged host", async ()
       [10, 10, 40, 40],
       [75, 75, 10, 10],
     ];
-    doc.layout.styles = [[0], [0]];
+    doc.layout.styles = Array.from({ length: 2 }, () => [0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
   });
   await assert.rejects(verify, /occluded/);
 });
@@ -656,7 +664,7 @@ test("sweep native proof accepts an unchanged noncovering descendant", async () 
     doc.layout.nodeIndex.push(1);
     doc.layout.paintOrders.push(1);
     doc.layout.bounds.push([10, 10, 40, 40]);
-    doc.layout.styles.push([0]);
+    doc.layout.styles.push([0, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0]);
   });
   assert.equal((await verify()).verified_nodes, 1);
 });
@@ -688,6 +696,7 @@ for (const [name, mutate] of [
     "aliased frontend identity",
     (s) => {
       s.root.children[0].nodeId = 3;
+      s.open = [3];
     },
   ],
   [
@@ -726,5 +735,71 @@ test("native popover recovery preserves visible static text geometry", { skip },
       },
     ]).assertion_passed,
     true
+  );
+});
+
+for (const [name, mutate] of [
+  [
+    "extra bounds row",
+    (s) => {
+      addSkippedCandidate(s).layout.bounds.splice(1, 0, [200, 200, 10, 10]);
+    },
+  ],
+  [
+    "unmatched layout columns",
+    (s) => {
+      const d = addSkippedCandidate(s);
+      d.layout.nodeIndex.pop();
+      d.layout.paintOrders.pop();
+    },
+  ],
+  [
+    "owner disguised as text",
+    (s) => {
+      const d = addSkippedCandidate(s);
+      s.omitOwner = true;
+      d.nodes.backendNodeId[1] = 20;
+      d.nodes.nodeType = [1, 3];
+      d.nodes.parentIndex[1] = 0;
+    },
+  ],
+  [
+    "ordinary hit is not an element",
+    (s) => {
+      s.snapshot.documents[0].nodes.nodeType = [3];
+    },
+  ],
+]) {
+  test(`final sweep rejects ${name}`, async () => {
+    await assert.rejects(protocolFixture(mutate).verify, /occluded/);
+  });
+}
+test("final sweep rejects static foreground ancestor over negative target", { skip }, (t) => {
+  assert.throws(
+    () =>
+      capture(
+        t,
+        html(
+          "",
+          `const wrapper=document.createElement('div');fixture.before(wrapper);wrapper.append(fixture);wrapper.style='background:black;pointer-events:none';fixture.style='position:relative;z-index:-1';`
+        ),
+        guards
+      ),
+    /occluded/
+  );
+});
+
+test("final sweep rejects contradictory secondary backdrop identity", async () => {
+  await assert.rejects(
+    protocolFixture((s) => {
+      s.root.children.push({
+        nodeId: 4,
+        backendNodeId: 4,
+        pseudoElements: [
+          { nodeId: 5, backendNodeId: 5, pseudoType: "before", nodeName: "::backdrop" },
+        ],
+      });
+    }).verify,
+    /occluded/
   );
 });

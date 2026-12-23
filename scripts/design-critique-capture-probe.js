@@ -1966,7 +1966,10 @@ async function nonpaintingPopoverBackdropHit(
       if (!recordIdentity(parent)) return false;
       for (const pseudo of parent.pseudoElements || []) {
         if (!recordIdentity(pseudo)) return false;
-        if (pseudo.pseudoType === "backdrop") backdrops.push({ parent, pseudo, treeRoot });
+        if (pseudo.pseudoType === "backdrop" || pseudo.nodeName === "::backdrop") {
+          if (pseudo.pseudoType !== "backdrop" || pseudo.nodeName !== "::backdrop") return false;
+          backdrops.push({ parent, pseudo, treeRoot });
+        }
       }
       for (const child of parent.children || []) pending.push({ parent: child, treeRoot });
       for (const shadow of parent.shadowRoots || [])
@@ -2045,6 +2048,7 @@ async function nonpaintingPopoverBackdropHit(
       "-webkit-text-stroke-width",
       "text-decoration-line",
       "text-emphasis-style",
+      "z-index",
     ];
     const snapshot = await client.send("DOMSnapshot.captureSnapshot", {
       computedStyles: paintProperties,
@@ -2054,7 +2058,19 @@ async function nonpaintingPopoverBackdropHit(
     const { nodes, layout } = snapshot.documents[0];
     const validOrder = (order) => Number.isSafeInteger(order) && order >= 0;
     if (
+      ![
+        nodes.backendNodeId,
+        nodes.parentIndex,
+        nodes.nodeType,
+        layout.nodeIndex,
+        layout.paintOrders,
+        layout.bounds,
+        layout.styles,
+      ].every(Array.isArray) ||
       nodes.backendNodeId.length !== nodes.parentIndex.length ||
+      nodes.nodeType?.length !== nodes.backendNodeId.length ||
+      layout.bounds?.length !== layout.nodeIndex.length ||
+      layout.styles?.length !== layout.nodeIndex.length ||
       !nodes.parentIndex.every(
         (index) => Number.isInteger(index) && index >= -1 && index < nodes.backendNodeId.length
       ) ||
@@ -2070,11 +2086,12 @@ async function nonpaintingPopoverBackdropHit(
       return false;
     const backendIndices = new Map(nodes.backendNodeId.map((id, index) => [id, index]));
     const layoutIndices = new Map(layout.nodeIndex.map((index, row) => [index, row]));
-    if (!backendIndices.has(parent.backendNodeId)) return false;
+    if (nodes.nodeType[backendIndices.get(parent.backendNodeId)] !== 1) return false;
     const hitIndex = backendIndices.get(ordinary.backendNodeId);
     const hitLayout = layoutIndices.get(hitIndex);
     const hitOrder = layout.paintOrders?.[hitLayout];
-    if (hitIndex < 0 || !validOrder(hitOrder)) return false;
+    if (hitIndex === undefined || nodes.nodeType[hitIndex] !== 1 || !validOrder(hitOrder))
+      return false;
     const containsPoint = (bounds) =>
       Array.isArray(bounds) &&
       bounds.length === 4 &&
@@ -2093,9 +2110,9 @@ async function nonpaintingPopoverBackdropHit(
       return false;
     // A text host is only a proxy for the original, still-attached text node.
     if (textBackendId !== null) {
-      const textIndex = backendIndices.get(textBackendId);
+      const textIndex = assertedIndex;
       if (
-        textIndex < 0 ||
+        textIndex === undefined ||
         nodes.nodeType?.[textIndex] !== 3 ||
         nodes.backendNodeId[nodes.parentIndex[textIndex]] !== targetBackendId
       )
@@ -2126,6 +2143,13 @@ async function nonpaintingPopoverBackdropHit(
       return false;
     for (let i = 0; i < layout.nodeIndex.length; i++) {
       const index = layout.nodeIndex[i];
+      if (ancestors.has(index) && nodes.nodeType[index] === 1) {
+        const zIndex = snapshot.strings[layout.styles[i]?.[paintProperties.indexOf("z-index")]];
+        // Layer paint order cannot resolve a negative descendant behind an
+        // in-flow ancestor background. Do not authorize that ambiguity.
+        if (zIndex !== "auto" && (typeof zIndex !== "string" || !/^\d+$/.test(zIndex)))
+          return false;
+      }
       if (
         (ancestors.has(index) && layout.paintOrders[i] <= hitOrder) ||
         (nodes.nodeType?.[index] === 3 && nodes.parentIndex[index] === hitIndex)
@@ -2156,6 +2180,7 @@ async function nonpaintingPopoverBackdropHit(
       if (
         paintProperties
           .slice(2)
+          .filter((name) => name !== "z-index")
           .some((name) =>
             name === "outline-style"
               ? !["none", "hidden"].includes(paint[name])
