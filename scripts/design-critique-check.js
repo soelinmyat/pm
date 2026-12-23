@@ -628,10 +628,11 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
   String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|left|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|right|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
   "i"
 );
-// Additional interface nouns need a bounded visual cue even in answers. These
+// Additional observation nouns need a bounded visual cue. These
 // cues exclude ambiguous left/right and every routed state/viewport label;
 // metadata alone therefore cannot admit the new vocabulary. Keep the legacy
 // predicate unchanged instead of attempting to parse arbitrary English.
+// First impressions and answers retain only the baseline vocabulary.
 const FRESH_ADDITIONAL_INTERFACE_TERM = /\b(?:chevrons?|notifications?)\b/i;
 const FRESH_ADDITIONAL_VISUAL_DETAIL_TERM =
   /\b(?:above|below|beneath|beside|blue|bold|cropped|gray|green|grey|misaligned|red|separated|truncated|whitespace)\b/i;
@@ -5343,7 +5344,7 @@ function validateFreshVisualProse(
   value,
   label,
   issues,
-  { minimumBytes, requireVisualDetail, pdfDocument = false, additionalSubstance = value }
+  { minimumBytes, requireVisualDetail, pdfDocument = false, additionalSubstance = "" }
 ) {
   const normalized = normalizeText(value);
   const legacyVisualProse =

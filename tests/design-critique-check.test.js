@@ -11789,6 +11789,47 @@ test("Fresh Eyes additional vocabulary requires detail outside exact capture met
   }
 });
 
+test("Fresh Eyes vocabulary extension leaves first impressions and answers at baseline", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const oldId = original.result.observations[0].capture_id;
+  const renamed = (value) =>
+    JSON.parse(JSON.stringify(value).split(oldId).join("capture-blue-notification"));
+  const fresh = renamed(original);
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  for (const field of ["first_impression", "purpose", "visual_focus", "inconsistencies"]) {
+    for (const description of [
+      "In capture-blue-notification everyone can easily complete their intended task without any confusion.",
+      "The blue notification appears above the invitation details and names the member who was invited.",
+    ]) {
+      const result = structuredClone(fresh.result);
+      const expectedPath =
+        field === "first_impression"
+          ? `review.result.${field}`
+          : `review.result.answers.${field}.text`;
+      if (field === "first_impression") result.first_impression = description;
+      else result.answers[field].text = description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      const issues = inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route: fixture.route,
+        captures: renamed(fixture.captures),
+        input: fresh.input,
+      }).issues;
+      assert.ok(
+        issues.some(
+          (issue) => issue.path === expectedPath && /concrete interface element/.test(issue.message)
+        ),
+        field
+      );
+    }
+  }
+});
+
 test("previous Design prompts require the exact frozen report anchor for current certification", (t) => {
   const fixture = makeFixture();
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
