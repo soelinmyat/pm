@@ -5929,11 +5929,7 @@ function recertificationReleaseFixture(version, consumerVersion = "1.14.24") {
   fixture.producerVersionByCapture = Object.fromEntries(
     fixture.captures.captures.map((capture) => [capture.id, version])
   );
-  const refresh = () => {
-    refreshTrustedCaptureObservations(fixture);
-    rewrite(fixture.root, fixture.capturesPath, fixture.captures);
-    fixture.report.captures = binding(fixture.root, fixture.capturesPath);
-    rewriteReportAndHtml(fixture);
+  const rewriteProducerVersion = () => {
     const html = path.join(fixture.root, fixture.report.human_report.path);
     fs.writeFileSync(
       html,
@@ -5941,6 +5937,13 @@ function recertificationReleaseFixture(version, consumerVersion = "1.14.24") {
         .readFileSync(html, "utf8")
         .replace(`"version":"${PLUGIN_VERSION}"`, `"version":"${version}"`)
     );
+  };
+  const refresh = () => {
+    refreshTrustedCaptureObservations(fixture);
+    rewrite(fixture.root, fixture.capturesPath, fixture.captures);
+    fixture.report.captures = binding(fixture.root, fixture.capturesPath);
+    rewriteReportAndHtml(fixture);
+    rewriteProducerVersion();
   };
   refresh();
   const checker = checkerAtCaptureTimeVersion(consumerVersion);
@@ -5955,7 +5958,7 @@ function recertificationReleaseFixture(version, consumerVersion = "1.14.24") {
       verifyBrowser: false,
       ...options,
     });
-  return { fixture, refresh, run };
+  return { fixture, refresh, run, rewriteProducerVersion };
 }
 
 for (const version of ["1.14.37", "1.14.38"]) {
@@ -12934,3 +12937,48 @@ test("discovery packet and checker reject aliased attempt payload paths", (t) =>
       );
     }
 });
+
+for (const version of ["1.16.15", "1.16.16", "1.16.17", "1.16.18"]) {
+  for (const proof of ["ordinary", "sparse", "file-label"]) {
+    test(`popover-hit release preserves supported native producer ${version}/${proof}`, (t) => {
+      const { fixture, refresh, run, rewriteProducerVersion } = recertificationReleaseFixture(
+        version,
+        "1.16.17"
+      );
+      t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+      if (proof === "sparse") {
+        fixture.nativeStateProof = "sparse-static";
+        addRequiredStateCapture(fixture, "empty", sparseLoadingPixels(true));
+      } else if (proof === "file-label") {
+        fixture.nativeFocusProof = "file-label";
+        addRequiredStateCapture(fixture, "keyboard", validPng(1440, 1000, 0, 0, null, 1, true));
+      }
+      fixture.producerVersionByCapture = Object.fromEntries(
+        fixture.captures.captures.map((capture) => [capture.id, version])
+      );
+      refresh();
+      if (proof === "file-label") {
+        const fresh = fixture.reviews.rounds[0].reviews.find(
+          (row) => row.perspective === "fresh-eyes"
+        );
+        fresh.result.observations.find(
+          (row) => row.capture_id === "capture-ui-keyboard"
+        ).observation =
+          "The keyboard state at the desktop viewport shows a thin mint rectangle around the upload control at the upper left of the dark blue header; the wide white card remains centered below.";
+        attachReviewReceipt(fixture.root, fresh, 1);
+        rewriteReviewsAndReport(fixture);
+        rewriteProducerVersion();
+      }
+      const files = [
+        fixture.capturesPath,
+        ...fixture.captures.captures.map((c) => c.observation.path),
+      ];
+      const before = files.map((file) => fs.readFileSync(path.join(fixture.root, file)));
+      const result = run();
+      assert.equal(result.ok, version !== "1.16.18", JSON.stringify(result.issues));
+      files.forEach((file, index) =>
+        assert.deepEqual(fs.readFileSync(path.join(fixture.root, file)), before[index])
+      );
+    });
+  }
+}

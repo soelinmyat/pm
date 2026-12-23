@@ -1928,6 +1928,295 @@ function nativeFileLabelTarget(
   };
 }
 
+// Chromium's strict hit test can return a nonpainting native popover backdrop.
+// Prove the exact pseudo-element and its live owner using browser-owned CDP data;
+// author attributes or page JavaScript cannot supply this exception.
+async function nonpaintingPopoverBackdropHit(
+  client,
+  backendNodeId,
+  coordinates,
+  matchesHit,
+  targetBackendId,
+  textBackendId,
+  model
+) {
+  try {
+    const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
+    const backdrops = [];
+    const pending = [{ parent: root, treeRoot: root.nodeId }];
+    let visited = 0;
+    const frontendIds = new Set();
+    const backendIds = new Set();
+    const validId = (id) => Number.isSafeInteger(id) && id > 0;
+    const recordIdentity = (node) => {
+      if (
+        !validId(node.nodeId) ||
+        !validId(node.backendNodeId) ||
+        frontendIds.has(node.nodeId) ||
+        backendIds.has(node.backendNodeId)
+      )
+        return false;
+      frontendIds.add(node.nodeId);
+      backendIds.add(node.backendNodeId);
+      return true;
+    };
+    while (pending.length) {
+      if (++visited > 50_000) return false;
+      const { parent, treeRoot } = pending.pop();
+      if (!recordIdentity(parent)) return false;
+      for (const pseudo of parent.pseudoElements || []) {
+        if (!recordIdentity(pseudo)) return false;
+        if (pseudo.pseudoType === "backdrop" || pseudo.nodeName === "::backdrop") {
+          if (pseudo.pseudoType !== "backdrop" || pseudo.nodeName !== "::backdrop") return false;
+          backdrops.push({ parent, pseudo, treeRoot });
+        }
+      }
+      for (const child of parent.children || []) pending.push({ parent: child, treeRoot });
+      for (const shadow of parent.shadowRoots || [])
+        pending.push({ parent: shadow, treeRoot: shadow.nodeId });
+    }
+    const owners = backdrops.filter(({ pseudo }) => pseudo.backendNodeId === backendNodeId);
+    if (owners.length !== 1) return false;
+    const { parent, pseudo, treeRoot } = owners[0];
+    if (pseudo.nodeName !== "::backdrop") return false;
+    const { nodeIds } = await client.send("DOM.querySelectorAll", {
+      nodeId: treeRoot,
+      selector: ":popover-open",
+    });
+    if (
+      !Array.isArray(nodeIds) ||
+      !nodeIds.every(validId) ||
+      new Set(nodeIds).size !== nodeIds.length ||
+      !nodeIds.includes(parent.nodeId)
+    )
+      return false;
+    const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
+      nodeId: pseudo.nodeId,
+    });
+    const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
+    if (css.size !== computedStyle.length) return false;
+    for (const alias of [
+      "mask-border-source",
+      "-webkit-mask-box-image-source",
+      "-webkit-mask-image",
+    ]) {
+      if (css.has(alias) && css.get(alias) !== "none") return false;
+    }
+    // Deliberately recognize only unambiguous native defaults. Unknown colors,
+    // images, masks and effects fail closed, even if they might be transparent.
+    const expected = {
+      display: "block",
+      appearance: "none",
+      "pointer-events": "none",
+      "background-color": "rgba(0, 0, 0, 0)",
+      "background-image": "none",
+      "border-image-source": "none",
+      "box-shadow": "none",
+      "outline-style": "none",
+      filter: "none",
+      "backdrop-filter": "none",
+      "mask-image": "none",
+      "mask-border-source": "none",
+      "mix-blend-mode": "normal",
+      content: "normal",
+    };
+    // Chromium exposes mask-border-source under its legacy property name.
+    if (!css.has("mask-border-source")) {
+      delete expected["mask-border-source"];
+      expected["-webkit-mask-box-image-source"] = "none";
+    }
+    for (const side of ["top", "right", "bottom", "left"]) expected[`border-${side}-width`] = "0px";
+    if (!Object.entries(expected).every(([name, value]) => css.get(name) === value)) return false;
+    const ordinary = await client.send("DOM.getNodeForLocation", {
+      ...coordinates,
+      includeUserAgentShadowDOM: false,
+      ignorePointerEventsNone: false,
+    });
+    if (!matchesHit(ordinary.backendNodeId)) return false;
+    // An ordinary hit also skips unrelated pointer-events:none or inert overlays. Never
+    // let this exception hide one beneath the transparent top-layer backdrop.
+    const paintProperties = [
+      "pointer-events",
+      "visibility",
+      "box-shadow",
+      "outline-style",
+      "filter",
+      "text-shadow",
+      "backdrop-filter",
+      "border-image-source",
+      "-webkit-box-reflect",
+      "-webkit-text-stroke-width",
+      "text-decoration-line",
+      "text-emphasis-style",
+      "z-index",
+    ];
+    const snapshot = await client.send("DOMSnapshot.captureSnapshot", {
+      computedStyles: paintProperties,
+      includePaintOrder: true,
+    });
+    if (snapshot.documents.length !== 1) return false;
+    const { nodes, layout } = snapshot.documents[0];
+    const validOrder = (order) => Number.isSafeInteger(order) && order >= 0;
+    if (
+      ![
+        nodes.backendNodeId,
+        nodes.parentIndex,
+        nodes.nodeType,
+        layout.nodeIndex,
+        layout.paintOrders,
+        layout.bounds,
+        layout.styles,
+      ].every(Array.isArray) ||
+      nodes.backendNodeId.length !== nodes.parentIndex.length ||
+      nodes.nodeType?.length !== nodes.backendNodeId.length ||
+      layout.bounds?.length !== layout.nodeIndex.length ||
+      layout.styles?.length !== layout.nodeIndex.length ||
+      !nodes.parentIndex.every(
+        (index) => Number.isInteger(index) && index >= -1 && index < nodes.backendNodeId.length
+      ) ||
+      new Set(layout.nodeIndex).size !== layout.nodeIndex.length ||
+      !nodes.backendNodeId.every((id) => Number.isSafeInteger(id) && id > 0) ||
+      new Set(nodes.backendNodeId).size !== nodes.backendNodeId.length ||
+      layout.paintOrders?.length !== layout.nodeIndex.length ||
+      !layout.paintOrders.every(validOrder) ||
+      !layout.nodeIndex.every(
+        (index) => Number.isInteger(index) && index >= 0 && index < nodes.backendNodeId.length
+      )
+    )
+      return false;
+    const backendIndices = new Map(nodes.backendNodeId.map((id, index) => [id, index]));
+    const layoutIndices = new Map(layout.nodeIndex.map((index, row) => [index, row]));
+    if (nodes.nodeType[backendIndices.get(parent.backendNodeId)] !== 1) return false;
+    const hitIndex = backendIndices.get(ordinary.backendNodeId);
+    const hitLayout = layoutIndices.get(hitIndex);
+    const hitOrder = layout.paintOrders?.[hitLayout];
+    if (hitIndex === undefined || nodes.nodeType[hitIndex] !== 1 || !validOrder(hitOrder))
+      return false;
+    const containsPoint = (bounds) =>
+      Array.isArray(bounds) &&
+      bounds.length === 4 &&
+      bounds.every(Number.isFinite) &&
+      bounds[2] > 0 &&
+      bounds[3] > 0 &&
+      coordinates.x >= bounds[0] &&
+      coordinates.x < bounds[0] + bounds[2] &&
+      coordinates.y >= bounds[1] &&
+      coordinates.y < bounds[1] + bounds[3];
+    const assertedIndex = backendIndices.get(textBackendId ?? targetBackendId);
+    if (
+      !containsPoint(layout.bounds[hitLayout]) ||
+      !containsPoint(layout.bounds[layoutIndices.get(assertedIndex)])
+    )
+      return false;
+    // A text host is only a proxy for the original, still-attached text node.
+    if (textBackendId !== null) {
+      const textIndex = assertedIndex;
+      if (
+        textIndex === undefined ||
+        nodes.nodeType?.[textIndex] !== 3 ||
+        nodes.backendNodeId[nodes.parentIndex[textIndex]] !== targetBackendId
+      )
+        return false;
+    }
+    const ancestors = new Set();
+    for (let index = hitIndex; index !== -1; index = nodes.parentIndex[index]) {
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= nodes.parentIndex.length ||
+        ancestors.has(index)
+      )
+        return false;
+      ancestors.add(index);
+    }
+    const freshChain = [...ancestors].map((index) => nodes.backendNodeId[index]);
+    const targetPosition = freshChain.indexOf(targetBackendId);
+    const originalTarget = model.find((node) => node.backendNodeId === targetBackendId);
+    if (targetPosition < 0 || !originalTarget) return false;
+    const originalChain = [
+      ...descendantChain(ordinary.backendNodeId, originalTarget, model).map(
+        (node) => node.backendNodeId
+      ),
+      targetBackendId,
+    ];
+    if (JSON.stringify(freshChain.slice(0, targetPosition + 1)) !== JSON.stringify(originalChain))
+      return false;
+    for (let i = 0; i < layout.nodeIndex.length; i++) {
+      const index = layout.nodeIndex[i];
+      if (ancestors.has(index) && nodes.nodeType[index] === 1) {
+        const zIndex = snapshot.strings[layout.styles[i]?.[paintProperties.indexOf("z-index")]];
+        // Layer paint order cannot resolve a negative descendant behind an
+        // in-flow ancestor background. Do not authorize that ambiguity.
+        if (zIndex !== "auto" && (typeof zIndex !== "string" || !/^\d+$/.test(zIndex)))
+          return false;
+      }
+      if (
+        (ancestors.has(index) && layout.paintOrders[i] <= hitOrder) ||
+        (nodes.nodeType?.[index] === 3 && nodes.parentIndex[index] === hitIndex)
+      )
+        continue;
+      if (layout.paintOrders[i] < hitOrder) continue;
+      const indices = layout.styles[i];
+      if (
+        !Array.isArray(indices) ||
+        !indices.every(
+          (index) => Number.isInteger(index) && index >= 0 && index < snapshot.strings.length
+        )
+      )
+        return false;
+      const values = indices.map((index) => snapshot.strings[index]);
+      if (
+        values.length !== paintProperties.length ||
+        values.some((value) => typeof value !== "string" || !value)
+      )
+        return false;
+      const paint = Object.fromEntries(paintProperties.map((name, index) => [name, values[index]]));
+      if (
+        !["auto", "none"].includes(paint["pointer-events"]) ||
+        !["visible", "hidden", "collapse"].includes(paint.visibility)
+      )
+        return false;
+      // Unsupported overflow paint remains conservative even outside layout bounds.
+      if (
+        paintProperties
+          .slice(2)
+          .filter((name) => name !== "z-index")
+          .some((name) =>
+            name === "outline-style"
+              ? !["none", "hidden"].includes(paint[name])
+              : name === "-webkit-text-stroke-width"
+                ? paint[name] !== "0px"
+                : paint[name] !== "none"
+          )
+      )
+        return false;
+      if (paint.visibility !== "visible") continue;
+      const bounds = layout.bounds[i];
+      if (bounds?.length !== 4 || !bounds.every(Number.isFinite) || bounds[2] < 0 || bounds[3] < 0)
+        return false;
+      const [x, y, width, height] = bounds;
+      if (
+        coordinates.x >= x &&
+        coordinates.x < x + width &&
+        coordinates.y >= y &&
+        coordinates.y < y + height
+      )
+        return false;
+    }
+    // DOMSnapshot omits native backdrops. Account for other top-layer owners
+    // separately rather than assuming the strict hit was the only backdrop.
+    for (const other of backdrops) {
+      if (other.pseudo.backendNodeId === backendNodeId) continue;
+      const index = backendIndices.get(other.parent.backendNodeId);
+      const order = layout.paintOrders[layoutIndices.get(index)];
+      if (!validOrder(order) || order > hitOrder) return false;
+    }
+    return ordinary;
+  } catch {
+    return false;
+  }
+}
+
 async function verifyAssertionHitTargets(
   client,
   requirements,
@@ -1962,9 +2251,22 @@ async function verifyAssertionHitTargets(
       x: Math.floor(intersection.left + width * xRatio - pageX),
       y: Math.floor(intersection.top + height * yRatio - pageY),
     }));
+    // Native hit-testing returns a text node's author element host.
+    const textHost = requirement.node.nodeType === 3 ? model[requirement.node.parentIndex] : null;
+    const matchesHit = (backendNodeId) =>
+      (textHost?.nodeType === 1 && backendNodeId === textHost.backendNodeId) ||
+      isNodeOrDescendant(backendNodeId, requirement.node, model);
     const accepted = [];
-    for (const point of points) {
-      const hit = await client
+    let encounteredBackdrop = false;
+    const rejectBackdrop = () => {
+      throw new Error(
+        accepted.length === 0
+          ? `${requirement.label} is fully occluded`
+          : `${requirement.label} has incomplete backdrop hit proof`
+      );
+    };
+    for (const [pointIndex, point] of points.entries()) {
+      let hit = await client
         .send("DOM.getNodeForLocation", {
           // CDP takes document coordinates; evidence retains viewport coordinates.
           x: Math.floor(point.x + pageX),
@@ -1979,12 +2281,42 @@ async function verifyAssertionHitTargets(
             `${error.message} (${requirement.label}, x=${point.x}, y=${point.y}, scroll=${pageX},${pageY})`
           );
         });
-      // Native hit-testing returns a text node's author element host. Accept
-      // that exact host, but never an overlay descended from the same element.
-      const textHost = requirement.node.nodeType === 3 ? model[requirement.node.parentIndex] : null;
-      const textHostHit = textHost?.nodeType === 1 && hit.backendNodeId === textHost.backendNodeId;
-      if (textHostHit || isNodeOrDescendant(hit.backendNodeId, requirement.node, model))
-        accepted.push({ ...point, backend_node_id: hit.backendNodeId });
+      let acceptedHit = matchesHit(hit.backendNodeId);
+      if (!acceptedHit) {
+        const described = await client
+          .send("DOM.describeNode", { backendNodeId: hit.backendNodeId })
+          .catch(() => null);
+        const node = described?.node;
+        if (
+          !node ||
+          node.backendNodeId !== hit.backendNodeId ||
+          typeof node.nodeName !== "string" ||
+          !node.nodeName
+        )
+          rejectBackdrop();
+        if (node.pseudoType === "backdrop" || node.nodeName === "::backdrop") {
+          if (!encounteredBackdrop && accepted.length !== pointIndex) rejectBackdrop();
+          encounteredBackdrop = true;
+          if (node.pseudoType !== "backdrop" || node.nodeName !== "::backdrop") rejectBackdrop();
+          const ordinary = await nonpaintingPopoverBackdropHit(
+            client,
+            hit.backendNodeId,
+            {
+              x: Math.floor(point.x + pageX),
+              y: Math.floor(point.y + pageY),
+            },
+            matchesHit,
+            textHost?.backendNodeId || requirement.node.backendNodeId,
+            textHost ? requirement.node.backendNodeId : null,
+            model
+          );
+          if (!ordinary) rejectBackdrop();
+          hit = ordinary;
+          acceptedHit = true;
+        }
+      }
+      if (encounteredBackdrop && !acceptedHit) rejectBackdrop();
+      if (acceptedHit) accepted.push({ ...point, backend_node_id: hit.backendNodeId });
     }
     if (accepted.length === 0) throw new Error(`${requirement.label} is fully occluded`);
     if (requirement.label === "state marker" && accepted.length === points.length) {
