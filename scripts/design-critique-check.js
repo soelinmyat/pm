@@ -293,7 +293,7 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.17",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.16"), "1.16.16"])
 );
-// 1.16.18 expands Fresh Eyes vocabulary; capture and prompt formats are unchanged.
+// 1.16.18 repairs QA history recording without changing native evidence format.
 COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.18",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.17"), "1.16.17"])

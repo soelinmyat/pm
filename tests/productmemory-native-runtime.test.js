@@ -451,7 +451,7 @@ for (const operation of ["recertifyEvidence", "recordNonPassingQaCandidate"]) {
       runtime[operation](initialized.session_path, input),
       operation === "recertifyEvidence"
         ? /cannot recertify missing evidence for qa/
-        : /non-passing QA candidates can only be recorded/
+        : /non-passing QA candidates require an active post-QA phase or retained design-reopen history/
     );
     f.workflow.owner_id++;
     const callsBefore = f.calls.length;

@@ -221,6 +221,7 @@ function checkQaReport(options) {
       session: options.session,
       qaCandidate: options.qaCandidate,
       qaHistoryAnchor: options.qaHistoryAnchor === true,
+      requireCoverageIdentity: options.requireCoverageIdentity === true,
       reportSha256: digest(bytes),
     })
   );
@@ -372,6 +373,21 @@ function validateQaReport(report, options = {}) {
     retained = validateRetainedEvidence(report, options.evidenceRoot, issues);
   }
   if (diagnosticsCapped(issues)) return issues;
+  if (options.requireCoverageIdentity && object(options.session)) {
+    // Historical failure admission binds scope, without requiring assertions
+    // to pass or treating the old report as certification of current source.
+    for (const [field, targets] of [
+      ["acceptance_criteria", options.session.task?.acceptance_criteria || []],
+      ["critical_states", sessionCriticalStates(options.session)],
+    ]) {
+      validateCoverageIdentity(
+        report.coverage?.[field],
+        targets,
+        `report.coverage.${field}`,
+        issues
+      );
+    }
+  }
   validateSessionCoverage(report, options.session, receipts, retained, issues);
   if (diagnosticsCapped(issues)) return issues;
   validateReverifyEvidence(report, retained, issues);
@@ -1259,15 +1275,7 @@ function sessionCriticalStates(session) {
   return states;
 }
 
-function validateExactCoverage(
-  rows,
-  expectedTargets,
-  at,
-  assertions,
-  enforceAssertions,
-  requiredReceiptKind,
-  issues
-) {
+function validateCoverageIdentity(rows, expectedTargets, at, issues) {
   if (!Array.isArray(rows)) return;
   if (rows.length !== expectedTargets.length) {
     add(issues, at, `must contain exactly ${expectedTargets.length} session-bound rows`);
@@ -1278,6 +1286,23 @@ function validateExactCoverage(
     if (row.index !== index || row.target !== target) {
       add(issues, `${at}[${index}]`, "must match the exact session target at this index");
     }
+  }
+}
+
+function validateExactCoverage(
+  rows,
+  expectedTargets,
+  at,
+  assertions,
+  enforceAssertions,
+  requiredReceiptKind,
+  issues
+) {
+  validateCoverageIdentity(rows, expectedTargets, at, issues);
+  if (!Array.isArray(rows)) return;
+  for (const [index] of boundedEntries(expectedTargets, MAX_ASSERTION_RESULTS)) {
+    const row = rows[index];
+    if (!object(row)) continue;
     if (!Array.isArray(row.assertion_ids) || row.assertion_ids.length === 0) {
       add(issues, `${at}[${index}].assertion_ids`, "must bind at least one current-run assertion");
       continue;
