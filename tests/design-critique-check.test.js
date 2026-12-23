@@ -11705,6 +11705,7 @@ for (const viewport of ["desktop", "narrow"]) {
       "the right-pointing chevron opens the account settings for the selected member.",
       "the left-pointing navigation icon opens the account settings for the selected member.",
       "the narrow notification contains the member name and confirms their invitation to the team.",
+      "the blue audio clip on the right track sits below the timeline header without overlapping the red playback marker.",
     ];
     assert.deepEqual(
       concreteDescriptions.map((text) => inspect(prefix + text)),

@@ -634,7 +634,7 @@ const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
-  String.raw`(?:\bon (?:the )?right track\b|\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
+  String.raw`(?:\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
   "i"
 );
 const RECONCILIATION_AGREEMENTS = new Set(["single-source", "aligned", "disputed"]);
@@ -5348,7 +5348,7 @@ function validateFreshVisualProse(
 ) {
   const normalized = normalizeText(value);
   // Required capture labels do not describe a visual property of the interface.
-  let visualSubstance = normalized;
+  let visualSubstance = normalized.replace(/\bon (?:the )?right track\b/gi, " ");
   for (const [label, value] of metadata) {
     if (!value) continue;
     const token = escapeRegex(normalizeText(value));
