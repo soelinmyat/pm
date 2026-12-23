@@ -5376,11 +5376,15 @@ function freshObservationSubstanceKey(value, observation, coverage, longestFirst
     observation.viewport,
     coverage?.id,
   ].map((token) => normalizeText(String(token || "")).toLowerCase());
-  // Only the vocabulary extension needs overlap-safe metadata removal.
+  // Only the vocabulary extension needs whole-token, overlap-safe metadata removal.
   // Keep the legacy duplicate-substance key in its original removal order.
   if (longestFirst) tokens.sort((a, b) => b.length - a.length);
   for (const candidate of tokens) {
-    if (candidate) normalized = normalized.replace(new RegExp(escapeRegex(candidate), "g"), " ");
+    if (!candidate) continue;
+    const pattern = longestFirst
+      ? `(?<![\\p{L}\\p{N}_-])${escapeRegex(candidate)}(?![\\p{L}\\p{N}_-])`
+      : escapeRegex(candidate);
+    normalized = normalized.replace(new RegExp(pattern, longestFirst ? "gu" : "g"), " ");
   }
   return normalized
     .replace(/\b(?:capture|coverage|state|viewport)\b/g, " ")

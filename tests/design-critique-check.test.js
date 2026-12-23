@@ -11834,6 +11834,51 @@ test("Fresh Eyes additional vocabulary removes overlapping exact metadata identi
   }
 });
 
+test("Fresh Eyes additional vocabulary does not manufacture color by removing metadata inside words", (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const original = fixture.reviews.rounds[0].reviews.find(
+    (row) => row.perspective === "fresh-eyes"
+  );
+  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+  for (const captureId of ["print", "other"]) {
+    const oldCaptureId = original.result.observations[0].capture_id;
+    const oldCoverageId = original.result.observations[0].coverage_id;
+    const id = "ui-primary";
+    const renamed = (value) =>
+      JSON.parse(JSON.stringify(value), (_key, item) =>
+        item === oldCaptureId ? captureId : item === oldCoverageId ? id : item
+      );
+    const fresh = renamed(original);
+    const route = renamed(fixture.route);
+    const captures = renamed(fixture.captures);
+    const observation = fresh.result.observations[0];
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
+    const inspect = (description) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = prefix + description;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route,
+        captures,
+        input: fresh.input,
+      }).issues;
+    };
+    assert.ok(
+      inspect(
+        "the notification helps everyone understand the blueprint for the intended task."
+      ).some((issue) => /concrete interface element/.test(issue.message)),
+      captureId
+    );
+    assert.deepEqual(
+      inspect("shows the blue notification naming the member above the invitation details."),
+      []
+    );
+  }
+});
+
 test("Fresh Eyes vocabulary extension leaves first impressions and answers at baseline", (t) => {
   const fixture = makeFixture();
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
