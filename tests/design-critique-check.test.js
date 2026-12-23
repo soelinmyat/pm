@@ -11688,16 +11688,23 @@ test("Fresh Eyes accepts concrete chevrons and notifications without accepting g
   const concreteDescriptions = [
     "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
     "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
+    "the right chevron remains available for opening the member details without changing the saved invitation.",
+    "the left chevron remains available for opening the member details without changing the saved invitation.",
+    "the notification appears to the right of the invitation details and names the member who was invited.",
+    "the notification appears on the left of the invitation details and names the member who was invited.",
   ];
   assert.deepEqual(
     concreteDescriptions.map((text) => inspect(prefix + text)),
-    [[], []]
+    concreteDescriptions.map(() => [])
   );
   for (const text of [
     "the presentation has enough space above and below everything for the intended task.",
     "the chevron and notification communicate the intended task to everyone using this experience.",
     "the blue notification looks good above the chevron and was inspected directly.",
     "the blue notification with clear purpose shows current rendered evidence above the chevron.",
+    "the notification communicates the right information to everyone using this experience.",
+    "the notification helps everyone understand the right thing to do.",
+    "the notification has left everyone with enough information to complete the intended task.",
   ]) {
     assert.ok(
       inspect(prefix + text).some(

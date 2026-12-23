@@ -625,7 +625,12 @@ const FRESH_INTERFACE_TERM = new RegExp(
 const FRESH_PDF_ELEMENT_TERM =
   /\b(?:paragraphs?|page (?:text|numbers?|margins?)|submitted text|report text|signature(?: image)?s?)\b/i;
 const FRESH_VISUAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|left|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|right|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
+  String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
+  "i"
+);
+// Directional words need spatial context; correctness and remaining state are not visual detail.
+const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
+  String.raw`\b(?:left|right)(?:-hand)?\s+(?:${FRESH_INTERFACE_TERM.source}|of\b|side\b|edge\b)|\b(?:on|at|to|toward)\s+(?:the|its|their)\s+(?:left|right)\b`,
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
@@ -5347,7 +5352,9 @@ function validateFreshVisualProse(
       FRESH_INTERFACE_TERM.test(normalized) ||
       (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))
     ) ||
-    (requireVisualDetail && !FRESH_VISUAL_DETAIL_TERM.test(normalized))
+    (requireVisualDetail &&
+      !FRESH_VISUAL_DETAIL_TERM.test(normalized) &&
+      !FRESH_DIRECTIONAL_DETAIL_TERM.test(normalized))
   )
     add(
       issues,
