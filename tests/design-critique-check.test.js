@@ -11702,6 +11702,8 @@ for (const viewport of ["desktop", "narrow"]) {
       "the navigation icon on the right opens the account settings for the selected member.",
       "the left sidebar contains the team name and account settings.",
       "the right panel contains the team name and account settings.",
+      "the footer lies on the left and contains the account settings for the selected member.",
+      "the navigation icon stays on the right and opens the account settings for the selected member.",
       "the navigation icon occupies the upper-left of the account settings panel.",
       "the right-facing navigation icon opens the account settings for the selected member.",
       "the left-facing chevron opens the account settings for the selected member.",
@@ -11713,6 +11715,12 @@ for (const viewport of ["desktop", "narrow"]) {
     assert.deepEqual(
       concreteDescriptions.map((text) => inspect(prefix + text)),
       concreteDescriptions.map(() => [])
+    );
+    assert.deepEqual(
+      inspect(
+        `In the ${observation.state} state at the ${viewport} viewport against a blue background, the button opens the account settings for the selected member.`
+      ),
+      []
     );
     for (const metadata of [
       `For state ${observation.state} and viewport ${viewport}, `,

@@ -633,8 +633,9 @@ const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
   [
     String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:far|upper|lower)[- ](?:left|right)\b`,
     String.raw`\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b`,
+    String.raw`\b(?:on|at)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
     String.raw`(?:^|[,;.!?]|\band\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
-    String.raw`(?:${FRESH_INTERFACE_TERM.source}|\b(?:is|are|was|were|sits?|appears?|remains?|located|positioned|placed|displayed|shown))\s+(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
+    String.raw`(?:${FRESH_INTERFACE_TERM.source}|\b(?:is|are|was|were|sits?|appears?|remains?|located|positioned|placed|displayed|shown))\s+(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
     String.raw`\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:(?:to|towards?)\s+(?:the\s+)?)?(?:left|right)\b`,
   ].join("|"),
   "i"
@@ -5357,12 +5358,22 @@ function validateFreshVisualProse(
   let visualSubstance = normalized.replace(/\bon (?:the )?right track\b/gi, " ");
   for (const boundary of visualSubstance.matchAll(/[,:;.!?)]/g)) {
     const prefix = visualSubstance.slice(0, boundary.index + 1);
-    if (FRESH_INTERFACE_TERM.test(prefix)) break;
+    const metadataFreePrefix = metadata.reduce(
+      (text, [, value]) =>
+        value
+          ? text.replace(
+              new RegExp(String.raw`\b${escapeRegex(normalizeText(value))}\b`, "gi"),
+              " "
+            )
+          : text,
+      prefix
+    );
+    if (FRESH_INTERFACE_TERM.test(metadataFreePrefix)) break;
     if (
       metadata.length &&
       metadata.every(([, value]) => value && containsObservationToken(prefix.toLowerCase(), value))
     ) {
-      visualSubstance = visualSubstance.slice(boundary.index + 1);
+      visualSubstance = metadataFreePrefix + visualSubstance.slice(boundary.index + 1);
       break;
     }
   }
