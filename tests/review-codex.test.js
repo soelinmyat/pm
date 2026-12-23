@@ -164,3 +164,48 @@ test("protocol budget includes outgoing and incoming bytes across turns", () => 
   charge("x");
   assert.throws(() => charge(Buffer.alloc(1)), /transport budget/);
 });
+
+test("launch gives both review turns one bounded 30-minute child budget", async () => {
+  const { readFileSync } = require("node:fs");
+  const { createRequire } = require("node:module");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough, Readable } = require("node:stream");
+  const { runInNewContext } = require("node:vm");
+  const filename = require.resolve("../scripts/review-codex");
+  const localRequire = createRequire(filename);
+  const calls = [];
+  const killed = [];
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = Readable.from([]);
+  child.kill = (signal) => killed.push(signal);
+  const module = { exports: {} };
+  runInNewContext(readFileSync(filename, "utf8"), {
+    module,
+    require: (name) =>
+      name === "node:child_process"
+        ? {
+            spawn: (...args) => {
+              calls.push(args);
+              return child;
+            },
+          }
+        : localRequire(name),
+    TextDecoder,
+    Buffer,
+    process,
+  });
+  await assert.rejects(
+    module.exports.launch("independent", "carry", ["bug"]),
+    /before review completed/
+  );
+  assert.equal(calls.length, 1);
+  const [command, args, options] = calls[0];
+  assert.equal(command, "codex");
+  assert.deepEqual(Array.from(args), ["app-server", "--listen", "stdio://"]);
+  assert.equal(options.timeout, 30 * 60 * 1000);
+  assert.equal(options.killSignal, "SIGKILL");
+  assert.deepEqual(Array.from(options.stdio), ["pipe", "pipe", "inherit"]);
+  assert.deepEqual(killed, ["SIGKILL"]);
+  assert.equal(child.stdin.writableEnded, true);
+});

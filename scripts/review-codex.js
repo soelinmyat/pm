@@ -206,7 +206,8 @@ function observe(prompt, send, carry, lenses) {
 async function launch(prompt, carry, lenses) {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "inherit"],
-    timeout: 600000,
+    // One wall-clock budget for the independent review and carry follow-up together.
+    timeout: 30 * 60 * 1000,
     killSignal: "SIGKILL",
   });
   child.on("error", (error) => child.stdout.destroy(error));

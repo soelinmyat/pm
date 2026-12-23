@@ -303,6 +303,11 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.19",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.18"), "1.16.18"])
 );
+// 1.16.20 changes only the source-review launcher budget; native evidence is unchanged.
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.20",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.19"), "1.16.19"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -563,6 +568,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.19",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.18"), "1.16.19"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.20",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.19"), "1.16.20"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2923,6 +2932,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.17",
         "1.16.18",
         "1.16.19",
+        "1.16.20",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");
