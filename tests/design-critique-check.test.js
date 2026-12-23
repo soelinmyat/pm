@@ -11699,6 +11699,7 @@ for (const viewport of ["desktop", "narrow"]) {
       "the navigation icon points left and returns to the account settings.",
       "the navigation icon faces right and opens the account settings.",
       "the navigation icon appears at right and opens the account settings.",
+      "the navigation icon on the right opens the account settings for the selected member.",
       "the right-facing navigation icon opens the account settings for the selected member.",
       "the left-facing chevron opens the account settings for the selected member.",
       "the right-pointing chevron opens the account settings for the selected member.",
@@ -11709,6 +11710,25 @@ for (const viewport of ["desktop", "narrow"]) {
       concreteDescriptions.map((text) => inspect(prefix + text)),
       concreteDescriptions.map(() => [])
     );
+    for (const metadata of [
+      `For state ${observation.state} and viewport ${viewport}, `,
+      `For state: ${observation.state} and viewport: ${viewport}, `,
+      `For state (${observation.state}) and viewport (${viewport}), `,
+    ]) {
+      assert.ok(
+        inspect(metadata + "the notification helps users complete their intended task.").some(
+          (issue) => /concrete interface element/.test(issue.message)
+        ),
+        metadata
+      );
+      assert.deepEqual(
+        inspect(
+          metadata +
+            "the narrow notification contains the member name and confirms their invitation to the team."
+        ),
+        []
+      );
+    }
     for (const text of [
       "the presentation has enough space above and below everything for the intended task.",
       "the chevron and notification communicate the intended task to everyone using this experience.",

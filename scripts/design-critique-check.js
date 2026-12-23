@@ -630,11 +630,11 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
 );
 // Directional words need spatial context; correctness and remaining state are not visual detail.
 const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b|\b(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)(?=\s*(?:[.,;:]|$)|\s+(?:of|and|while|with)\b)|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
+  String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b|\b(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
-  String.raw`(?:\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
+  String.raw`(?:\bon (?:the )?right track\b|\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
   "i"
 );
 const RECONCILIATION_AGREEMENTS = new Set(["single-source", "aligned", "disputed"]);
@@ -5300,6 +5300,10 @@ function validateFreshObservations(observations, inputState, route, captureById,
       validateFreshVisualProse(normalized, `${rowAt}.observation`, issues, {
         minimumBytes: 40,
         requireVisualDetail: true,
+        metadata: [
+          ["state", coverage?.state],
+          ["viewport", coverage?.viewport],
+        ],
         pdfDocument: (route.subjects || []).some(
           (subject) =>
             subject.id ===
@@ -5340,14 +5344,22 @@ function validateFreshVisualProse(
   value,
   label,
   issues,
-  { minimumBytes, requireVisualDetail, pdfDocument = false }
+  { minimumBytes, requireVisualDetail, pdfDocument = false, metadata = [] }
 ) {
   const normalized = normalizeText(value);
   // Required capture labels do not describe a visual property of the interface.
-  const visualSubstance = normalized.replace(
-    /\b[\p{L}\p{N}_-]+\s+(?:state|viewport)\b|\b(?:state|viewport)\s*[:=]\s*[\p{L}\p{N}_-]+\b/giu,
-    " "
-  );
+  let visualSubstance = normalized;
+  for (const [label, value] of metadata) {
+    if (!value) continue;
+    const token = escapeRegex(normalizeText(value));
+    visualSubstance = visualSubstance.replace(
+      new RegExp(
+        String.raw`\b(?:${token}[^\p{L}\p{N}_]+${label}|${label}[^\p{L}\p{N}_]+${token})\b`,
+        "giu"
+      ),
+      " "
+    );
+  }
   const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
   if (Buffer.byteLength(normalized, "utf8") < minimumBytes || words.length < 8)
     add(issues, label, "must contain substantive visual reasoning, not a short conclusion");
