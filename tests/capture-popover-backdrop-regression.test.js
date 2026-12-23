@@ -49,7 +49,7 @@ for (const [name, backdrop, extra] of [
   [
     "ordinary target mismatch",
     "",
-    `const cover=document.createElement('div');cover.style='position:fixed;inset:0;background:black;pointer-events:auto';toast.append(cover);`,
+    `const cover=document.createElement('div');cover.style='position:fixed;inset:0;background:black;pointer-events:auto';owner.append(cover);`,
   ],
 ]) {
   test(`native popover backdrop rejects ${name}`, { skip }, (t) => {
@@ -95,6 +95,8 @@ function protocolFixture(change = () => {}) {
       "border-left-width": "0px",
     },
     ordinary: 1,
+    model: [target],
+    snapshots: 0,
     calls: [],
     snapshot: {
       strings: ["auto"],
@@ -119,7 +121,11 @@ function protocolFixture(change = () => {}) {
         return {
           computedStyle: Object.entries(state.css).map(([name, value]) => ({ name, value })),
         };
-      if (method === "DOMSnapshot.captureSnapshot") return state.snapshot;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        if (++state.snapshots === state.failSnapshot)
+          throw new Error("native snapshot unavailable");
+        return state.snapshot;
+      }
       throw new Error(`Unexpected method ${method}`);
     },
   };
@@ -129,8 +135,8 @@ function protocolFixture(change = () => {}) {
       verifyAssertionHitTargets(
         client,
         [{ label: "state marker", node: target }],
-        [target],
-        () => "",
+        state.model,
+        (node, name) => node.styles?.[name] || "",
         { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 100 } }
       ),
   };
@@ -188,6 +194,8 @@ for (const [name, change] of [
     "ordinary target mismatch",
     (s) => {
       s.ordinary = 99;
+      s.snapshot.documents[0].nodes.backendNodeId[0] = 99;
+      s.model.push({ ...s.model[0], index: 1, backendNodeId: 99 });
     },
   ],
   [
@@ -213,3 +221,116 @@ test("popover fallback corroborates all five points with exact native target hit
     assert.deepEqual(hits[i + 1], { ...hits[i], ignorePointerEventsNone: false });
   }
 });
+
+for (const effect of [
+  "box-shadow:0 0 0 1000px black",
+  "outline:1000px solid black",
+  "filter:drop-shadow(0 0 1000px black)",
+]) {
+  test(`native popover fallback rejects ambiguous overflow paint: ${effect}`, { skip }, (t) => {
+    assert.throws(
+      () =>
+        capture(
+          t,
+          html(
+            "",
+            `const cover=document.createElement('div');cover.style='position:fixed;left:0;top:0;width:1px;height:1px;background:black;pointer-events:none;${effect}';owner.append(cover);`
+          ),
+          guards
+        ),
+      /occluded/
+    );
+  });
+}
+for (const visibleChild of [false, true]) {
+  test(
+    `native popover recovery with hidden overlay and visible child=${visibleChild}`,
+    { skip },
+    (t) => {
+      const markup = html(
+        "",
+        `const cover=document.createElement('div');cover.style='position:fixed;inset:0;background:black;pointer-events:none;visibility:hidden';${visibleChild ? "cover.innerHTML='<div style=\"position:fixed;inset:0;background:black;visibility:visible\"></div>';" : ""}owner.append(cover);`
+      );
+      if (visibleChild) assert.throws(() => capture(t, markup, guards), /occluded/);
+      else assert.equal(capture(t, markup, guards).assertion_passed, true);
+    }
+  );
+}
+for (const opaque of [false, true]) {
+  test(`native shadow-root popover backdrop opaque=${opaque}`, { skip }, (t) => {
+    const markup = html(
+      opaque ? "background:black" : "",
+      `const popover=toast;popover.hidePopover();const host=document.createElement('div');document.body.append(host);const shadow=host.attachShadow({mode:'open'});shadow.append(document.querySelector('style').cloneNode(true),popover);popover.showPopover();`
+    );
+    if (opaque) assert.throws(() => capture(t, markup, guards), /occluded/);
+    else assert.equal(capture(t, markup, guards).assertion_passed, true);
+  });
+}
+function addSkippedCandidate(state) {
+  const doc = state.snapshot.documents[0];
+  state.snapshot.strings = ["auto", "none", "visible"];
+  doc.nodes.backendNodeId.push(2);
+  doc.nodes.parentIndex.push(-1);
+  doc.layout.nodeIndex.push(1);
+  doc.layout.paintOrders.push(2);
+  doc.layout.styles.push([1, 2, 1, 1, 1, 1, 1, 1]);
+  doc.layout.bounds.push([0, 0, 100, 100]);
+  return doc;
+}
+for (const [name, corrupt] of [
+  [
+    "missing candidate styles",
+    (d) => {
+      d.layout.styles[1] = [];
+    },
+  ],
+  [
+    "invalid candidate style index",
+    (d) => {
+      d.layout.styles[1][0] = 999;
+    },
+  ],
+  [
+    "truncated candidate bounds",
+    (d) => {
+      d.layout.bounds[1] = [0];
+    },
+  ],
+]) {
+  test(`popover fallback rejects ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => corrupt(addSkippedCandidate(s))).verify,
+      /occluded/
+    );
+  });
+}
+for (const failSnapshot of [0, 1]) {
+  test(`popover fallback rejects a covering descendant with snapshot failure=${failSnapshot}`, async () => {
+    const { verify } = protocolFixture((s) => {
+      s.failSnapshot = failSnapshot;
+      s.ordinary = 2;
+      s.model.push({
+        ...s.model[0],
+        index: 1,
+        parentIndex: 0,
+        backendNodeId: 2,
+        styles: { position: "fixed" },
+      });
+      s.snapshot.documents[0].nodes.backendNodeId[0] = 2;
+    });
+    await assert.rejects(
+      verify,
+      /occluded|incomplete backdrop hit proof|covered by a positioned descendant/
+    );
+  });
+}
+for (const parents of [[0], [1, 0], [999], [undefined]]) {
+  test(`popover fallback rejects malformed ancestry ${JSON.stringify(parents)}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        s.snapshot.documents[0].nodes.parentIndex = parents;
+      }).verify,
+      /occluded/
+    );
+  });
+}
