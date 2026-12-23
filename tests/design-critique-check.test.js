@@ -12982,47 +12982,52 @@ test("discovery packet and checker reject aliased attempt payload paths", (t) =>
     }
 });
 
-for (const version of ["1.16.15", "1.16.16", "1.16.17", "1.16.18"]) {
-  for (const proof of ["ordinary", "sparse", "file-label"]) {
-    test(`popover-hit release preserves supported native producer ${version}/${proof}`, (t) => {
-      const { fixture, refresh, run, rewriteProducerVersion } = recertificationReleaseFixture(
-        version,
-        "1.16.17"
-      );
-      t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
-      if (proof === "sparse") {
-        fixture.nativeStateProof = "sparse-static";
-        addRequiredStateCapture(fixture, "empty", sparseLoadingPixels(true));
-      } else if (proof === "file-label") {
-        fixture.nativeFocusProof = "file-label";
-        addRequiredStateCapture(fixture, "keyboard", validPng(1440, 1000, 0, 0, null, 1, true));
-      }
-      fixture.producerVersionByCapture = Object.fromEntries(
-        fixture.captures.captures.map((capture) => [capture.id, version])
-      );
-      refresh();
-      if (proof === "file-label") {
-        const fresh = fixture.reviews.rounds[0].reviews.find(
-          (row) => row.perspective === "fresh-eyes"
+for (const [release, future] of [
+  ["1.16.17", "1.16.18"],
+  ["1.16.18", "1.16.19"],
+]) {
+  for (const version of new Set(["1.16.15", "1.16.16", "1.16.17", release, future])) {
+    for (const proof of ["ordinary", "sparse", "file-label"]) {
+      test(`release ${release} preserves supported native producer ${version}/${proof}`, (t) => {
+        const { fixture, refresh, run, rewriteProducerVersion } = recertificationReleaseFixture(
+          version,
+          release
         );
-        fresh.result.observations.find(
-          (row) => row.capture_id === "capture-ui-keyboard"
-        ).observation =
-          "The keyboard state at the desktop viewport shows a thin mint rectangle around the upload control at the upper left of the dark blue header; the wide white card remains centered below.";
-        attachReviewReceipt(fixture.root, fresh, 1);
-        rewriteReviewsAndReport(fixture);
-        rewriteProducerVersion();
-      }
-      const files = [
-        fixture.capturesPath,
-        ...fixture.captures.captures.map((c) => c.observation.path),
-      ];
-      const before = files.map((file) => fs.readFileSync(path.join(fixture.root, file)));
-      const result = run();
-      assert.equal(result.ok, version !== "1.16.18", JSON.stringify(result.issues));
-      files.forEach((file, index) =>
-        assert.deepEqual(fs.readFileSync(path.join(fixture.root, file)), before[index])
-      );
-    });
+        t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+        if (proof === "sparse") {
+          fixture.nativeStateProof = "sparse-static";
+          addRequiredStateCapture(fixture, "empty", sparseLoadingPixels(true));
+        } else if (proof === "file-label") {
+          fixture.nativeFocusProof = "file-label";
+          addRequiredStateCapture(fixture, "keyboard", validPng(1440, 1000, 0, 0, null, 1, true));
+        }
+        fixture.producerVersionByCapture = Object.fromEntries(
+          fixture.captures.captures.map((capture) => [capture.id, version])
+        );
+        refresh();
+        if (proof === "file-label") {
+          const fresh = fixture.reviews.rounds[0].reviews.find(
+            (row) => row.perspective === "fresh-eyes"
+          );
+          fresh.result.observations.find(
+            (row) => row.capture_id === "capture-ui-keyboard"
+          ).observation =
+            "The keyboard state at the desktop viewport shows a thin mint rectangle around the upload control at the upper left of the dark blue header; the wide white card remains centered below.";
+          attachReviewReceipt(fixture.root, fresh, 1);
+          rewriteReviewsAndReport(fixture);
+          rewriteProducerVersion();
+        }
+        const files = [
+          fixture.capturesPath,
+          ...fixture.captures.captures.map((c) => c.observation.path),
+        ];
+        const before = files.map((file) => fs.readFileSync(path.join(fixture.root, file)));
+        const result = run();
+        assert.equal(result.ok, version !== future, JSON.stringify(result.issues));
+        files.forEach((file, index) =>
+          assert.deepEqual(fs.readFileSync(path.join(fixture.root, file)), before[index])
+        );
+      });
+    }
   }
 }
