@@ -1860,6 +1860,7 @@ function validateQaEvidence(session, result, errors, basePath = "$.evidence", op
     requirePassing: resultStatus === "passed",
     qaCandidate: options.qaCandidate,
     qaHistoryAnchor: options.qaHistoryAnchor,
+    requireCoverageIdentity: options.requireCoverageIdentity,
   });
   for (const reportIssue of checked.issues) {
     errors.push(issue(basePath, `QA report ${reportIssue.path}: ${reportIssue.message}`));
@@ -3131,14 +3132,37 @@ function recordNonPassingQaCandidate(session, status, commit, records, options =
   if (!new Set(["failed", "blocked"]).has(status)) {
     throw new Error("QA candidate history recording requires failed or blocked status");
   }
-  if (session.status !== "active" || PHASES.indexOf(session.phase) <= PHASES.indexOf("qa")) {
+  const qaEvidence = session.evidence.qa;
+  // reopen-design withdraws certification but retains the ledger. A candidate
+  // finalized during that recovery is a historical observation, never a gate.
+  // Match the withdrawal's transition timestamp, which Design approval leaves
+  // intact, so ordinary QA retries do not acquire ancestor acceptance.
+  const reopenedHistory =
+    ["design-critique", "qa"].includes(session.phase) &&
+    qaEvidence?.commit === null &&
+    qaEvidence.records.length === 0 &&
+    !qaEvidence.verified_commit &&
+    session.candidate.route === "comprehensive" &&
+    session.candidate.state === "implementation" &&
+    !session.candidate.external_effect_started_at &&
+    session.routing.required_phases.includes("design-critique") &&
+    session.routing.required_phases.includes("qa") &&
+    session.history.some(
+      (entry) =>
+        ["qa", "review", "ship"].includes(entry.prior_phase) &&
+        entry.next_phase === "design-critique" &&
+        entry.timestamp === qaEvidence.recorded_at
+    );
+  if (
+    session.status !== "active" ||
+    (PHASES.indexOf(session.phase) <= PHASES.indexOf("qa") && !reopenedHistory)
+  ) {
     throw new Error(
-      "non-passing QA candidates can only be recorded during an active post-QA phase"
+      "non-passing QA candidates require an active post-QA phase or retained design-reopen history"
     );
   }
-  const qaEvidence = session.evidence.qa;
   if (
-    !qaEvidence?.commit ||
+    (!qaEvidence?.commit && !reopenedHistory) ||
     !Number.isInteger(qaEvidence.qa_run_count) ||
     !Array.isArray(qaEvidence.qa_run_anchors) ||
     qaEvidence.qa_run_anchors.length !== qaEvidence.qa_run_count
@@ -3149,7 +3173,7 @@ function recordNonPassingQaCandidate(session, status, commit, records, options =
   }
 
   const errors = [];
-  validateCommit(session, commit, options, errors);
+  validateCommit(session, commit, options, errors, reopenedHistory);
   let checked = null;
   if (!Array.isArray(records) || records.length === 0) {
     errors.push(issue("$.qa_candidate", "requires fresh QA candidate evidence"));
@@ -3162,7 +3186,11 @@ function recordNonPassingQaCandidate(session, status, commit, records, options =
       { status, commit, evidence: records },
       errors,
       "$.qa_candidate",
-      { qaCandidate: "required", requireQaCandidateCommand: true }
+      {
+        qaCandidate: "required",
+        requireQaCandidateCommand: true,
+        requireCoverageIdentity: reopenedHistory,
+      }
     );
   }
   if (errors.length > 0) {

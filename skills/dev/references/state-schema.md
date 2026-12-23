@@ -544,6 +544,20 @@ unmerged branch diff.
 Recovery itself grants no passing gate or external authority. Preserve the old
 Review artifacts; this operation cannot repair or reset a separate Review lineage.
 
+### Recording a failure after Design reopens
+
+After supported `reopen-design`, a genuine failed or blocked candidate may
+finish while Design is reopened or QA resumes at a later HEAD. Check its exact
+source commit with `qa-report-check.js --qa-candidate --allow-nonpassing`, then
+use `dev-session record-qa-nonpassing` with that same commit and check record.
+This history-only recovery requires retained immutable anchors, the recorded
+Design withdrawal with QA certification still cleared, a source commit reachable
+from the session branch, and unchanged acceptance/critical-state coverage.
+It preserves report bytes, evidence timestamps, attempts and phase; it never
+certifies the ancestor candidate or grants a gate. Continue with a fresh current
+QA run only after the historical failure is anchored. Ordinary QA recording and
+passing recertification still require current source evidence.
+
 ### Explicit new task decisions and retained Review history
 
 `advance-decision` is for a genuine externally supplied change of direction, not

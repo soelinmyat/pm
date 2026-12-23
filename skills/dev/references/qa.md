@@ -920,6 +920,18 @@ anchors, so a later fixed candidate is again exactly one run ahead and the faile
 candidate cannot grant or refresh the QA gate. Ordinary report checks and
 delivery gates require exact count, identity, and report-byte equality.
 
+After supported `reopen-design`, a genuine failed or blocked candidate may
+finish while Design is reopened or QA resumes at a later HEAD. Check its exact
+source commit with `qa-report-check.js --qa-candidate --allow-nonpassing`, then
+use `dev-session record-qa-nonpassing` with that same commit and check record.
+This history-only recovery requires retained immutable anchors, the recorded
+Design withdrawal with QA certification still cleared, a source commit reachable
+from the session branch, and unchanged acceptance/critical-state coverage.
+It preserves report bytes, evidence timestamps, attempts and phase; it never
+certifies the ancestor candidate or grants a gate. Continue with a fresh current
+QA run only after the historical failure is anchored. Ordinary QA recording and
+passing recertification still require current source evidence.
+
 #### Merges from the delivery base
 
 A passing QA report still stands when every first-parent commit between its

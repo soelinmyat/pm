@@ -221,6 +221,7 @@ function checkQaReport(options) {
       session: options.session,
       qaCandidate: options.qaCandidate,
       qaHistoryAnchor: options.qaHistoryAnchor === true,
+      requireCoverageIdentity: options.requireCoverageIdentity === true,
       reportSha256: digest(bytes),
     })
   );
@@ -372,6 +373,24 @@ function validateQaReport(report, options = {}) {
     retained = validateRetainedEvidence(report, options.evidenceRoot, issues);
   }
   if (diagnosticsCapped(issues)) return issues;
+  if (options.requireCoverageIdentity && object(options.session)) {
+    // Historical failure admission binds scope, without requiring assertions
+    // to pass or treating the old report as certification of current source.
+    for (const [field, targets] of [
+      ["acceptance_criteria", options.session.task?.acceptance_criteria || []],
+      ["critical_states", sessionCriticalStates(options.session)],
+    ]) {
+      validateExactCoverage(
+        report.coverage?.[field],
+        targets,
+        `report.coverage.${field}`,
+        new Map(),
+        false,
+        null,
+        issues
+      );
+    }
+  }
   validateSessionCoverage(report, options.session, receipts, retained, issues);
   if (diagnosticsCapped(issues)) return issues;
   validateReverifyEvidence(report, retained, issues);

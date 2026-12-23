@@ -25,6 +25,10 @@ When Ship discovers a missing first QA phase, follow `dev-session require-qa` in
 
 When retained QA history fails its integrity check (a file an accepted run bound has drifted or vanished), run `dev-session restart-qa` yourself; see `skills/dev/references/qa.md`. It archives the damaged history and demands a complete new QA run, so it needs no approval.
 
+After `reopen-design`, retain a genuine nonpassing ancestor QA candidate with
+`dev-session record-qa-nonpassing` as documented in `skills/dev/references/qa.md`.
+This appends validated history only; current QA and delivery gates remain required.
+
 Repeated baseline/focused verification can use authenticated execution receipts
 under the [execution contract](../skills/dev/references/verification-execution.md).
 Final repository checks and independent CI still execute.
