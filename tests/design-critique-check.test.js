@@ -11688,103 +11688,61 @@ for (const viewport of ["desktop", "narrow"]) {
       }).issues;
     };
     const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
-    const concreteDescriptions = [
+    // Sanitized observations that exposed the missing interface vocabulary.
+    for (const description of [
       "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
       "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
-      "the chevron is on the right and opens the member details without changing the saved invitation.",
-      "the chevron is on the left and opens the member details without changing the saved invitation.",
-      "the notification appears to the right of the invitation details and names the member who was invited.",
-      "the notification appears on the left of the invitation details and names the member who was invited.",
+    ]) {
+      assert.deepEqual(inspect(prefix + description), []);
+    }
+    // Existing terms retain baseline direction and metadata handling. This is
+    // compatibility coverage, not a new claim that lexical checks prove quality.
+    for (const description of [
       "the navigation icon points right and opens the account settings.",
-      "the navigation icon points left and returns to the account settings.",
-      "the navigation icon faces right and opens the account settings.",
-      "the navigation icon appears at right and opens the account settings.",
-      "the navigation icon on the right opens the account settings for the selected member.",
-      "the left sidebar contains the team name and account settings.",
-      "the right panel contains the team name and account settings.",
-      "the account name sits in the left sidebar and identifies the selected member.",
-      "the account name sits within the right panel and identifies the selected member.",
       "the footer lies on the left and contains the account settings for the selected member.",
-      "the navigation icon stays on the right and opens the account settings for the selected member.",
-      "the navigation icon stays to the right and opens the account settings for the selected member.",
-      "the navigation icon lies toward the left and opens the account settings for the selected member.",
-      "the navigation icon occupies the upper-left of the account settings panel.",
-      "the right-facing navigation icon opens the account settings for the selected member.",
-      "the left-facing chevron opens the account settings for the selected member.",
-      "the right-pointing chevron opens the account settings for the selected member.",
-      "the left-pointing navigation icon opens the account settings for the selected member.",
-      "the narrow notification contains the member name and confirms their invitation to the team.",
-      "the blue audio clip on the right track sits below the timeline header without overlapping the red playback marker.",
-    ];
-    assert.deepEqual(
-      concreteDescriptions.map((text) => inspect(prefix + text)),
-      concreteDescriptions.map(() => [])
-    );
-    assert.deepEqual(
-      inspect(
-        `In the ${observation.state} state at the ${viewport} viewport against a blue background, the button opens the account settings for the selected member.`
-      ),
-      []
-    );
-    for (const metadata of [
-      `For state ${observation.state} and viewport ${viewport}, `,
-      `For state: ${observation.state} and viewport: ${viewport}, `,
-      `For state (${observation.state}) and viewport (${viewport}), `,
-      `${observation.state} / ${viewport}: `,
-      `(${observation.state}, ${viewport}) `,
+      "the notification helps users choose the right message for their intended task.",
     ]) {
-      assert.ok(
-        inspect(metadata + "the notification helps users complete their intended task.").some(
-          (issue) => /concrete interface element/.test(issue.message)
-        ),
-        metadata
-      );
+      assert.deepEqual(inspect(prefix + description), []);
+    }
+    if (viewport === "narrow") {
       assert.deepEqual(
-        inspect(
-          metadata +
-            "the narrow notification contains the member name and confirms their invitation to the team."
-        ),
+        inspect(prefix + "the button opens the account settings for the selected member."),
         []
       );
     }
-    for (const suffix of [
-      `(${observation.state}, ${viewport})`,
-      `${observation.state} / ${viewport}`,
-      `(${viewport}, ${observation.state})`,
-    ]) {
-      assert.ok(
-        inspect(`The notification helps users complete their intended task ${suffix}.`).some(
-          (issue) => /concrete interface element/.test(issue.message)
-        )
-      );
-      assert.deepEqual(
-        inspect(
-          `The narrow notification contains the member name and confirms their invitation ${suffix}.`
-        ),
-        []
-      );
-    }
-    for (const text of [
+    for (const description of [
       "the presentation has enough space above and below everything for the intended task.",
       "the chevron and notification communicate the intended task to everyone using this experience.",
       "the blue notification looks good above the chevron and was inspected directly.",
       "the blue notification with clear purpose shows current rendered evidence above the chevron.",
       "the notification communicates the right information to everyone using this experience.",
-      "the notification helps everyone understand the right thing to do.",
       "the notification has left everyone with enough information to complete the intended task.",
-      "the notification helps users choose the right message for their intended task.",
-      "the notification helps users select the right notification for their intended task.",
-      "the notification keeps the team on the right track for the intended task.",
-      "the notification directs users to the right person for help.",
-      "the notification directs users to the right destination for help.",
     ]) {
       assert.ok(
-        inspect(prefix + text).some(
+        inspect(prefix + description).some(
           (issue) =>
             issue.path === "review.result.observations[0].observation" &&
             /concrete interface element/.test(issue.message)
         ),
-        text
+        description
+      );
+    }
+    // Routed metadata never supplies the extra vocabulary's visual cue, whether
+    // it is a heading, a prefix, or a suffix. No English metadata parser is needed.
+    for (const metadata of [
+      prefix,
+      `${observation.state} / ${viewport}: `,
+      `For state (${observation.state}) and viewport (${viewport}), `,
+    ]) {
+      assert.ok(
+        inspect(metadata + "the notification helps users complete their intended task.").some(
+          (issue) => /concrete interface element/.test(issue.message)
+        )
+      );
+      assert.ok(
+        inspect("the notification helps users complete their intended task. " + metadata).some(
+          (issue) => /concrete interface element/.test(issue.message)
+        )
       );
     }
   });

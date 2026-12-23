@@ -619,28 +619,22 @@ const FINDING_STATUSES = new Set(["open", "resolved", "deferred", "dismissed"]);
 const REVIEW_PERSPECTIVES = new Set(["primary", "fresh-eyes"]);
 const REVIEW_EXECUTION_MODES = new Set(["delegated", "same-runtime-isolated"]);
 const FRESH_INTERFACE_TERM = new RegExp(
-  String.raw`\b(?:badge|banner|breadcrumb|button|card|chart|chevron|column|dialog|field|footer|form|header|heading|icon|image|input|label|link|list|menu|message|modal|navigation|notification|panel|row|sidebar|tab|table|title)s?\b`,
+  String.raw`\b(?:badge|banner|breadcrumb|button|card|chart|column|dialog|field|footer|form|header|heading|icon|image|input|label|link|list|menu|message|modal|navigation|panel|row|sidebar|tab|table|title)s?\b`,
   "i"
 );
 const FRESH_PDF_ELEMENT_TERM =
   /\b(?:paragraphs?|page (?:text|numbers?|margins?)|submitted text|report text|signature(?: image)?s?)\b/i;
 const FRESH_VISUAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
+  String.raw`\b(?:above|adjacent|after|aligned|alignment|background|before|below|beneath|beside|between|blue|bold|border|bottom|bright|centered|column|contrast|cropped|dark|dense|disabled|evenly|first|focused|gray|green|grey|grid|grouped|hidden|hierarchy|inside|larger|left|light|margin|misaligned|muted|narrow|near|next to|order|overlap|overflow|padding|placement|position|prominent|red|right|scale|second|separated|short|smaller|spacing|stacked|subordinate|tall|top|truncated|weight|whitespace|wide|wrapped)\b`,
   "i"
 );
-// Directional words need spatial context; correctness and remaining state are not visual detail.
-const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
-  [
-    String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:far|upper|lower)[- ](?:left|right)\b`,
-    String.raw`\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b`,
-    String.raw`\b(?:on|at)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
-    String.raw`(?:^|[,;.!?]|\b(?:and|in|within)\b)\s*(?:(?:the|a|an)\s+)?(?:left|right)(?:-hand)?\s+${FRESH_INTERFACE_TERM.source}`,
-    String.raw`(?:${FRESH_INTERFACE_TERM.source})\s+(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b`,
-    String.raw`\b(?:to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)(?=\s*(?:[,;.!?]|$|\b(?:and|but|of)\b))`,
-    String.raw`\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:(?:to|towards?)\s+(?:the\s+)?)?(?:left|right)\b`,
-  ].join("|"),
-  "i"
-);
+// Additional interface nouns need a bounded visual cue even in answers. These
+// cues exclude ambiguous left/right and every routed state/viewport label;
+// metadata alone therefore cannot admit the new vocabulary. Keep the legacy
+// predicate unchanged instead of attempting to parse arbitrary English.
+const FRESH_ADDITIONAL_INTERFACE_TERM = /\b(?:chevrons?|notifications?)\b/i;
+const FRESH_ADDITIONAL_VISUAL_DETAIL_TERM =
+  /\b(?:above|below|beneath|beside|blue|bold|cropped|gray|green|grey|misaligned|red|separated|truncated|whitespace)\b/i;
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
   String.raw`(?:\b(?:current )?rendered evidence\b|\bwas inspected directly\b|\bshows?\s+\S+\s+with clear purpose\b|\b(?:looks|is|are)(?:\s+\w+){0,2}\s+(?:good|clear|consistent)\b)`,
   "i"
@@ -5308,10 +5302,6 @@ function validateFreshObservations(observations, inputState, route, captureById,
       validateFreshVisualProse(normalized, `${rowAt}.observation`, issues, {
         minimumBytes: 40,
         requireVisualDetail: true,
-        metadata: [
-          ["state", coverage?.state],
-          ["viewport", coverage?.viewport],
-        ],
         pdfDocument: (route.subjects || []).some(
           (subject) =>
             subject.id ===
@@ -5352,46 +5342,20 @@ function validateFreshVisualProse(
   value,
   label,
   issues,
-  { minimumBytes, requireVisualDetail, pdfDocument = false, metadata = [] }
+  { minimumBytes, requireVisualDetail, pdfDocument = false }
 ) {
   const normalized = normalizeText(value);
-  // Required capture labels do not describe a visual property of the interface.
-  let visualSubstance = normalized.replace(/\bon (?:the )?right track\b/gi, " ");
-  const metadataTokens = metadata.map(([, value]) => escapeRegex(normalizeText(value || "")));
-  if (metadataTokens.length === 2 && metadataTokens.every(Boolean)) {
-    const [state, viewport] = metadataTokens;
-    visualSubstance = visualSubstance.replace(
-      new RegExp(
-        String.raw`\b(?:${state}\s*[,/]\s*${viewport}|${viewport}\s*[,/]\s*${state})\b`,
-        "gi"
-      ),
-      " "
-    );
-  }
-  for (const [label, value] of metadata) {
-    if (!value) continue;
-    const token = escapeRegex(normalizeText(value));
-    visualSubstance = visualSubstance.replace(
-      new RegExp(
-        String.raw`\b(?:${token}[^\p{L}\p{N}_]+${label}|${label}[^\p{L}\p{N}_]+${token})\b`,
-        "giu"
-      ),
-      " "
-    );
-  }
+  const legacyVisualProse =
+    (FRESH_INTERFACE_TERM.test(normalized) ||
+      (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))) &&
+    (!requireVisualDetail || FRESH_VISUAL_DETAIL_TERM.test(normalized));
+  const additionalVisualProse =
+    FRESH_ADDITIONAL_INTERFACE_TERM.test(normalized) &&
+    FRESH_ADDITIONAL_VISUAL_DETAIL_TERM.test(normalized);
   const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
   if (Buffer.byteLength(normalized, "utf8") < minimumBytes || words.length < 8)
     add(issues, label, "must contain substantive visual reasoning, not a short conclusion");
-  if (
-    FRESH_PLACEHOLDER_PROSE.test(normalized) ||
-    !(
-      FRESH_INTERFACE_TERM.test(normalized) ||
-      (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))
-    ) ||
-    (requireVisualDetail &&
-      !FRESH_VISUAL_DETAIL_TERM.test(visualSubstance) &&
-      !FRESH_DIRECTIONAL_DETAIL_TERM.test(visualSubstance))
-  )
+  if (FRESH_PLACEHOLDER_PROSE.test(normalized) || !(legacyVisualProse || additionalVisualProse))
     add(
       issues,
       label,
