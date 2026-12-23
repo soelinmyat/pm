@@ -630,7 +630,7 @@ const FRESH_VISUAL_DETAIL_TERM = new RegExp(
 );
 // Directional words need spatial context; correctness and remaining state are not visual detail.
 const FRESH_DIRECTIONAL_DETAIL_TERM = new RegExp(
-  String.raw`\b(?:left|right)(?:-hand)?\s+(?:${FRESH_INTERFACE_TERM.source}|of\b|side\b|edge\b)|\b(?:on|at|to|toward)\s+(?:(?:the|its|their)\s+)?(?:left|right)\b|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
+  String.raw`\b(?:left|right)[- ](?:facing|pointing)\b|\b(?:left|right)(?:-hand)?\s+(?:of|side|edge)\b|\b(?:on|at|to|towards?)\s+(?:(?:the|its|their)\s+)?(?:left|right)(?=\s*(?:[.,;:]|$)|\s+(?:of|and|while|with)\b)|\b(?:point(?:s|ed|ing)?|fac(?:e[sd]?|ing))\s+(?:left|right)\b`,
   "i"
 );
 const FRESH_PLACEHOLDER_PROSE = new RegExp(
@@ -5343,6 +5343,11 @@ function validateFreshVisualProse(
   { minimumBytes, requireVisualDetail, pdfDocument = false }
 ) {
   const normalized = normalizeText(value);
+  // Required capture labels do not describe a visual property of the interface.
+  const visualSubstance = normalized.replace(
+    /\b[\p{L}\p{N}_-]+\s+(?:state|viewport)\b|\b(?:state|viewport)\s*[:=]\s*[\p{L}\p{N}_-]+\b/giu,
+    " "
+  );
   const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
   if (Buffer.byteLength(normalized, "utf8") < minimumBytes || words.length < 8)
     add(issues, label, "must contain substantive visual reasoning, not a short conclusion");
@@ -5353,8 +5358,8 @@ function validateFreshVisualProse(
       (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))
     ) ||
     (requireVisualDetail &&
-      !FRESH_VISUAL_DETAIL_TERM.test(normalized) &&
-      !FRESH_DIRECTIONAL_DETAIL_TERM.test(normalized))
+      !FRESH_VISUAL_DETAIL_TERM.test(visualSubstance) &&
+      !FRESH_DIRECTIONAL_DETAIL_TERM.test(visualSubstance))
   )
     add(
       issues,

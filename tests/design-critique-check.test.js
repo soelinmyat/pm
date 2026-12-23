@@ -11666,60 +11666,72 @@ test("the shipped Fresh Eyes prose example passes actual nested validation", (t)
   );
 });
 
-test("Fresh Eyes accepts concrete chevrons and notifications without accepting generic prose", (t) => {
-  const fixture = makeFixture();
-  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
-  const fresh = fixture.reviews.rounds[0].reviews.find((row) => row.perspective === "fresh-eyes");
-  const observation = fresh.result.observations[0];
-  const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
-  const inspect = (text) => {
-    const result = structuredClone(fresh.result);
-    result.observations[0].observation = text;
-    result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
-    return inspectDesignReviewResult(result, {
-      perspective: fresh.perspective,
-      reviewId: fresh.review_id,
-      route: fixture.route,
-      captures: fixture.captures,
-      input: fresh.input,
-    }).issues;
-  };
-  const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
-  const concreteDescriptions = [
-    "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
-    "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
-    "the right chevron remains available for opening the member details without changing the saved invitation.",
-    "the left chevron remains available for opening the member details without changing the saved invitation.",
-    "the notification appears to the right of the invitation details and names the member who was invited.",
-    "the notification appears on the left of the invitation details and names the member who was invited.",
-    "the navigation icon points right and opens the account settings.",
-    "the navigation icon points left and returns to the account settings.",
-    "the navigation icon faces right and opens the account settings.",
-    "the navigation icon appears at right and opens the account settings.",
-  ];
-  assert.deepEqual(
-    concreteDescriptions.map((text) => inspect(prefix + text)),
-    concreteDescriptions.map(() => [])
-  );
-  for (const text of [
-    "the presentation has enough space above and below everything for the intended task.",
-    "the chevron and notification communicate the intended task to everyone using this experience.",
-    "the blue notification looks good above the chevron and was inspected directly.",
-    "the blue notification with clear purpose shows current rendered evidence above the chevron.",
-    "the notification communicates the right information to everyone using this experience.",
-    "the notification helps everyone understand the right thing to do.",
-    "the notification has left everyone with enough information to complete the intended task.",
-  ]) {
-    assert.ok(
-      inspect(prefix + text).some(
-        (issue) =>
-          issue.path === "review.result.observations[0].observation" &&
-          /concrete interface element/.test(issue.message)
-      ),
-      text
+for (const viewport of ["desktop", "narrow"]) {
+  test(`Fresh Eyes accepts concrete chevrons and notifications without generic prose (${viewport})`, (t) => {
+    const fixture = makeFixture();
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    const fresh = fixture.reviews.rounds[0].reviews.find((row) => row.perspective === "fresh-eyes");
+    const observation = fresh.result.observations[0];
+    observation.viewport = viewport;
+    fixture.route.coverage.find((row) => row.id === observation.coverage_id).viewport = viewport;
+    const { inspectDesignReviewResult } = require("../scripts/design-critique-check");
+    const inspect = (text) => {
+      const result = structuredClone(fresh.result);
+      result.observations[0].observation = text;
+      result.findings = result.findings.map(({ id: _id, ...finding }) => finding);
+      return inspectDesignReviewResult(result, {
+        perspective: fresh.perspective,
+        reviewId: fresh.review_id,
+        route: fixture.route,
+        captures: fixture.captures,
+        input: fresh.input,
+      }).issues;
+    };
+    const prefix = `In the ${observation.state} state at the ${observation.viewport} viewport, `;
+    const concreteDescriptions = [
+      "alexandra's long name wraps across three bold lines above the Worker role, and the two-line SMS guidance remains separated below without overlapping the right chevron.",
+      "the blue notification names the member and states that they are listed as Invited above the Details section, while Send invite remains gray and Cancel stays visible.",
+      "the chevron is on the right and opens the member details without changing the saved invitation.",
+      "the chevron is on the left and opens the member details without changing the saved invitation.",
+      "the notification appears to the right of the invitation details and names the member who was invited.",
+      "the notification appears on the left of the invitation details and names the member who was invited.",
+      "the navigation icon points right and opens the account settings.",
+      "the navigation icon points left and returns to the account settings.",
+      "the navigation icon faces right and opens the account settings.",
+      "the navigation icon appears at right and opens the account settings.",
+      "the right-facing navigation icon opens the account settings for the selected member.",
+      "the left-facing chevron opens the account settings for the selected member.",
+      "the right-pointing chevron opens the account settings for the selected member.",
+      "the left-pointing navigation icon opens the account settings for the selected member.",
+      "the narrow notification contains the member name and confirms their invitation to the team.",
+    ];
+    assert.deepEqual(
+      concreteDescriptions.map((text) => inspect(prefix + text)),
+      concreteDescriptions.map(() => [])
     );
-  }
-});
+    for (const text of [
+      "the presentation has enough space above and below everything for the intended task.",
+      "the chevron and notification communicate the intended task to everyone using this experience.",
+      "the blue notification looks good above the chevron and was inspected directly.",
+      "the blue notification with clear purpose shows current rendered evidence above the chevron.",
+      "the notification communicates the right information to everyone using this experience.",
+      "the notification helps everyone understand the right thing to do.",
+      "the notification has left everyone with enough information to complete the intended task.",
+      "the notification helps users choose the right message for their intended task.",
+      "the notification helps users select the right notification for their intended task.",
+      "the notification keeps the team on the right track for the intended task.",
+    ]) {
+      assert.ok(
+        inspect(prefix + text).some(
+          (issue) =>
+            issue.path === "review.result.observations[0].observation" &&
+            /concrete interface element/.test(issue.message)
+        ),
+        text
+      );
+    }
+  });
+}
 
 test("previous Design prompts require the exact frozen report anchor for current certification", (t) => {
   const fixture = makeFixture();
