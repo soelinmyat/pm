@@ -5302,6 +5302,7 @@ function validateFreshObservations(observations, inputState, route, captureById,
       validateFreshVisualProse(normalized, `${rowAt}.observation`, issues, {
         minimumBytes: 40,
         requireVisualDetail: true,
+        additionalSubstance: substanceKey,
         pdfDocument: (route.subjects || []).some(
           (subject) =>
             subject.id ===
@@ -5342,7 +5343,7 @@ function validateFreshVisualProse(
   value,
   label,
   issues,
-  { minimumBytes, requireVisualDetail, pdfDocument = false }
+  { minimumBytes, requireVisualDetail, pdfDocument = false, additionalSubstance = value }
 ) {
   const normalized = normalizeText(value);
   const legacyVisualProse =
@@ -5350,8 +5351,8 @@ function validateFreshVisualProse(
       (pdfDocument && FRESH_PDF_ELEMENT_TERM.test(normalized))) &&
     (!requireVisualDetail || FRESH_VISUAL_DETAIL_TERM.test(normalized));
   const additionalVisualProse =
-    FRESH_ADDITIONAL_INTERFACE_TERM.test(normalized) &&
-    FRESH_ADDITIONAL_VISUAL_DETAIL_TERM.test(normalized);
+    FRESH_ADDITIONAL_INTERFACE_TERM.test(additionalSubstance) &&
+    FRESH_ADDITIONAL_VISUAL_DETAIL_TERM.test(additionalSubstance);
   const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
   if (Buffer.byteLength(normalized, "utf8") < minimumBytes || words.length < 8)
     add(issues, label, "must contain substantive visual reasoning, not a short conclusion");
