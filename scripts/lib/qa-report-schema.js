@@ -380,13 +380,10 @@ function validateQaReport(report, options = {}) {
       ["acceptance_criteria", options.session.task?.acceptance_criteria || []],
       ["critical_states", sessionCriticalStates(options.session)],
     ]) {
-      validateExactCoverage(
+      validateCoverageIdentity(
         report.coverage?.[field],
         targets,
         `report.coverage.${field}`,
-        new Map(),
-        false,
-        null,
         issues
       );
     }
@@ -1278,15 +1275,7 @@ function sessionCriticalStates(session) {
   return states;
 }
 
-function validateExactCoverage(
-  rows,
-  expectedTargets,
-  at,
-  assertions,
-  enforceAssertions,
-  requiredReceiptKind,
-  issues
-) {
+function validateCoverageIdentity(rows, expectedTargets, at, issues) {
   if (!Array.isArray(rows)) return;
   if (rows.length !== expectedTargets.length) {
     add(issues, at, `must contain exactly ${expectedTargets.length} session-bound rows`);
@@ -1297,6 +1286,23 @@ function validateExactCoverage(
     if (row.index !== index || row.target !== target) {
       add(issues, `${at}[${index}]`, "must match the exact session target at this index");
     }
+  }
+}
+
+function validateExactCoverage(
+  rows,
+  expectedTargets,
+  at,
+  assertions,
+  enforceAssertions,
+  requiredReceiptKind,
+  issues
+) {
+  validateCoverageIdentity(rows, expectedTargets, at, issues);
+  if (!Array.isArray(rows)) return;
+  for (const [index] of boundedEntries(expectedTargets, MAX_ASSERTION_RESULTS)) {
+    const row = rows[index];
+    if (!object(row)) continue;
     if (!Array.isArray(row.assertion_ids) || row.assertion_ids.length === 0) {
       add(issues, `${at}[${index}].assertion_ids`, "must bind at least one current-run assertion");
       continue;

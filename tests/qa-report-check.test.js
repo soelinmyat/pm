@@ -2498,6 +2498,7 @@ test("design reopen retains an ancestor failure as history without granting a ga
   t.after(repo.cleanup);
   const director = require("./helpers/design-director-fixture");
   let session = createSession({ slug: "qa-reopen-history", sourceDir: repo.root });
+  session.task.acceptance_criteria = ["The approved workflow completes"];
   session.phase = "design-critique";
   session.routing.required_phases = ["design-critique", "qa", "review", "retro"];
   session.routing.required_gates = ["qa"];
@@ -2580,6 +2581,38 @@ test("design reopen retains an ancestor failure as history without granting a ga
   approve("reopened");
   assert.equal(session.phase, "qa");
   const before = structuredClone(session);
+  for (const status of ["failed", "blocked"]) {
+    const incomplete = JSON.parse(status === "failed" ? bytes : passingBytes);
+    for (const rows of Object.values(incomplete.coverage)) {
+      for (const row of rows) row.assertion_ids = [];
+    }
+    if (status === "blocked") {
+      incomplete.receipts = incomplete.receipts.filter((receipt) => receipt.run < 6);
+      incomplete.runs.at(-1).receipt_ids = [];
+      for (const entry of [incomplete, incomplete.runs.at(-1)]) {
+        entry.verdict = "blocked";
+        entry.assertions = { passed: 0, total: 0 };
+      }
+    }
+    const incompleteBytes = Buffer.from(JSON.stringify(incomplete));
+    fs.writeFileSync(reportPath, incompleteBytes);
+    const candidateCheck = checkQaReport({
+      session,
+      reportPath,
+      expectedCommit: failingCommit,
+      requirePassing: false,
+      qaCandidate: "required",
+    });
+    assert.equal(candidateCheck.ok, true, JSON.stringify(candidateCheck.issues));
+    const retained = recordNonPassingQaCandidate(session, status, failingCommit, [record]);
+    const expectedRetained = structuredClone(before);
+    expectedRetained.evidence.qa.qa_run_count = 6;
+    expectedRetained.evidence.qa.qa_run_anchors = retained.evidence.qa.qa_run_anchors;
+    expectedRetained.updated_at = retained.updated_at;
+    assert.deepEqual(retained, expectedRetained);
+    assert.equal(retained.evidence.qa.qa_run_anchors[5].report_sha256, digest(incompleteBytes));
+    assert.deepEqual(fs.readFileSync(reportPath), incompleteBytes);
+  }
   fs.writeFileSync(reportPath, passingBytes);
   assert.throws(
     () => recordNonPassingQaCandidate(session, "failed", failingCommit, [record]),
@@ -2671,6 +2704,7 @@ test("design reopen retains an ancestor failure as history without granting a ga
   );
   writeFixedCandidateReport(recovered, repo.head());
   const fixedReport = JSON.parse(fs.readFileSync(reportPath));
+  fixedReport.coverage.acceptance_criteria[0].assertion_ids = ["fixed-1"];
   fixedReport.runs.at(-1).recovery = recoveryDiagnosis({
     evidence_receipt_ids: ["qa-run-6-tests"],
     observed: "QA6 retained the failing regression assertion",
