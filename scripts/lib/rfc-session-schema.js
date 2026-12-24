@@ -2098,6 +2098,7 @@ function validateSession(session) {
             data: RFC_MODEL_PROFILES,
             execution: session.execution,
             runtime: value.runtime,
+            legacyRead: true,
           });
         } catch (error) {
           errors.push(issue(`$.attempts[${index}].runtime`, error.message));
@@ -2511,6 +2512,7 @@ function validateExecutionShape(value, errors) {
           model: execution.model,
           effort: execution.reasoning,
           profileWasExplicit: true,
+          legacyRead: true,
         });
       } catch (error) {
         errors.push(issue("$.execution", error.message));

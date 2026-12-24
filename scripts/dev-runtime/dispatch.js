@@ -109,6 +109,7 @@ async function main(argv = process.argv.slice(2), observer) {
       // Freeze the same resolved selection for launch and runtime.json. Do not
       // reread policy between selecting the receipt identity and dispatching.
       profileName: profile.name,
+      legacyRead: Boolean(retained),
       profileOverrides: { ...profile, allowBroadPermissions },
       worktree: observer?.executionDirectory ?? options.worktree,
       resumeId: options.resumeId,
@@ -315,6 +316,7 @@ function retainedResumeProfile(runtimePath, options, allowBroadPermissions, exec
     return resolveProfile({
       provider: options.runtime,
       profileName: recorded.profile,
+      legacyRead: true,
       env: {},
       overrides: {
         model: recorded.model,

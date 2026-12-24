@@ -66,7 +66,9 @@ another supported model across new Dev, Groom, RFC, and Review sessions.
 Project settings override user settings; explicit named profiles and persisted
 sessions retain their choices. Inline work inherits the current host model.
 
-For optional [Astra 6.3 medium formal Review](../references/execution-policy.md#native-astra-63-formal-review),
+For [Astra 6+ native formal Review](../references/execution-policy.md#astra-6-and-newer),
+select `codex-astra-floor` and an exact available model/effort. Legacy
+`codex-astra-63` remains exact 6.3 Medium. For either native profile,
 use a Codex app-server launcher that can complete the requested turn. The desktop
 bundle and the CLI on PATH can have different model access.
 

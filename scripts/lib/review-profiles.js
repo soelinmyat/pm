@@ -1,6 +1,6 @@
 "use strict";
 
-const { ASTRA_EFFORTS } = require("./workflow-runtime/model-profile");
+const { ASTRA_EFFORTS, meetsAstraFloor } = require("./workflow-runtime/model-profile");
 const dev = require("../../skills/dev/references/model-profiles.json");
 const nativeProfile = "codex-astra-63";
 const astra = {
@@ -11,13 +11,19 @@ const astra = {
 };
 const registry = { ...dev, profiles: { ...dev.profiles, [nativeProfile]: astra } };
 
+function isNativeProfile(name) {
+  return name === nativeProfile || name === "codex-astra-floor";
+}
+
 function matchesProfile(name, runtime) {
   if (typeof name !== "string" || !Object.hasOwn(registry.profiles, name) || !runtime) return false;
   const base = registry.profiles[name];
   return (
     !!base &&
     base.provider === runtime?.provider &&
-    base.model === runtime.model &&
+    (base.modelFloor !== undefined
+      ? meetsAstraFloor(runtime.model, base.modelFloor)
+      : base.model === runtime.model) &&
     runtime.external_effects === false &&
     (name === nativeProfile || base.provider === "inline"
       ? runtime.effort === base.effort
@@ -26,16 +32,19 @@ function matchesProfile(name, runtime) {
 }
 
 // Local launcher observation. A selected model or an in-progress turn is insufficient.
-function matchesLauncherSettings(value) {
+function matchesLauncherSettings(value, runtime = astra) {
   return (
+    runtime?.provider === "codex" &&
+    meetsAstraFloor(runtime.model, "gpt-6-astra") &&
+    ASTRA_EFFORTS.has(runtime.effort) &&
     value?.modelProvider === "openai" &&
-    value.model === astra.model &&
-    value.reasoningEffort === astra.effort
+    value.model === runtime.model &&
+    value.reasoningEffort === runtime.effort
   );
 }
-function validLauncher(value) {
+function validLauncher(value, runtime = astra) {
   return (
-    matchesLauncherSettings(value) &&
+    matchesLauncherSettings(value, runtime) &&
     value.status === "completed" &&
     [value.threadId, value.turnId].every(
       (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
@@ -60,6 +69,7 @@ module.exports = {
   parseReviewMessage,
   registry,
   nativeProfile,
+  isNativeProfile,
   astra,
   matchesProfile,
   validLauncher,

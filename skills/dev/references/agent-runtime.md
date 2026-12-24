@@ -43,13 +43,18 @@ Defaults are data-driven:
 | Profile | Provider | Model | Effort | Permission boundary |
 |---|---|---|---|---|
 | `codex-workhorse` | Codex | `gpt-5.6-sol` | `high` | `workspace-write`, approvals never |
+| `codex-astra-floor` | Codex | explicit Astra 6+ model | `high` | `workspace-write`, approvals never |
 | `codex-astra` | Codex | `gpt-6-astra` | `high` | `workspace-write`, approvals never |
 | `claude-workhorse` | Claude | `claude-opus-4-8` | `xhigh` | `auto` |
 | `claude-frontier` | Claude | `claude-fable-5` | `xhigh` | `auto` |
 
 Environment overrides are supported by the adapter. Broad modes (`danger-full-access`, `bypassPermissions`) require `PM_DEV_ALLOW_BROAD_PERMISSIONS=1` and are never the default.
 
-`gpt-6-astra` is explicit opt-in: select the named `codex-astra` base profile. A model environment variable or `--model` override cannot turn another profile into Astra, and an Astra profile cannot override its model/provider identity. Supported Astra effort overrides are `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Persisted sessions and phase results revalidate this binding on every read and update.
+Astra is explicit opt-in: select the legacy exact `codex-astra` base profile or
+`codex-astra-floor` for Astra 6 and numeric successors. A model environment
+variable or `--model` override cannot turn an unrelated profile into Astra. The
+floor permits an exact chosen successor, while legacy exact profiles keep their
+model/provider identity. See `references/execution-policy.md` for configuration. Supported Astra effort overrides are `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Persisted sessions and phase results revalidate this binding on every read and update.
 
 Override precedence is provider-specific variable, then generic variable, then profile default:
 
@@ -91,3 +96,8 @@ limit or change managed configuration, trust, hooks or permissions to evade it.
 ## Authority
 
 Workers may inspect, edit, test, and—when granted—commit inside their assigned worktree. The root alone integrates work, pushes, creates or updates PRs, merges, updates trackers, and records aggregate gates. Reject any worker result that claims `merged` or expands its assigned paths/actions.
+
+Legacy generic-profile successor overrides remain readable with their original
+provenance. New CLI selections require a compatible named profile, and new
+results for a resumed legacy successor session must match its exact recorded
+provider, model and effort. Historical records are never relabeled.

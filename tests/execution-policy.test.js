@@ -110,3 +110,24 @@ test("saving validates the effective selection against every affected workflow r
   value.workflows.dev = { claude: { model: "claude-fable-5", effort: "high" } };
   assert.equal(validateRegisteredPolicy(value), value);
 });
+
+test("explicit policy profile names retain registered legacy punctuation", (t) => {
+  const { root, file, env } = fixture(t);
+  const policy = {
+    schema_version: 1,
+    defaults: {},
+    workflows: {
+      groom: { codex: { profile: "gpt-5.6-sol-high", model: "gpt-5.6-sol", effort: "high" } },
+      rfc: { codex: { profile: "gpt-5.6-sol-high", model: "gpt-5.6-sol", effort: "high" } },
+    },
+  };
+  assert.doesNotThrow(() => validateRegisteredPolicy(policy));
+  saveExecutionPolicy(file, policy);
+  for (const resolve of [resolveGroomProfile, resolveRfcProfile]) {
+    const selected = resolve({ runtime: "codex", sourceDir: root, env });
+    assert.equal(selected.profile, "gpt-5.6-sol-high");
+    assert.equal(selected.model, "gpt-5.6-sol");
+  }
+  policy.workflows.groom.codex.profile = "not.registered";
+  assert.throws(() => validateRegisteredPolicy(policy), /unsupported/);
+});

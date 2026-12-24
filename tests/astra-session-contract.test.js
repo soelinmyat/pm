@@ -203,3 +203,135 @@ function makeRepo() {
   execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
   return root;
 }
+
+test("floor session readers and phase results preserve the selected exact successor and effort", () => {
+  const repo = makeRepo();
+  try {
+    for (const [workflow, api] of [
+      ["dev", dev],
+      ["groom", groom],
+      ["rfc", rfc],
+    ]) {
+      const session = api.createSession({
+        slug: `floor-${workflow}`,
+        sourceDir: repo,
+        profile: "codex-astra-floor",
+        runtime: "codex",
+        model: "gpt-6.3-astra",
+        reasoning: "high",
+      });
+      assert.deepEqual(api.validateSession(session), []);
+      for (const change of [
+        { model: "gpt-5.9-astra" },
+        { model: "unverified-model" },
+        { runtime: "claude" },
+        { reasoning: "extreme" },
+      ]) {
+        const copy = structuredClone(session);
+        Object.assign(copy.execution, change);
+        assert.ok(api.validateSession(copy).length > 0);
+      }
+      for (const change of [
+        { model: "gpt-6-astra" },
+        { model: "gpt-7-astra" },
+        { provider: "claude" },
+        { reasoning: "medium" },
+      ]) {
+        let result = workflowResult(session, session.execution.model);
+        if (workflow === "dev")
+          result = {
+            schema_version: 1,
+            run_id: session.run_id,
+            phase: session.phase,
+            attempt: 1,
+            status: "failed",
+            summary: "Observed runtime differs from selection",
+            commit: null,
+            files_changed: [],
+            evidence: [],
+            blocker: null,
+            runtime: result.runtime,
+          };
+        if (workflow === "groom") {
+          delete result.artifact;
+          delete result.reviewer_verdicts;
+        }
+        if (workflow === "rfc") {
+          delete result.proposal;
+          delete result.question_outcomes;
+          delete result.capability_downgrades;
+        }
+        Object.assign(result.runtime, change);
+        if (workflow === "dev")
+          assert.ok(
+            api
+              .validateResult(session, result)
+              .some((issue) => /cannot override|explicitly selected/.test(issue.message))
+          );
+        else
+          assert.throws(
+            () => api.recordResult(session, result),
+            /cannot override|explicitly selected/
+          );
+      }
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("older successor override sessions keep their original profiles and history on upgrade", () => {
+  const repo = makeRepo();
+  try {
+    for (const [workflow, api, profile] of [
+      ["dev", dev, "codex-workhorse"],
+      ["groom", groom, "gpt-5.6-sol-high"],
+      ["rfc", rfc, "gpt-5.6-sol-high"],
+    ]) {
+      const session = api.createSession({
+        slug: `legacy-${workflow}`,
+        sourceDir: repo,
+        profile,
+        runtime: "codex",
+        model: "gpt-6.3-astra",
+        reasoning: "high",
+      });
+      const bytes = JSON.stringify(session);
+      assert.deepEqual(api.validateSession(session), []);
+      assert.equal(JSON.stringify(session), bytes, "read must not relabel historical provenance");
+      const data =
+        workflow === "dev"
+          ? require("../skills/dev/references/model-profiles.json")
+          : workflow === "groom"
+            ? require("../scripts/lib/groom-runtime-profile").PROFILES
+            : require("../skills/rfc/references/model-profiles.json");
+      const {
+        assertRuntimeMatchesAstraProfile,
+      } = require("../scripts/lib/workflow-runtime/model-profile");
+      assert.doesNotThrow(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-6.3-astra", reasoning: "high" },
+        })
+      );
+      assert.throws(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-7-astra", reasoning: "high" },
+        })
+      );
+      assert.doesNotThrow(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-6.2-astra", reasoning: "medium" },
+          legacyRead: true,
+        })
+      );
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

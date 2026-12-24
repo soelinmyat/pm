@@ -1468,6 +1468,7 @@ function validateSession(session) {
         model: session.execution.model,
         effort: session.execution.reasoning,
         profileWasExplicit: true,
+        legacyRead: true,
       });
     } catch (error) {
       errors.push(issue("$.execution", error.message));
@@ -1524,6 +1525,7 @@ function validateSession(session) {
             data: GROOM_MODEL_PROFILES,
             execution: session.execution,
             runtime: entry.runtime,
+            legacyRead: true,
           });
         } catch (error) {
           errors.push(issue(`${at}.runtime`, error.message));

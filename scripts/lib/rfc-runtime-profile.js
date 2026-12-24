@@ -26,7 +26,7 @@ function resolveRfcProfile(options = {}) {
       provider,
       profileName: options.profile || policy?.profileName,
       overrides: {
-        ...(policy ? { effort: policy.effort } : {}),
+        ...(policy ? { model: policy.model, effort: policy.effort } : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.reasoning ? { effort: options.reasoning } : {}),
       },

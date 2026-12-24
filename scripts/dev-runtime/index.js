@@ -20,6 +20,7 @@ function resolveProfile({
   env = process.env,
   sourceDir,
   workflow = "dev",
+  legacyRead = false,
 }) {
   const environment = environmentOverrides(provider, env);
   const policy =
@@ -30,7 +31,12 @@ function resolveProfile({
     data: profiles,
     provider,
     profileName: profileName || policy?.profileName,
-    overrides: { ...(policy ? { effort: policy.effort } : {}), ...environment, ...overrides },
+    legacyRead,
+    overrides: {
+      ...(policy ? { model: policy.model, effort: policy.effort } : {}),
+      ...environment,
+      ...overrides,
+    },
   });
   delete resolved.allowBroadPermissions;
   const permission = provider === "codex" ? resolved.sandbox : resolved.permissionMode;
@@ -53,6 +59,7 @@ function buildLaunch(request) {
     overrides: request.profileOverrides,
     env: request.env,
     sourceDir: request.worktree,
+    legacyRead: request.legacyRead === true,
   });
   if (request.provider === "codex") return buildCodexLaunch({ ...request, profile });
   if (request.provider === "claude") return buildClaudeLaunch({ ...request, profile });

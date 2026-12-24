@@ -282,8 +282,11 @@ hashes. Its explicit migration command moves verified fallback symlinks into a
 private backup with a restore receipt; it preserves unrelated skills. See the
 installation guide for migration and rollback commands.
 
-Opt into [Astra 6.3 medium for formal Review](references/execution-policy.md#native-astra-63-formal-review)
-with `codex-astra-63`. Each reviewer requires a matching completed Codex turn.
+Use [`codex-astra-floor`](references/execution-policy.md#astra-6-and-newer) for
+explicit OpenAI Codex Astra 6 and newer selections across Dev, Groom, RFC and
+native Review. Select an exact available model and effort; each native reviewer
+requires a matching completed Codex turn. Legacy exact profiles, including
+`codex-astra-63` Medium, retain their identities. No silent fallback is allowed.
 The launcher allows 2 minutes for startup and a separate 30 minutes for each
 independent review and carry follow-up. Progress does not extend these limits.
 Failures identify the stage, elapsed time, and timeout or process failure;
