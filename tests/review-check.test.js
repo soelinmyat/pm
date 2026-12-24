@@ -7214,6 +7214,7 @@ for (const scenario of [
   "late-target",
   "anchor-rewrite",
   "double-delete",
+  "invalid-category",
   "mixed",
   "accepted",
   "current",
@@ -7336,7 +7337,14 @@ for (const scenario of [
     const bug = validFinding("bug");
     bug.evidence.pop();
     if (
-      !["current", "mixed", "accepted", "initial-consolidation", "late-target"].includes(scenario)
+      ![
+        "current",
+        "mixed",
+        "accepted",
+        "initial-consolidation",
+        "late-target",
+        "invalid-category",
+      ].includes(scenario)
     )
       attempt(1, [quality]);
     else quality.id = findingId(quality);
@@ -7434,6 +7442,22 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       quality.id = findingId(quality);
       const fixed = run([quality], true);
       assert.equal(fixed.status, 0, fixed.stderr);
+      return;
+    }
+    if (scenario === "invalid-category") {
+      const invalid = { ...validFinding("quality"), category: "overflow" };
+      invalid.id = findingId(invalid);
+      originalQualityId = invalid.id;
+      const first = run([invalid, invalid], "initial");
+      assert.equal(first.status, 0, first.stderr);
+      const repair = run([validFinding("quality")], true);
+      assert.equal(repair.status, 0, repair.stderr);
+      const reservation = JSON.parse(
+        fs.readFileSync(path.join(f.root, dir, "retry", worker.worker_id, "redispatch.json"))
+      );
+      assert.ok(!reservation.errors.includes("overflow"));
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repair.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
       return;
     }
     if (scenario === "late-target") {

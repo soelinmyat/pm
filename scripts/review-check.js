@@ -1407,7 +1407,11 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
         identityReady = false;
       }
       refs.add(evidenceKey);
-      if (REQUIRED_EVIDENCE[finding.category]?.has(evidence.kind)) categoryEvidence = true;
+      if (
+        assignedLenses.includes(finding.category) &&
+        REQUIRED_EVIDENCE[finding.category]?.has(evidence.kind)
+      )
+        categoryEvidence = true;
     }
     if (!overEvidenceBudget && !duplicateEvidence)
       for (const [index, evidence] of finding.evidence.entries()) {
@@ -1452,7 +1456,8 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
       );
       if (sources.size < 2) needed.push("reuse");
       if (!sources.size) needed.push("reuse-source");
-    } else if (!categoryEvidence) needed.push(finding.category);
+    } else if (!categoryEvidence && assignedLenses.includes(finding.category))
+      needed.push(finding.category);
     if (!categoryEvidence) missing(`does not support ${finding.category}`, needed);
     if (needed.length && finding.category === "bug")
       missing("bug requires source plus test, trace, or contract corroboration", needed);
