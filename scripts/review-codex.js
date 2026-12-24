@@ -18,6 +18,8 @@ const {
 
 // Leave room for both launcher observations, worker and target bindings, and JSON framing.
 const RESPONSE_BYTES = MAX_JSON_BYTES - 8192;
+const EVIDENCE_REMINDER =
+  " Before submitting, check each finding against its lens evidence bar. Bugs need source plus a test, trace or contract. Quality needs source or contract. Reuse needs two distinct source locators. Verify real citations and recompute finding IDs after evidence changes.";
 function protocolBudget(remaining = 64 * 1024 * 1024) {
   return (chunk) => {
     remaining -= Buffer.byteLength(chunk);
@@ -196,7 +198,9 @@ function observe(prompt, send, carry, lenses, runtime = astra) {
             {
               type: "text",
               text:
-                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings.\n" +
+                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings." +
+                EVIDENCE_REMINDER +
+                "\n" +
                 carry,
             },
           ],
@@ -381,7 +385,9 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       JSON.stringify(target.source) +
       " for " +
       worker.lenses.join(", ") +
-      ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
+      "." +
+      EVIDENCE_REMINDER +
+      " Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
     carry,
     worker.lenses,
     worker.runtime

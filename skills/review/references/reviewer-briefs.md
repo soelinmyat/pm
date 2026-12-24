@@ -90,7 +90,7 @@ confidence when the trust boundary or deployment configuration is not evidenced.
       "fix": "Invalidate the key after the durable write.",
       "fix_kind": "behavioral",
       "verify": "Exercise the cache invalidation regression in tests/cache.test.js.",
-      "evidence": [{ "kind": "source", "ref": "src/cache.js:42-45" }],
+      "evidence": [{ "kind": "source", "ref": "src/cache.js:42-45" }, { "kind": "test", "ref": "tests/cache.test.js:10-18" }],
       "change_anchors": [{ "path": "src/cache.js", "side": "head", "line_start": 42, "line_end": 45, "affected_ref": "src/cache.js:42-45", "relation": "The changed write path omits invalidation, leaving the affected read cache stale." }],
       "owner": "review",
       "disposition": "open",

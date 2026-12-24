@@ -7202,3 +7202,91 @@ test("Astra 6.3 allocations require distinct launcher threads even with differen
   });
   assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
 });
+
+test("native evidence correction reserves once for distinct failures and retains both signals", (t) => {
+  const f = makeFixture({ maxWorkers: 1 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const worker = f.target.allocation[0];
+  worker.profile = "codex-astra-floor";
+  Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  f.target.generator.version = "1.16.22";
+  write(f.root, f.targetPath, f.target);
+  const target = binding(f.root, f.targetPath);
+  const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
+  const dir = path.dirname(f.targetPath);
+  const attempt = (n, findings, threadId = "thread-" + n) => {
+    for (const finding of findings) finding.id = findingId(finding);
+    const verdicts = original.verdicts.map((v) => ({
+      ...v,
+      outcome: findings.some((x) => x.category === v.lens) ? "findings" : "clean",
+    }));
+    const launcher = {
+      modelProvider: "openai",
+      model: worker.runtime.model,
+      reasoningEffort: "medium",
+      threadId,
+      turnId: "turn-" + n,
+      status: "completed",
+    };
+    const receipt = dir + "/launcher/" + launcher.turnId + ".json";
+    const text = JSON.stringify({ verdicts, findings });
+    write(f.root, receipt, {
+      target,
+      worker_id: worker.worker_id,
+      launcher,
+      text,
+      independent: { launcher: { ...launcher, turnId: "first-" + n }, text },
+    });
+    const result = {
+      ...original,
+      ...worker,
+      target,
+      verdicts,
+      findings,
+      launcher: binding(f.root, receipt),
+    };
+    delete result.independent;
+    write(f.root, dir + "/retry/" + worker.worker_id + "/" + n + ".json", result);
+    return result;
+  };
+  const run = (...args) =>
+    spawnSync(
+      process.execPath,
+      [
+        require.resolve("../scripts/review-evidence-retry"),
+        f.targetPath,
+        worker.worker_id,
+        ...args,
+      ],
+      { cwd: f.root, encoding: "utf8" }
+    );
+  const quality = validFinding("quality");
+  quality.evidence[0].kind = "test";
+  const bug = validFinding("bug");
+  bug.evidence.pop();
+  attempt(1, [quality]);
+  attempt(2, [{ ...quality, rule: "different-rule" }]);
+  assert.match(run().stderr, /repeated/);
+  attempt(2, [bug]);
+  const reserve = run();
+  assert.equal(reserve.status, 0, reserve.stderr);
+  assert.notEqual(run().status, 0);
+  quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
+  const fixed = validFinding("bug");
+  attempt(3, [fixed]);
+  assert.match(run("check").stderr, /retain/);
+  attempt(3, [quality, { ...fixed, severity: "low" }]);
+  assert.match(run("check").stderr, /retain/);
+  attempt(3, [quality, fixed], "thread-1");
+  assert.match(run("check").stderr, /Reused/);
+  const result = attempt(3, [quality, fixed]);
+  const checked = run("check");
+  assert.equal(checked.status, 0, checked.stderr);
+  write(f.root, f.resultPaths[0], result);
+  const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+  assert.equal(report.ok, true, JSON.stringify(report.issues));
+  assert.equal(report.report.outcome, "failed");
+});

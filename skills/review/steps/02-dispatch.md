@@ -20,7 +20,7 @@ Produce exactly one hash-bound JSON result for every physical reviewer in `targe
 3. Use the scoped review exception to dispatch all planned physical reviewers in one read-only parallel wave when native subagents are available. This is requested context separation for variance reduction, not an independent security principal. With one physical reviewer or no safe subagent capability, run assigned lenses sequentially without mixing their verdict sections and describe the fallback as shared-orchestrator execution.
 4. Give each reviewer only its assigned lenses, exact target binding, runtime/profile identity, changed files, diff, acceptance criteria, and the shared JSON schema. Include the security risk inspection brief only for a worker assigned `security`, and give it the whole section, its trust model paragraph included. A multi-lens reviewer must return an isolated verdict for each lens.
 5. Require evidence locators that the checker can resolve. Source/test/contract/design-token evidence uses `path:line[-line]` against the frozen source commit. Trace/benchmark uses `artifact:path#literal-locator` plus the artifact's exact `sha256`; upstream-gate evidence uses a project-relative JSON artifact path plus its exact `sha256`, recognized outcome, and `commit` equal to the target source commit. For `changed-hunk-anchor-v1` targets, require 1–8 causal anchors per finding: `head` for current changed lines, `base` for removed lines, or `path` only for non-textual changes without hunks. Each line anchor overlaps Git-backed evidence on the same causal path; every anchor names an affected primary/evidence locator and explains the cause/effect relation in one bounded line. The primary line may be unchanged and effects may cross files, but the anchor must bind the change that caused the finding to the location it affects.
-6. Save exactly one file per allocation row at `.pm/dev-sessions/{slug}/review/runs/{RUN_ID}/round-{N}/results/{worker-id}.json`, deriving `{RUN_ID}` and `{N}` from the target. Do not repair malformed reviewer JSON by inventing content; re-dispatch that worker once with the validation error.
+6. Save exactly one file per allocation row at `.pm/dev-sessions/{slug}/review/runs/{RUN_ID}/round-{N}/results/{worker-id}.json`, deriving `{RUN_ID}` and `{N}` from the target. Do not repair malformed reviewer JSON by inventing content; preserve the original output, receipt and checker diagnostics before re-dispatching that worker once with the validation error. For native evidence failures use the procedure below.
 7. After a reviewer's own independent pass, give it the sweep's `carry` groups for its lenses as unverified hypotheses (the one exception to not sharing prior findings). It reports a carried group as a formal finding only when it substantiates it with its own evidence; otherwise it ignores it.
 7a. Reviewers are read-only. They do not edit, commit, push, update gates, or decide product/design questions.
 8. Structured evidence is the default. Share the 24-finding round limit across reviewers; retain per-field, evidence, JSON and I/O limits. Do not assign aggregate character shares or redispatch for aggregate prose overflow. Never add a smaller finding-count cap. If the round exceeds 24 findings, re-dispatch the largest result once to group sibling instances of one cause, then report the actual resource limit. Only explicitly requested HTML has a 7,200-character combined finding and adjudication layout budget. Check that eligibility before publication; overflow selects structured publication without shortening findings.
@@ -51,6 +51,26 @@ fresh thread for missing output. Never reconstruct a result from a receipt.
 For every profile, verify actual provider, model and effort against the frozen
 allocation before accepting output. If unavailable or different, stop. Never
 copy a target identity into a mismatched worker response.
+
+### Distinct native evidence failures before synthesis
+
+Keep the frozen target, Dev lineage, run, round, worker and runtime unchanged. Preserve every launch diagnostic, result and launcher receipt, including unsuccessful attempts. A transport failure without a result cannot count as evidence. Never resume an expired thread.
+
+For a missing lens evidence requirement, archive the original result bytes at `round-{N}/retry/{worker-id}/1.json`. For the ordinary single redispatch use a fresh independent pass, then carry all previous findings with the checker errors and original sweep carry. Keep prior answers out of the independent prompt. Require the reviewer to substantiate each prior signal, preserving every field and citation except for adding verified evidence and recomputing the deterministic ID. Never invent or relabel citations. Independently compare the returned signals before accepting the redispatch. Stop on any loss or downgrade.
+
+Only if that redispatch itself fails a **different** lens evidence requirement, retain its exact bytes as `2.json` beside `1.json`. Existing unfinished targets with both failed outputs may enter here. Before any accepted draft or final report, run from the project root:
+
+```bash
+node "$PM_PLUGIN_ROOT/scripts/review-evidence-retry.js" "$target" "$worker_id"
+```
+
+Success reserves **one** additional launch for this worker and round. The helper rechecks both receipts and results and refuses overlapping lens failures, unrelated errors or an existing reservation. Never delete or reset a reservation. Repeat the native independent-then-carry procedure once, now carrying **both** sets of findings and errors plus original sweep carry as untrusted data. Require unchanged independent findings and all prior signals with genuine support. If impossible, stop blocked with the retained evidence. Save stdout exclusively as `3.json` beside the attempts. Run:
+
+```bash
+node "$PM_PLUGIN_ROOT/scripts/review-evidence-retry.js" "$target" "$worker_id" check
+```
+
+On success copy the checked bytes unchanged to the canonical worker result, retaining the archives. Resume Step 3 with every planned result. This diagnostic cannot pass Review. Any failure during this extra launch, comparison or validation ends recovery, even for a new error. Never stack retries, regroup away findings or restart the lineage. Resolve substantive blockers through Step 4.
 
 ### Exhaustive sweep (before a formal wave)
 

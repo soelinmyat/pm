@@ -2826,7 +2826,109 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
+// Diagnostic only. Archived attempts never enter the report or satisfy a gate.
+function evidenceRetry(targetPath, workerId, check) {
+  const root = process.cwd();
+  const issues = [];
+  function requireValid() {
+    if (issues.length) throw new Error(JSON.stringify(issues));
+  }
+  const file = readJson(root, targetPath, "target", issues);
+  requireValid();
+  const target = file.value;
+  validateTarget(target, issues);
+  requireValid();
+  const { evidenceRoot } = reviewPathContext(targetPath, target.review_round, target.run_id);
+  validateLiveTarget(root, target, issues);
+  validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
+  requireValid();
+  const worker = target.allocation.find((w) => w.worker_id === workerId);
+  if (!isNativeProfile(worker?.profile)) throw new Error("Expected native allocation");
+  const dir = targetPath.replace(/target\.json$/, "retry/" + workerId + "/");
+  const threads = new Set(),
+    turns = new Set(),
+    errors = new Set(),
+    prior = [],
+    hashes = [];
+  for (let n = 1; n <= (check ? 3 : 2); n++) {
+    const attempt = readJson(root, dir + n + ".json", "attempt", issues);
+    requireValid();
+    const result = attempt.value;
+    if (result?.worker_id !== workerId) throw new Error("Wrong retry worker");
+    checkLauncher(root, result, file, threads, turns, () => true, issues);
+    requireValid();
+    validateResult(
+      root,
+      result,
+      attempt,
+      target,
+      file,
+      new Map([[workerId, worker]]),
+      new Set(),
+      [],
+      "result",
+      issues
+    );
+    if (n === 3) {
+      requireValid();
+      const receipt = readJson(root, result.launcher.path, "launcher", issues);
+      requireValid();
+      if (!receipt.value.independent)
+        throw new Error("Correction requires independent and carry turns");
+      for (const findings of prior) {
+        const remaining = [...result.findings];
+        for (const { id, evidence, ...signal } of findings) {
+          const same = require("node:util").isDeepStrictEqual;
+          const index = remaining.findIndex(
+            (candidate) =>
+              same(candidate, { ...signal, id: candidate.id, evidence: candidate.evidence }) &&
+              evidence.every((old) => candidate.evidence.some((item) => same(item, old)))
+          );
+          if (index < 0) throw new Error("Must retain prior finding and evidence " + id);
+          remaining.splice(index, 1);
+        }
+      }
+      break;
+    }
+    if (!issues.length) throw new Error("Expected failed evidence validation");
+    const current = new Set();
+    for (const { path: field, message } of issues) {
+      if (
+        !/^result\.findings\[\d+\]\.evidence$/.test(field) ||
+        !/^(does not support [a-z]+|bug requires source plus test, trace, or contract corroboration|reuse requires distinct changed-source and reusable-source locators)$/.test(
+          message
+        )
+      )
+        requireValid();
+      const key = result.findings[Number(field.match(/\d+/)[0])].category;
+      if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
+      current.add(key);
+    }
+    for (const key of current) errors.add(key);
+    issues.length = 0;
+    prior.push(result.findings);
+    hashes.push(attempt.sha256);
+  }
+  const reservation = dir + "reserved.json";
+  const record = { target: file.sha256, workerId, hashes, errors: [...errors] };
+  if (check) {
+    const saved = readJson(root, reservation, "reservation", issues);
+    requireValid();
+    if (!require("node:util").isDeepStrictEqual(saved.value, record))
+      throw new Error("Changed retry history");
+  } else {
+    require("./lib/project-file").writeProjectTextAtomic(
+      root,
+      reservation,
+      JSON.stringify(record),
+      { replace: false, fileMode: 0o600, directoryMode: 0o700 }
+    );
+  }
+  return record;
+}
+
 module.exports = {
+  evidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,
   buildCanonicalReport,
