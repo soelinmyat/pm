@@ -115,24 +115,7 @@ test("carried hypotheses reach only a separate follow-up on the same thread", ()
   const receive = start();
   function complete(id, turnId) {
     receive({ id, result: { turn: { id: turnId, status: "inProgress" } } });
-    return receive({
-      method: "turn/completed",
-      params: {
-        threadId: "t",
-        turn: {
-          id: turnId,
-          status: "completed",
-          error: null,
-          items: [
-            {
-              type: "agentMessage",
-              phase: "final_answer",
-              text: '{"verdicts":[{"lens":"bug","outcome":"clean","summary":"Checked source"}],"findings":[]}',
-            },
-          ],
-        },
-      },
-    });
+    return receive(completedTurn(turnId));
   }
   assert.equal(complete(2, "a"), undefined);
   assert.equal(sent.at(-1).params.threadId, "t");
@@ -164,6 +147,27 @@ test("protocol budget includes outgoing and incoming bytes across turns", () => 
   charge("x");
   assert.throws(() => charge(Buffer.alloc(1)), /transport budget/);
 });
+
+function completedTurn(id) {
+  return {
+    method: "turn/completed",
+    params: {
+      threadId: "t",
+      turn: {
+        id,
+        status: "completed",
+        error: null,
+        items: [
+          {
+            type: "agentMessage",
+            phase: "final_answer",
+            text: '{"verdicts":[{"lens":"bug","outcome":"clean","summary":"Checked source"}],"findings":[]}',
+          },
+        ],
+      },
+    },
+  };
+}
 
 // Deterministic clock and process: no sleeps and no real Codex child.
 function launchHarness(carry) {
@@ -235,26 +239,24 @@ function launchHarness(carry) {
     await emit({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
   }
   async function complete(id) {
-    await emit({
-      method: "turn/completed",
-      params: {
-        threadId: "t",
-        turn: {
-          id,
-          status: "completed",
-          error: null,
-          items: [
-            {
-              type: "agentMessage",
-              phase: "final_answer",
-              text: '{"verdicts":[{"lens":"bug","outcome":"clean","summary":"Checked source"}],"findings":[]}',
-            },
-          ],
-        },
-      },
-    });
+    await emit(completedTurn(id));
   }
-  return { promise, child, calls, killed, sent, timers, tick, emit, start, complete, flush };
+  return {
+    promise,
+    child,
+    calls,
+    killed,
+    sent,
+    timers,
+    tick,
+    advance: (ms) => {
+      now += ms;
+    },
+    emit,
+    start,
+    complete,
+    flush,
+  };
 }
 
 test("independent and carry receive separate fixed 30-minute budgets", async () => {
@@ -333,4 +335,27 @@ test("process exit, stream close, and spawn/write errors cannot look like timeou
     assert.equal(h.timers.size, 0);
     assert.deepEqual(h.killed, ["SIGKILL"]);
   }
+});
+
+for (const stage of ["startup", "independent", "carry"]) {
+  test(`${stage} rejects overdue buffered responses before timer callback runs`, async () => {
+    const h = launchHarness("carry");
+    if (stage !== "startup") await h.start();
+    if (stage === "carry") {
+      await h.complete("a");
+      await h.emit({ id: 3, result: { turn: { id: "b", status: "inProgress" } } });
+    }
+    h.advance(stage === "startup" ? 120_001 : 1_800_001);
+    if (stage === "startup") await h.emit({ id: 0, result: {} });
+    else await h.complete(stage === "independent" ? "a" : "b");
+    await assert.rejects(h.promise, new RegExp(`timeout.*stage=${stage}`));
+    assert.equal(h.timers.size, 0);
+  });
+}
+
+test("child stderr cannot bypass sanitized lifecycle diagnostics", async () => {
+  const h = launchHarness();
+  h.child.emit("exit", 7, null);
+  await assert.rejects(h.promise, /failure.*exit_code=7/);
+  assert.equal(h.calls[0][2].stdio[2], "ignore");
 });

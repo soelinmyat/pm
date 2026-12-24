@@ -211,34 +211,43 @@ async function launch(prompt, carry, lenses) {
     timer,
     child,
     lines,
-    input;
+    input,
+    deadline,
+    failureError;
   let rejectFailure;
   const failure = new Promise((_, reject) => {
     rejectFailure = reject;
   });
   function fail(reason, code, signal) {
+    if (failureError) return failureError;
     const now = performance.now();
     // Only local labels and numeric/allowlisted process metadata enter diagnostics.
     const exit = Number.isInteger(code) ? ` exit_code=${code}` : "";
     const killed =
       typeof signal === "string" && /^SIG[A-Z0-9]+$/.test(signal) ? ` signal=${signal}` : "";
-    rejectFailure(
-      new Error(
-        `Codex review ${reason}: stage=${stage} stage_elapsed_ms=${Math.floor(now - stageStarted)}` +
-          ` total_elapsed_ms=${Math.floor(now - started)}${exit}${killed}`
-      )
+    failureError = new Error(
+      `Codex review ${reason}: stage=${stage} stage_elapsed_ms=${Math.floor(now - stageStarted)}` +
+        ` total_elapsed_ms=${Math.floor(now - started)}${exit}${killed}`
     );
+    rejectFailure(failureError);
+    return failureError;
+  }
+  function checkDeadline() {
+    if (deadline !== undefined && performance.now() >= deadline) throw fail("timeout");
   }
   function enter(next) {
+    checkDeadline();
     clearTimeout(timer);
     stage = next;
     stageStarted = performance.now();
-    timer = setTimeout(() => fail("timeout"), next === "startup" ? 2 * 60 * 1000 : 30 * 60 * 1000);
+    const budget = next === "startup" ? 2 * 60 * 1000 : 30 * 60 * 1000;
+    deadline = stageStarted + budget;
+    timer = setTimeout(() => fail("timeout"), budget);
   }
   enter("startup");
   try {
     child = spawn("codex", ["app-server", "--listen", "stdio://"], {
-      stdio: ["pipe", "pipe", "inherit"],
+      stdio: ["pipe", "pipe", "ignore"],
     });
     child.on("error", () => fail("process failure"));
     child.on("exit", (code, signal) => fail("process failure", code, signal));
@@ -272,7 +281,9 @@ async function launch(prompt, carry, lenses) {
     const read = async () => {
       try {
         for await (const line of lines) {
+          checkDeadline();
           const result = receive(JSON.parse(line));
+          checkDeadline();
           if (result) return result;
         }
         fail("stdout closed failure", child.exitCode, child.signalCode);
@@ -283,7 +294,7 @@ async function launch(prompt, carry, lenses) {
     };
     return await Promise.race([failure, read()]);
   } catch {
-    fail("launcher failure");
+    if (!failureError) fail("launcher failure");
     return await failure;
   } finally {
     clearTimeout(timer);
