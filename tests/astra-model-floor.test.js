@@ -335,3 +335,29 @@ test("retained Review selection, not unrelated Dev identity, owns explicit overr
     })
   );
 });
+
+test("repeating the retained floor profile cannot silently downgrade its exact selection", () => {
+  const { resolveReviewProfile } = require("../scripts/review-target");
+  const retained = {
+    name: floor,
+    runtime: { provider: "codex", model: "gpt-7-astra", effort: "xhigh", external_effects: false },
+  };
+  assert.deepEqual(
+    resolveReviewProfile({ profile: floor, env: {} }, process.cwd(), null, retained),
+    retained
+  );
+  assert.equal(
+    resolveReviewProfile({ profile: floor, effort: "high", env: {} }, process.cwd(), null, retained)
+      .runtime.model,
+    "gpt-7-astra"
+  );
+  assert.equal(
+    resolveReviewProfile(
+      { profile: floor, model: "gpt-6.3-astra", env: {} },
+      process.cwd(),
+      null,
+      retained
+    ).runtime.effort,
+    "xhigh"
+  );
+});

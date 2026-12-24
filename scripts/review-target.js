@@ -638,7 +638,9 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
     throw new Error(`unknown or invalid review profile ${name}`);
   if (!profile.model || !profile.effort || profile.externalEffects !== false)
     throw new Error(`review profile ${name} lacks safe model metadata`);
-  if (!options.profile && retained) {
+  const retainSelection =
+    !options.profile || (profile.modelFloor !== undefined && retained?.name === name);
+  if (retainSelection && retained) {
     if (!matchesProfile(name, retained.runtime))
       throw new Error("retained Review runtime does not match its named profile");
     if (!options.model && !options.effort) return structuredClone(retained);
@@ -658,7 +660,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
     throw new Error("persisted Dev execution does not match its named Review profile");
   const effort =
     options.effort ||
-    (options.profile
+    (options.profile && !retainSelection
       ? profile.effort
       : retained?.runtime.effort ||
         phasePolicy?.effort ||
@@ -667,7 +669,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
         profile.effort);
   const model =
     options.model ||
-    (options.profile
+    (options.profile && !retainSelection
       ? profile.model
       : retained?.runtime.model ||
         phasePolicy?.model ||
