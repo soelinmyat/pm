@@ -2886,6 +2886,17 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     throw new Error("Ordinary redispatch exhausted");
   if (initial) {
     if (exhausted(root, dir)) throw new Error("Missing initial archive");
+    const canonicalResult = expectedReviewPath(evidenceRoot, target.review_round, "result", {
+      workerId,
+    });
+    if (fs.lstatSync(canonicalResult, { throwIfNoEntry: false })?.size) {
+      const saved = readJson(root, canonicalResult, "existing result", issues);
+      requireValid();
+      if (saved.value?.launcher?.path)
+        throw new Error(
+          "Existing native result: archive exact bytes as " + dir + "1.json before redispatch"
+        );
+    }
     return {
       finish(encoded) {
         beforeSynthesis();
@@ -2946,20 +2957,42 @@ function sameSignal(signal, candidate) {
 }
 
 // Match distinct signals even when several corrections extend the same subset.
-function unmatchedSignals(prior, corrected, capacity = false) {
+function unmatchedSignals(
+  prior,
+  corrected,
+  capacity = false,
+  repairs = new Map(),
+  grouping = false
+) {
   const same = require("node:util").isDeepStrictEqual;
   const matches = new Map();
+  function compatible(signal, candidate) {
+    const invalid = repairs.get(signal);
+    if (!object(signal)) return false;
+    const expected = { ...signal };
+    if (invalid)
+      for (const field of invalid) {
+        if (field.startsWith("evidence")) continue;
+        if (Object.hasOwn(candidate, field)) expected[field] = candidate[field];
+        else delete expected[field];
+      }
+    if (!sameSignal(expected, candidate)) return false;
+    if (capacity)
+      return (
+        new Set([...candidate.evidence, ...signal.evidence].map(evidenceIdentityKey)).size <=
+        MAX_EVIDENCE_PER_FINDING
+      );
+    if (!Array.isArray(signal.evidence)) return invalid?.has("evidence");
+    return signal.evidence.every(
+      (old, i) =>
+        invalid?.has("evidence[" + i + "]") || candidate.evidence.some((item) => same(item, old))
+    );
+  }
+  if (grouping)
+    return prior.filter((signal) => !corrected.some((candidate) => compatible(signal, candidate)));
   function assign(signal, seen) {
     for (const candidate of corrected) {
-      if (
-        seen.has(candidate) ||
-        !sameSignal(signal, candidate) ||
-        (capacity
-          ? new Set([...candidate.evidence, ...signal.evidence].map(evidenceIdentityKey)).size >
-            MAX_EVIDENCE_PER_FINDING
-          : !signal.evidence.every((old) => candidate.evidence.some((item) => same(item, old))))
-      )
-        continue;
+      if (seen.has(candidate) || !compatible(signal, candidate)) continue;
       seen.add(candidate);
       if (!matches.has(candidate) || assign(matches.get(candidate), seen)) {
         matches.set(candidate, signal);
@@ -3024,35 +3057,16 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
     );
   }
   for (const prior of history.prior) {
-    if (history.errors.has("overflow")) {
-      // Grouping may combine siblings but cannot silently clear a blocking lens.
-      for (const finding of prior)
-        if (
-          !result.findings.some(
-            (candidate) =>
-              candidate.category === finding.category &&
-              SEVERITIES.indexOf(candidate.severity) >= SEVERITIES.indexOf(finding.severity)
-          )
-        )
-          throw new Error("Grouping lost a lens or downgraded severity");
-    } else {
-      for (const index of history.malformed) {
-        const original = prior[index];
-        if (
-          ["critical", "high"].includes(original?.severity) &&
-          !result.findings.some(
-            (candidate) =>
-              candidate.issue === original.issue &&
-              SEVERITIES.indexOf(candidate.severity) >= SEVERITIES.indexOf(original.severity)
-          )
-        )
-          throw new Error("Malformed repair lost a blocking finding");
-      }
-      requireRetention(
-        prior.filter((_, i) => !history.malformed.has(i)),
-        result.findings
-      );
-    }
+    if (
+      unmatchedSignals(
+        prior,
+        result.findings,
+        false,
+        history.malformed,
+        history.errors.has("overflow")
+      ).length
+    )
+      throw new Error("Must retain all prior signals and valid evidence");
   }
 }
 
@@ -3090,7 +3104,7 @@ function retryHistory(
       throw new Error("Invalid redispatch history");
   }
   const errors = new Set(),
-    malformed = new Set(),
+    malformed = new Map(),
     prior = [],
     bindings = [];
   function inspect(n) {
@@ -3183,8 +3197,19 @@ function retryHistory(
       const failure = evidenceFailures.get(issue);
       if (!failure) {
         if (!retry && /^result\.(findings\[|verdicts(?:\[|$))/.test(issue.path)) {
-          const index = issue.path.match(/^result\.findings\[(\d+)\]/);
-          if (index) malformed.add(Number(index[1]));
+          const index = issue.path.match(
+            /^result\.findings\[(\d+)\](?:\.(evidence\[\d+\]|[^.[]+))?/
+          );
+          if (index) {
+            const signal = findings[Number(index[1])];
+            if (!malformed.has(signal)) malformed.set(signal, new Set());
+            const fields = malformed.get(signal);
+            if (index[2]) fields.add(index[2]);
+            else if (issue.message.includes("line range")) {
+              fields.add("line_start");
+              fields.add("line_end");
+            }
+          }
           current.add("malformed");
           continue;
         }

@@ -7215,9 +7215,14 @@ for (const scenario of [
   "malformed",
   "overflow",
   "lost",
+  "legacy",
+  "decision-loss",
+  "group-loss",
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
-    const f = makeFixture({ maxWorkers: scenario === "overflow" ? 2 : 1 });
+    const f = makeFixture({
+      maxWorkers: scenario === "overflow" || scenario === "group-loss" ? 2 : 1,
+    });
     t.after(() => {
       for (const dir of [f.root, f.root + "-origin.git"])
         fs.rmSync(dir, { recursive: true, force: true });
@@ -7225,7 +7230,7 @@ for (const scenario of [
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
-    if (scenario === "overflow")
+    if (scenario === "overflow" || scenario === "group-loss")
       Object.assign(f.target.allocation[1], { runtime: worker.runtime, profile: worker.profile });
     if (
       !["ordinary", "current", "mixed", "accepted", "lost", "malformed", "overflow"].includes(
@@ -7346,6 +7351,26 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "legacy") {
+      fs.renameSync(
+        path.join(f.root, dir, "retry", worker.worker_id, "1.json"),
+        path.join(f.root, f.resultPaths[0])
+      );
+      assert.match(run([quality], "initial").stderr, /archive.*1.json/);
+      return;
+    }
+    if (scenario === "decision-loss") {
+      const valid = validFinding("quality");
+      const invalid = attempt(1, [
+        { ...valid, confidence: 101, severity: "medium", decision_required: true },
+      ]);
+      originalQualityId = invalid.findings[0].id;
+      const repaired = run([{ ...valid, severity: "medium" }], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
     if (scenario === "malformed") {
       const valid = validFinding("quality");
       const invalid = attempt(1, [{ ...valid, confidence: 101 }]);
@@ -7357,8 +7382,15 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.ok(checked.ok, JSON.stringify(checked.issues));
       return;
     }
-    if (scenario === "overflow") {
+    if (scenario === "overflow" || scenario === "group-loss") {
       const findings = uniqueFindings(worker.lenses[0], 13, "siblings");
+      if (scenario === "overflow") {
+        findings[12].rule = findings[11].rule;
+        findings[12].evidence.push({
+          kind: "source",
+          ref: "skills/dev/references/model-profiles.json:1",
+        });
+      }
       attempt(1, findings);
       originalQualityId = findings[0].id;
       const peer = f.target.allocation[1];
@@ -7383,8 +7415,22 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       });
       peerResult.launcher = binding(f.root, peerReceipt);
       write(f.root, dir + "/retry/" + peer.worker_id + "/1.json", peerResult);
-      const grouped = run(findings.slice(0, 12), true);
+      write(f.root, f.resultPaths[1], peerResult);
+      const grouped = run(
+        scenario === "overflow" ? [...findings.slice(0, 11), findings[12]] : findings.slice(0, 12),
+        true
+      );
       assert.equal(grouped.status, 0, grouped.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), grouped.stdout);
+      const report = checkReview({
+        root: f.root,
+        targetPath: f.targetPath,
+        resultPaths: f.resultPaths,
+        reportPath: f.roundReportPath,
+        writeReport: true,
+      });
+      if (scenario === "group-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
       return;
     }
     if (scenario === "accepted") {
