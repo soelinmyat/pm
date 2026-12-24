@@ -2858,7 +2858,14 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       fileMode: 0o600,
       directoryMode: 0o700,
     });
-  function beforeSynthesis() {
+  function revalidate() {
+    const fresh = readJson(root, targetPath, "target", issues);
+    requireValid();
+    if (fresh.sha256 !== targetHash) throw new Error("Target changed during review");
+    beforeSynthesis(true);
+    return fresh;
+  }
+  function beforeSynthesis(finishing = false) {
     if (target.dev_context) {
       const live = require("./review-target").loadDevContext(
         root,
@@ -2868,7 +2875,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       if (!require("node:util").isDeepStrictEqual(live.context, target.dev_context))
         throw new Error("Changed Dev context");
     }
-    if (!initial) {
+    if (!initial || finishing) {
       validateLiveTarget(root, target, issues);
       validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
     }
@@ -2925,7 +2932,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     return {
       preserve,
       finish(encoded) {
-        beforeSynthesis();
+        revalidate();
         publish("1.json", encoded);
       },
     };
@@ -2945,11 +2952,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     preserve,
     finish(encoded) {
       if (retry) publish("3.json", encoded);
-      const fresh = readJson(root, targetPath, "target", issues);
-      requireValid();
-      if (fresh.sha256 !== targetHash) throw new Error("Target changed during correction");
-      target = fresh.value;
-      beforeSynthesis();
+      const fresh = revalidate();
       const history = retryHistory(root, fresh, workerId, retry);
       if (history.reservation !== reservation) throw new Error("Changed retry history");
       if (!retry) return publish("2.json", encoded);
@@ -3005,6 +3008,15 @@ function unmatchedSignals(
             left = left.change_anchors;
             right = right.change_anchors;
             key = part[1];
+            // A range or hunk diagnostic on an existing anchor never releases
+            // its causal relation, path, side or affected evidence locator.
+            if (!part[2] && object(left[key])) {
+              for (const line of ["line_start", "line_end"]) {
+                if (Object.hasOwn(right[key], line)) left[key][line] = right[key][line];
+                else delete left[key][line];
+              }
+              continue;
+            }
             if (part[2]) {
               left = left[key];
               right = right[key];

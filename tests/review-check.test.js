@@ -7211,6 +7211,8 @@ for (const scenario of [
   "consolidation",
   "initial-consolidation",
   "late-draft",
+  "late-target",
+  "anchor-rewrite",
   "mixed",
   "accepted",
   "current",
@@ -7307,7 +7309,9 @@ for (const scenario of [
     quality.evidence[0].kind = "test";
     const bug = validFinding("bug");
     bug.evidence.pop();
-    if (!["current", "mixed", "accepted", "initial-consolidation"].includes(scenario))
+    if (
+      !["current", "mixed", "accepted", "initial-consolidation", "late-target"].includes(scenario)
+    )
       attempt(1, [quality]);
     else quality.id = findingId(quality);
     let originalQualityId = quality.id;
@@ -7325,6 +7329,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  const turnId=process.env.THREAD+"-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
  if(process.env.THREAD!=="initial"&&["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
+ if(id===3&&process.env.LATE_TARGET)require("node:fs").appendFileSync(process.env.LATE_TARGET," ");
  if(id===3&&process.env.LATE_DRAFT)require("node:fs").writeFileSync(process.env.LATE_DRAFT,"{}");
  const text=id===2?process.env.FIRST:process.env.FINAL;
  send({method:"turn/completed",params:{threadId:process.env.THREAD,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
@@ -7351,6 +7356,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           env: {
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
+            LATE_TARGET: scenario === "late-target" ? f.targetPath : "",
             LATE_DRAFT: scenario === "late-draft" ? dir + "/draft-report.json" : "",
             QUALITY: originalQualityId,
             THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
@@ -7397,6 +7403,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.equal(fs.existsSync(path.join(archive, "1.json")), false);
       return;
     }
+    if (scenario === "late-target") {
+      assert.match(run([quality], "initial").stderr, /Target changed/);
+      assert.equal(
+        fs.existsSync(path.join(f.root, dir, "retry", worker.worker_id, "1.json")),
+        false
+      );
+      return;
+    }
     if (scenario === "late-draft") {
       const failed = run([quality], true);
       assert.match(failed.stderr, /before synthesis/);
@@ -7415,7 +7429,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(run([quality], true).stderr, /Dev context/);
       return;
     }
-    if (["anchor-loss", "unknown"].includes(scenario)) {
+    if (["anchor-loss", "anchor-rewrite", "unknown"].includes(scenario)) {
       const valid = validFinding("quality");
       const broken = structuredClone(valid);
       if (scenario === "anchor-loss")
@@ -7424,13 +7438,16 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           relation: "",
           affected_ref: "src/example.js:1-1",
         });
-      else broken["severity.detail"] = "extra";
+      else if (scenario === "anchor-rewrite") {
+        broken.change_anchors[0].line_end = 0;
+        broken.change_anchors[0].relation = "Do not drop this causal explanation.";
+      } else broken["severity.detail"] = "extra";
       originalQualityId = attempt(1, [broken]).findings[0].id;
       const repaired = run([valid], true);
       assert.equal(repaired.status, 0, repaired.stderr);
       fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
       const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
-      if (scenario === "anchor-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      if (scenario.startsWith("anchor-")) assert.match(JSON.stringify(report.issues), /retain/);
       else assert.ok(report.ok, JSON.stringify(report.issues));
       return;
     }
