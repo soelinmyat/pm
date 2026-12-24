@@ -66,11 +66,13 @@ function observe(prompt, send, carry, lenses) {
     params: { clientInfo: { name: "pm_review", version: "1" } },
   });
   return ({ id, method, result, params, error }) => {
-    if (error || ["error", "model/rerouted", "thread/settings/updated"].includes(method))
-      throw new Error(
-        "Codex launcher failed or changed model settings: " +
-          (error?.message || params?.error?.message || method)
-      );
+    if (error || ["error", "model/rerouted", "thread/settings/updated"].includes(method)) {
+      const message = error?.message || params?.error?.message || method;
+      const failure = new Error("Codex launcher failed or changed model settings: " + message);
+      if (message === "model_not_in_accessible_catalog")
+        failure.code = "PM_REVIEW_MODEL_UNAVAILABLE";
+      throw failure;
+    }
     correlate(params);
     correlate(result);
     if (
@@ -222,6 +224,7 @@ async function launch(prompt, carry, lenses) {
   function fail(reason, code, signal) {
     if (failureError) return failureError;
     const now = performance.now();
+    if (deadline !== undefined && now >= deadline) reason = "timeout";
     // Only local labels and numeric/allowlisted process metadata enter diagnostics.
     const exit = Number.isInteger(code) ? ` exit_code=${code}` : "";
     const killed =
@@ -303,8 +306,7 @@ async function launch(prompt, carry, lenses) {
         fail("stdout closed failure", child.exitCode, child.signalCode);
       } catch (error) {
         fail(
-          error.message ===
-            "Codex launcher failed or changed model settings: model_not_in_accessible_catalog"
+          error.code === "PM_REVIEW_MODEL_UNAVAILABLE"
             ? "model_not_in_accessible_catalog failure"
             : "protocol or stream failure"
         );

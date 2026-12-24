@@ -435,3 +435,30 @@ test("known model-unavailable code remains actionable without arbitrary server t
   });
   await assert.rejects(h.promise, /model_not_in_accessible_catalog failure.*stage=independent/);
 });
+
+for (const stage of ["startup", "independent", "carry"]) {
+  for (const event of ["exit", "error", "stdin", "stdout"]) {
+    test(`${stage} expiry takes precedence over late ${event} failure`, async () => {
+      const h = launchHarness("carry");
+      if (stage !== "startup") await h.start();
+      if (stage === "carry") await h.complete("a");
+      h.advance(stage === "startup" ? 120_001 : 1_800_001);
+      if (event === "exit") h.child.emit("exit", 7, null);
+      if (event === "error") h.child.emit("error", new Error("secret"));
+      if (event === "stdin") h.child.stdin.emit("error", new Error("secret"));
+      if (event === "stdout") h.child.stdout.end();
+      await assert.rejects(h.promise, new RegExp(`timeout.*stage=${stage}`));
+      assert.equal(h.timers.size, 0);
+    });
+  }
+}
+
+test("non-string model error cannot impersonate the allowlisted token", async () => {
+  const h = launchHarness();
+  await h.start();
+  await h.emit({
+    method: "error",
+    params: { error: { message: ["model_not_in_accessible_catalog"] } },
+  });
+  await assert.rejects(h.promise, /protocol or stream failure/);
+});
