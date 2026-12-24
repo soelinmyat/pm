@@ -2896,10 +2896,11 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
   if (!carry) throw new Error("Evidence recovery requires carry");
   file.value = target;
   if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
-  const { prior, bindings, reservation } = retryHistory(root, file, workerId, retry);
+  const { prior, bindings, reservation, errors } = retryHistory(root, file, workerId, retry);
   publish(retry ? "reserved.json" : "redispatch.json", reservation);
   return {
     prior,
+    mode: [...errors],
     reservation: retry
       ? { path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) }
       : undefined,
@@ -3022,7 +3023,37 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
       issues
     );
   }
-  for (const prior of history.prior) requireRetention(prior, result.findings);
+  for (const prior of history.prior) {
+    if (history.errors.has("overflow")) {
+      // Grouping may combine siblings but cannot silently clear a blocking lens.
+      for (const finding of prior)
+        if (
+          !result.findings.some(
+            (candidate) =>
+              candidate.category === finding.category &&
+              SEVERITIES.indexOf(candidate.severity) >= SEVERITIES.indexOf(finding.severity)
+          )
+        )
+          throw new Error("Grouping lost a lens or downgraded severity");
+    } else {
+      for (const index of history.malformed) {
+        const original = prior[index];
+        if (
+          ["critical", "high"].includes(original?.severity) &&
+          !result.findings.some(
+            (candidate) =>
+              candidate.issue === original.issue &&
+              SEVERITIES.indexOf(candidate.severity) >= SEVERITIES.indexOf(original.severity)
+          )
+        )
+          throw new Error("Malformed repair lost a blocking finding");
+      }
+      requireRetention(
+        prior.filter((_, i) => !history.malformed.has(i)),
+        result.findings
+      );
+    }
+  }
 }
 
 function retryHistory(
@@ -3059,6 +3090,7 @@ function retryHistory(
       throw new Error("Invalid redispatch history");
   }
   const errors = new Set(),
+    malformed = new Set(),
     prior = [],
     bindings = [];
   function inspect(n) {
@@ -3111,16 +3143,48 @@ function retryHistory(
   }
   for (const n of retry ? [1, 2] : [1]) {
     const findings = inspect(n);
-    if (!issues.length) throw new Error("Expected failed evidence validation");
+    if (!issues.length) {
+      if (retry) throw new Error("Expected failed evidence validation");
+      // Step 8 allows one largest-result grouping, never an evidence correction.
+      let count = findings.length;
+      const seenThreads = new Set(),
+        seenTurns = new Set();
+      for (const peer of target.allocation) {
+        if (peer.worker_id === workerId) continue;
+        const name = retryDirectory(file.relative, peer.worker_id) + "1.json";
+        if (!charge(name)) throw new Error("Overflow history exceeds budget");
+        const saved = readJson(root, name, "peer", issues);
+        requireValid();
+        checkLauncher(root, saved.value, file, seenThreads, seenTurns, charge, issues);
+        validateResult(
+          root,
+          saved.value,
+          saved,
+          target,
+          file,
+          new Map([[peer.worker_id, peer]]),
+          new Set(),
+          [],
+          "peer",
+          issues
+        );
+        requireValid();
+        if (saved.value.findings.length > findings.length)
+          throw new Error("Group the largest result");
+        count += saved.value.findings.length;
+        bindings.push(binding(saved));
+      }
+      if (count <= MAX_FINDINGS_PER_ROUND)
+        throw new Error("Expected failed evidence validation or round overflow");
+      errors.add("overflow");
+    }
     const current = new Set();
     for (const issue of issues) {
       const failure = evidenceFailures.get(issue);
       if (!failure) {
-        if (
-          !retry &&
-          /^result\.(findings|verdicts)\[/.test(issue.path) &&
-          findings.every((f) => object(f) && Array.isArray(f.evidence))
-        ) {
+        if (!retry && /^result\.(findings\[|verdicts(?:\[|$))/.test(issue.path)) {
+          const index = issue.path.match(/^result\.findings\[(\d+)\]/);
+          if (index) malformed.add(Number(index[1]));
           current.add("malformed");
           continue;
         }
@@ -3135,13 +3199,25 @@ function retryHistory(
     }
     for (const key of current) errors.add(key);
     issues.length = 0;
+    if (n === 2 && boundTargetGeneratorVersion(target.generator?.version, "1.16.23"))
+      requireRetention(prior[0], findings);
     prior.push(findings);
   }
   const unmatched = unmatchedSignals(prior[0], prior[1] || [], true);
   if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
     throw new Error("Prior signals exceed reviewer capacity");
   const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
-  return { prior, bindings, reservation, archive, verifyOrdinary, inspect, requireValid };
+  return {
+    prior,
+    bindings,
+    reservation,
+    archive,
+    verifyOrdinary,
+    inspect,
+    requireValid,
+    errors,
+    malformed,
+  };
 }
 
 function exhausted(root, dir) {

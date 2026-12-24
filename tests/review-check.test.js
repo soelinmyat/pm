@@ -7212,9 +7212,12 @@ for (const scenario of [
   "mixed",
   "accepted",
   "current",
+  "malformed",
+  "overflow",
+  "lost",
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
-    const f = makeFixture({ maxWorkers: 1 });
+    const f = makeFixture({ maxWorkers: scenario === "overflow" ? 2 : 1 });
     t.after(() => {
       for (const dir of [f.root, f.root + "-origin.git"])
         fs.rmSync(dir, { recursive: true, force: true });
@@ -7222,7 +7225,13 @@ for (const scenario of [
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
-    if (!["ordinary", "current", "mixed", "accepted"].includes(scenario))
+    if (scenario === "overflow")
+      Object.assign(f.target.allocation[1], { runtime: worker.runtime, profile: worker.profile });
+    if (
+      !["ordinary", "current", "mixed", "accepted", "lost", "malformed", "overflow"].includes(
+        scenario
+      )
+    )
       f.target.generator.version = "1.16.22";
     write(f.root, f.targetPath, f.target);
     const target = binding(f.root, f.targetPath);
@@ -7272,7 +7281,7 @@ for (const scenario of [
     bug.evidence.pop();
     if (!["current", "mixed", "accepted"].includes(scenario)) attempt(1, [quality]);
     else quality.id = findingId(quality);
-    const originalQualityId = quality.id;
+    let originalQualityId = quality.id;
     const bin = path.join(f.root, ".pm/bin");
     fs.mkdirSync(bin);
     fs.writeFileSync(
@@ -7337,6 +7346,47 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "malformed") {
+      const valid = validFinding("quality");
+      const invalid = attempt(1, [{ ...valid, confidence: 101 }]);
+      originalQualityId = invalid.findings[0].id;
+      const repaired = run([valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const checked = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      assert.ok(checked.ok, JSON.stringify(checked.issues));
+      return;
+    }
+    if (scenario === "overflow") {
+      const findings = uniqueFindings(worker.lenses[0], 13, "siblings");
+      attempt(1, findings);
+      originalQualityId = findings[0].id;
+      const peer = f.target.allocation[1];
+      const peerResult = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[1])));
+      const peers = uniqueFindings(peer.lenses[0], 12, "other");
+      peerResult.findings = peers;
+      peerResult.verdicts[0].outcome = "findings";
+      Object.assign(peerResult, { target, profile: peer.profile, runtime: peer.runtime });
+      const peerReceipt = dir + "/launcher/peer.json";
+      write(f.root, peerReceipt, {
+        target,
+        worker_id: peer.worker_id,
+        launcher: {
+          threadId: "peer-thread",
+          turnId: "peer",
+          modelProvider: "openai",
+          model: worker.runtime.model,
+          reasoningEffort: worker.runtime.effort,
+          status: "completed",
+        },
+        text: JSON.stringify({ findings: peers, verdicts: peerResult.verdicts }),
+      });
+      peerResult.launcher = binding(f.root, peerReceipt);
+      write(f.root, dir + "/retry/" + peer.worker_id + "/1.json", peerResult);
+      const grouped = run(findings.slice(0, 12), true);
+      assert.equal(grouped.status, 0, grouped.stderr);
+      return;
+    }
     if (scenario === "accepted") {
       const initial = run([], "initial");
       assert.equal(initial.status, 0, initial.stderr);
@@ -7414,14 +7464,18 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(run().stderr, /Reused/);
     }
     quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
-    if (scenario === "current") {
+    if (scenario === "current" || scenario === "lost") {
       attempt(2, [quality, bug]);
       assert.match(run().stderr, /redispatch/);
       const second = path.join(f.root, dir, "retry", worker.worker_id, "2.json");
       fs.unlinkSync(second);
-      const ordinary = run([quality, bug], true);
+      const ordinary = run(scenario === "lost" ? [bug] : [quality, bug], true);
       assert.equal(ordinary.status, 0, ordinary.stderr);
       assert.equal(fs.readFileSync(second, "utf8"), ordinary.stdout);
+      if (scenario === "lost") {
+        assert.match(run([quality, validFinding("bug")]).stderr, /retain/);
+        return;
+      }
     } else attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
     const fixed = validFinding("bug");
     if (scenario === "preserved") {
