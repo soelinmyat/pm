@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 const { spawn } = require("node:child_process");
+const { performance } = require("node:perf_hooks");
 const { createHash } = require("node:crypto");
 const { createInterface } = require("node:readline");
 const { readProjectInput, writeProjectTextAtomic } = require("./lib/project-file");
@@ -65,11 +66,13 @@ function observe(prompt, send, carry, lenses) {
     params: { clientInfo: { name: "pm_review", version: "1" } },
   });
   return ({ id, method, result, params, error }) => {
-    if (error || ["error", "model/rerouted", "thread/settings/updated"].includes(method))
-      throw new Error(
-        "Codex launcher failed or changed model settings: " +
-          (error?.message || params?.error?.message || method)
-      );
+    if (error || ["error", "model/rerouted", "thread/settings/updated"].includes(method)) {
+      const message = error?.message || params?.error?.message || method;
+      const failure = new Error("Codex launcher failed or changed model settings: " + message);
+      if (message === "model_not_in_accessible_catalog")
+        failure.code = "PM_REVIEW_MODEL_UNAVAILABLE";
+      throw failure;
+    }
     correlate(params);
     correlate(result);
     if (
@@ -204,46 +207,124 @@ function observe(prompt, send, carry, lenses) {
 }
 
 async function launch(prompt, carry, lenses) {
-  const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
-    stdio: ["pipe", "pipe", "inherit"],
-    // One wall-clock budget for the independent review and carry follow-up together.
-    timeout: 30 * 60 * 1000,
-    killSignal: "SIGKILL",
+  const started = performance.now();
+  let stage = "startup",
+    stageStarted = started,
+    timer,
+    child,
+    lines,
+    input,
+    deadline,
+    failureError,
+    exited = false;
+  let rejectFailure;
+  const failure = new Promise((_, reject) => {
+    rejectFailure = reject;
   });
-  child.on("error", (error) => child.stdout.destroy(error));
-  child.stdin.on("error", (error) => child.stdout.destroy(error));
-  const charge = protocolBudget();
-  async function* boundedStream() {
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    for await (const chunk of child.stdout) {
-      charge(chunk);
-      yield decoder.decode(chunk, { stream: true });
-    }
-    decoder.decode();
+  function fail(reason, code, signal) {
+    if (failureError) return failureError;
+    const now = performance.now();
+    if (deadline !== undefined && now >= deadline) reason = "timeout";
+    // Only local labels and numeric/allowlisted process metadata enter diagnostics.
+    const exit = Number.isInteger(code) ? ` exit_code=${code}` : "";
+    const killed =
+      typeof signal === "string" && /^SIG[A-Z0-9]+$/.test(signal) ? ` signal=${signal}` : "";
+    failureError = new Error(
+      `Codex review ${reason}: stage=${stage} stage_elapsed_ms=${Math.floor(now - stageStarted)}` +
+        ` total_elapsed_ms=${Math.floor(now - started)}${exit}${killed}`
+    );
+    rejectFailure(failureError);
+    return failureError;
   }
-  const lines = createInterface({
-    input: require("node:stream").Readable.from(boundedStream(), { objectMode: false }),
-  });
+  function checkDeadline() {
+    if (deadline !== undefined && performance.now() >= deadline) throw fail("timeout");
+  }
+  function enter(next) {
+    checkDeadline();
+    clearTimeout(timer);
+    stage = next;
+    stageStarted = performance.now();
+    const budget = next === "startup" ? 2 * 60 * 1000 : 30 * 60 * 1000;
+    deadline = stageStarted + budget;
+    timer = setTimeout(() => fail("timeout"), budget);
+  }
+  enter("startup");
   try {
+    child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.on("error", () => fail("process failure"));
+    child.on("exit", (code, signal) => {
+      exited = true;
+      // A clean exit may precede draining its final stdout bytes. The stage
+      // deadline still bounds an inherited pipe that never closes.
+      if (code !== 0 || signal) fail("process failure", code, signal);
+    });
+    child.stdin.on("error", () => fail("stdin failure"));
+    const charge = protocolBudget();
+    async function* boundedStream() {
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      for await (const chunk of child.stdout) {
+        charge(chunk);
+        yield decoder.decode(chunk, { stream: true });
+      }
+      decoder.decode();
+    }
+    input = require("node:stream").Readable.from(boundedStream(), { objectMode: false });
+    lines = createInterface({ input });
+    const streamFailure = (error) =>
+      fail(
+        error?.code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+          ? "UTF-8 stream failure"
+          : "stream failure"
+      );
+    input.on("error", streamFailure);
+    lines.on("error", streamFailure);
     const receive = observe(
       prompt,
       (message) => {
+        if (exited || child.stdin.destroyed || child.stdin.writableEnded)
+          throw fail("process failure", child.exitCode, child.signalCode);
         const wire = JSON.stringify(message) + "\n";
         charge(wire);
+        // Only observe's validated transitions can reset the wall-clock budget.
+        // Include turn/start acknowledgement time; progress never extends a turn.
+        if (message.method === "turn/start") enter(message.id === 2 ? "independent" : "carry");
         child.stdin.write(wire);
       },
       carry,
       lenses
     );
-    for await (const line of lines) {
-      const result = receive(JSON.parse(line));
-      if (result) return result;
-    }
-    throw new Error("Codex closed before review completed");
+    const read = async () => {
+      try {
+        for await (const line of lines) {
+          checkDeadline();
+          const result = receive(JSON.parse(line));
+          checkDeadline();
+          if (result) return result;
+        }
+        fail("stdout closed failure", child.exitCode, child.signalCode);
+      } catch (error) {
+        fail(
+          error.code === "PM_REVIEW_MODEL_UNAVAILABLE"
+            ? "model_not_in_accessible_catalog failure"
+            : "protocol or stream failure"
+        );
+      }
+      return failure;
+    };
+    return await Promise.race([failure, read()]);
+  } catch {
+    if (!failureError) fail("launcher failure");
+    return await failure;
   } finally {
-    lines.close();
-    child.stdin.end();
-    child.kill("SIGKILL");
+    clearTimeout(timer);
+    lines?.close();
+    input?.destroy();
+    child?.stdout?.destroy();
+    child?.stdin?.destroy();
+    child?.kill("SIGKILL");
+    child?.unref();
   }
 }
 

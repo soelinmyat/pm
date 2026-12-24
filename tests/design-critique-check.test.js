@@ -13197,6 +13197,7 @@ for (const [release, future] of [
   ["1.16.18", "1.16.19"],
   ["1.16.19", "1.16.20"],
   ["1.16.20", "1.16.21"],
+  ["1.16.21", "1.16.22"],
 ]) {
   for (const version of new Set(["1.16.15", "1.16.16", "1.16.17", release, future])) {
     for (const proof of ["ordinary", "sparse", "file-label"]) {
