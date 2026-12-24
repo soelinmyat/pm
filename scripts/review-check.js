@@ -2915,13 +2915,13 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     }
   }
   function preserve(turn, observation) {
-    const name = initial
-      ? "observed-" + observation.launcher.turnId
-      : (retry ? "" : "redispatch-") + turn;
+    const name = (initial ? "initial-" : retry ? "" : "redispatch-") + turn;
     publish(name + ".json", JSON.stringify({ target: binding(file), workerId, ...observation }));
   }
   if (initial) {
     if (exhausted(root, dir)) throw new Error("Missing initial archive");
+    if (fs.lstatSync(dir + "initial-independent.json", { throwIfNoEntry: false }))
+      throw new Error("Unresolved initial observation. Preserve diagnostics and stop blocked.");
     return {
       preserve,
       finish(encoded) {
@@ -2944,7 +2944,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     redispatch: retry ? undefined : bindings[0],
     preserve,
     finish(encoded) {
-      publish(retry ? "3.json" : "2.json", encoded);
+      if (retry) publish("3.json", encoded);
       const fresh = readJson(root, targetPath, "target", issues);
       requireValid();
       if (fresh.sha256 !== targetHash) throw new Error("Target changed during correction");
@@ -2952,7 +2952,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       beforeSynthesis();
       const history = retryHistory(root, fresh, workerId, retry);
       if (history.reservation !== reservation) throw new Error("Changed retry history");
-      if (!retry) return;
+      if (!retry) return publish("2.json", encoded);
       const corrected = history.inspect(3);
       history.requireValid();
       for (const findings of prior) requireRetention(findings, corrected);
