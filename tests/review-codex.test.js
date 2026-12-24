@@ -419,3 +419,9 @@ test("clean exit cannot start a carry turn or reset its deadline", async () => {
   await assert.rejects(h.promise, /process failure.*stage=independent/);
   assert.equal(h.sent.filter((m) => m.method === "turn/start").length, 1);
 });
+
+test("malformed UTF-8 retains a specific sanitized stream diagnostic", async () => {
+  const h = launchHarness();
+  h.child.stdout.write(Buffer.from([0xff]));
+  await assert.rejects(h.promise, /UTF-8 stream failure.*stage=startup/);
+});

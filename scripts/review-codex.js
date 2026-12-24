@@ -269,8 +269,14 @@ async function launch(prompt, carry, lenses) {
     }
     input = require("node:stream").Readable.from(boundedStream(), { objectMode: false });
     lines = createInterface({ input });
-    input.on("error", () => fail("stream failure"));
-    lines.on("error", () => fail("stream failure"));
+    const streamFailure = (error) =>
+      fail(
+        error?.code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+          ? "UTF-8 stream failure"
+          : "stream failure"
+      );
+    input.on("error", streamFailure);
+    lines.on("error", streamFailure);
     const receive = observe(
       prompt,
       (message) => {
