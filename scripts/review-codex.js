@@ -17,6 +17,7 @@ const {
 } = require("./lib/review-profiles");
 
 // Leave room for both launcher observations, worker and target bindings, and JSON framing.
+const digest = (data) => createHash("sha256").update(data).digest("hex");
 const RESPONSE_BYTES = MAX_JSON_BYTES - 8192;
 const EVIDENCE_REMINDER =
   " Before submitting, check each finding against its lens evidence bar. Bugs need source plus a test, trace or contract. Quality needs source or contract. Reuse needs two distinct source locators. Verify real citations and recompute finding IDs after evidence changes.";
@@ -167,11 +168,7 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
     )
       throw new Error("Inconsistent final review message");
     const text = final ?? messages[0]?.text;
-    if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_BYTES)
-      throw new Error("Expected one bounded final message");
-    if (Buffer.byteLength(JSON.stringify(text)) > RESPONSE_BYTES / (carry ? 2 : 1))
-      throw new Error("Final message exceeds its launcher receipt budget");
-
+    if (typeof text !== "string") throw new Error("Expected one bounded final message");
     const { modelProvider, model, reasoningEffort } = thread;
     const launcher = {
       threadId,
@@ -182,7 +179,16 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
       status: turn.status,
     };
     if (!validLauncher(launcher, runtime)) throw new Error("Invalid launcher observation");
-    preserve?.(independent ? "carry" : "independent", { launcher, text });
+    const size =
+      Buffer.byteLength(text) > MAX_JSON_BYTES ? Infinity : Buffer.byteLength(JSON.stringify(text));
+    preserve?.(
+      independent ? "carry" : "independent",
+      size > RESPONSE_BYTES
+        ? { launcher, oversized: true, sha256: digest(text) }
+        : { launcher, text }
+    );
+    if (size > RESPONSE_BYTES / (carry ? 2 : 1))
+      throw new Error("Final message exceeds its launcher receipt budget");
     const output = parseReviewMessage(text);
     if (carry && !independent) {
       require("./review-check").validateIndependentReview(output, lenses);
@@ -361,7 +367,6 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   }
   const prompt = decode(Buffer.concat(chunks));
   if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
-  const digest = (data) => createHash("sha256").update(data).digest("hex");
   const { base_commit, commit, diff_sha256 } = target.source;
   if (
     ![base_commit, commit].every(

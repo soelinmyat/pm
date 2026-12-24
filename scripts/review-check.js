@@ -2862,6 +2862,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     const fresh = readJson(root, targetPath, "target", issues);
     requireValid();
     if (fresh.sha256 !== targetHash) throw new Error("Target changed during review");
+    target = fresh.value; // Authenticate the same object used for merge-base evidence replay.
     beforeSynthesis(true);
     return fresh;
   }

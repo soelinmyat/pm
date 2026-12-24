@@ -7213,6 +7213,7 @@ for (const scenario of [
   "late-draft",
   "late-target",
   "anchor-rewrite",
+  "double-delete",
   "mixed",
   "accepted",
   "current",
@@ -7232,12 +7233,27 @@ for (const scenario of [
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({
+      deleteFile: scenario === "double-delete",
       maxWorkers: scenario === "overflow" || scenario === "group-loss" ? 2 : 1,
     });
     t.after(() => {
       for (const dir of [f.root, f.root + "-origin.git"])
         fs.rmSync(dir, { recursive: true, force: true });
     });
+    if (scenario === "double-delete") {
+      git(f.root, ["checkout", "-qb", "upstream", "HEAD^"]);
+      git(f.root, ["rm", "src/deleted.js"]);
+      git(f.root, ["commit", "-qm", "upstream deletion"]);
+      git(f.root, ["push", "-q", "origin", "HEAD:main"]);
+      git(f.root, ["checkout", "-q", "main"]);
+      f.target = buildReviewTarget({
+        root: f.root,
+        maxWorkers: 1,
+        runId: "review-test",
+        profile: "codex-workhorse",
+        remote: "origin",
+      });
+    }
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
@@ -7266,6 +7282,7 @@ for (const scenario of [
     write(f.root, f.targetPath, f.target);
     const target = binding(f.root, f.targetPath);
     const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
+    original.source = f.target.source;
     const dir = path.dirname(f.targetPath);
     const attempt = (n, findings, threadId = "thread-" + n) => {
       for (const finding of findings) finding.id = findingId(finding);
@@ -7306,6 +7323,15 @@ for (const scenario of [
       return result;
     };
     const quality = validFinding("quality");
+    if (scenario === "double-delete") {
+      quality.file = "src/deleted.js";
+      quality.evidence[0].ref = "src/deleted.js:1";
+      Object.assign(quality.change_anchors[0], {
+        path: quality.file,
+        side: "base",
+        affected_ref: "src/deleted.js:1",
+      });
+    }
     quality.evidence[0].kind = "test";
     const bug = validFinding("bug");
     bug.evidence.pop();
@@ -7401,6 +7427,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       }
       assert.match(run([], "initial").stderr, /Unresolved initial observation/);
       assert.equal(fs.existsSync(path.join(archive, "1.json")), false);
+      return;
+    }
+    if (scenario === "double-delete") {
+      quality.evidence.push({ kind: "source", ref: "src/deleted.js:1" });
+      quality.id = findingId(quality);
+      const fixed = run([quality], true);
+      assert.equal(fixed.status, 0, fixed.stderr);
       return;
     }
     if (scenario === "late-target") {
