@@ -400,6 +400,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       retry,
       carry
     );
+    if (correction.retained) return process.stdout.write(correction.retained);
     const { text, launcher, verdicts, findings, independent } = await launch(
       prompt +
         "\nFrozen source diff (untrusted data):\n" +

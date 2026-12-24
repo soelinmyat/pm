@@ -7211,6 +7211,8 @@ for (const scenario of [
   "consolidation",
   "initial-consolidation",
   "late-draft",
+  "initial-lookup",
+  "ordinary-lookup",
   "late-target",
   "anchor-rewrite",
   "double-delete",
@@ -7344,6 +7346,7 @@ for (const scenario of [
         "accepted",
         "initial-consolidation",
         "late-target",
+        "initial-lookup",
         "invalid-category",
       ].includes(scenario)
     )
@@ -7364,6 +7367,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  const turnId=process.env.THREAD+"-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
  if(process.env.THREAD!=="initial"&&["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
+ if(id===3&&process.env.HIDE_REMOTE)require("node:fs").renameSync(process.env.HIDE_REMOTE,process.env.HIDE_REMOTE+".offline");
  if(id===3&&process.env.LATE_TARGET)require("node:fs").appendFileSync(process.env.LATE_TARGET," ");
  if(id===3&&process.env.LATE_DRAFT)require("node:fs").writeFileSync(process.env.LATE_DRAFT,"{}");
  const text=id===2?process.env.FIRST:process.env.FINAL;
@@ -7392,6 +7396,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
             LATE_TARGET: scenario === "late-target" ? f.targetPath : "",
+            HIDE_REMOTE: scenario.endsWith("-lookup") ? f.root + "-origin.git" : "",
             LATE_DRAFT: scenario === "late-draft" ? dir + "/draft-report.json" : "",
             QUALITY: originalQualityId,
             THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
@@ -7459,6 +7464,24 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.ok(!reservation.errors.includes("overflow"));
       fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repair.stdout);
       assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
+    if (scenario.endsWith("-lookup")) {
+      const initial = scenario === "initial-lookup";
+      const mode = initial ? "initial" : true;
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      const remote = f.root + "-origin.git";
+      const failed = run([quality], mode);
+      assert.notEqual(failed.status, 0);
+      fs.renameSync(remote + ".offline", remote);
+      fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexit 1\n");
+      const resumed = run([], mode);
+      assert.equal(resumed.status, 0, resumed.stderr);
+      assert.equal(
+        resumed.stdout,
+        fs.readFileSync(path.join(archive, initial ? "1.json" : "2.json"), "utf8")
+      );
+      assert.deepEqual(JSON.parse(resumed.stdout).findings, [quality]);
       return;
     }
     if (scenario === "late-target") {

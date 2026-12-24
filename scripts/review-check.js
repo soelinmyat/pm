@@ -2904,8 +2904,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     }
   }
   beforeSynthesis();
-  if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
-    throw new Error("Ordinary redispatch exhausted");
+
   const canonicalResult = expectedReviewPath(evidenceRoot, target.review_round, "result", {
     workerId,
   });
@@ -2931,21 +2930,66 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     const name = (initial ? "initial-" : retry ? "" : "redispatch-") + turn;
     publish(name + ".json", JSON.stringify({ target: binding(file), workerId, ...observation }));
   }
+  const slot = initial ? "1" : "2";
+  const pending = slot + ".pending.json";
+  // A failed live lookup must not consume another reviewer turn. The sealed
+  // result is never eligible as an archive until the original checks finish.
+  function finishOrdinary(encoded) {
+    if (encoded !== undefined) {
+      publish(pending, encoded);
+      publish(pending + ".sha256", digest(encoded));
+    }
+    const saved = readJson(root, dir + pending, "pending", issues);
+    requireValid();
+    if (
+      saved.sha256 !== readProjectInput(root, dir + pending + ".sha256", 64).bytes.toString() ||
+      saved.value.worker_id !== workerId
+    )
+      throw new Error("Changed pending output");
+    const fresh = revalidate();
+    const receipt = checkLauncher(
+      root,
+      saved.value,
+      fresh,
+      new Set(),
+      new Set(),
+      retryCharge(root),
+      issues
+    );
+    requireValid();
+    if (receipt.correction || Boolean(receipt.redispatch) === initial)
+      throw new Error("Wrong pending receipt");
+    if (!initial) {
+      const history = retryHistory(root, fresh, workerId, false);
+      if (
+        !receipt.independent ||
+        history.archive("redispatch").bytes.toString() !== history.reservation
+      )
+        throw new Error("Changed retry history");
+      validateBinding(
+        receipt.redispatch,
+        { relative: history.bindings[0].path, sha256: history.bindings[0].sha256 },
+        "redispatch",
+        issues
+      );
+      requireValid();
+    }
+    const output = saved.bytes.toString();
+    publish(slot + ".json", output);
+    return output;
+  }
+  if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
+  if (!retry && fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
+    return { retained: finishOrdinary() };
+  if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
+    throw new Error("Ordinary redispatch exhausted");
   if (initial) {
-    if (exhausted(root, dir)) throw new Error("Missing initial archive");
     if (fs.lstatSync(dir + "initial-independent.json", { throwIfNoEntry: false }))
       throw new Error("Unresolved initial observation. Preserve diagnostics and stop blocked.");
-    return {
-      preserve,
-      finish(encoded) {
-        revalidate();
-        publish("1.json", encoded);
-      },
-    };
+    return { preserve, finish: finishOrdinary };
   }
   if (!carry) throw new Error("Evidence recovery requires carry");
   file.value = target;
-  if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
   const { prior, bindings, reservation, errors } = retryHistory(root, file, workerId, retry);
   publish(retry ? "reserved.json" : "redispatch.json", reservation);
   return {
@@ -2957,11 +3001,11 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     redispatch: retry ? undefined : bindings[0],
     preserve,
     finish(encoded) {
-      if (retry) publish("3.json", encoded);
+      if (!retry) return finishOrdinary(encoded);
+      publish("3.json", encoded);
       const fresh = revalidate();
       const history = retryHistory(root, fresh, workerId, retry);
       if (history.reservation !== reservation) throw new Error("Changed retry history");
-      if (!retry) return publish("2.json", encoded);
       const corrected = history.inspect(3);
       history.requireValid();
       for (const findings of prior) requireRetention(findings, corrected);
