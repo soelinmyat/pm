@@ -2898,15 +2898,15 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       );
     },
     finish(encoded) {
-      if (!retry) return publish("redispatch-result.json", encoded);
-      publish("3.json", encoded);
+      publish(retry ? "3.json" : "redispatch-result.json", encoded);
       const fresh = readJson(root, targetPath, "target", issues);
       requireValid();
       if (fresh.sha256 !== targetHash) throw new Error("Target changed during correction");
       target = fresh.value;
       beforeSynthesis();
-      const history = retryHistory(root, fresh, workerId, true);
+      const history = retryHistory(root, fresh, workerId, retry);
       if (history.reservation !== reservation) throw new Error("Changed retry history");
+      if (!retry) return;
       const corrected = history.inspect(3);
       history.requireValid();
       for (const findings of prior) requireRetention(findings, corrected);
@@ -2932,7 +2932,7 @@ function sameSignal(signal, candidate) {
 }
 
 // Match distinct signals even when several corrections extend the same subset.
-function requireRetention(prior, corrected) {
+function unmatchedSignals(prior, corrected, capacity = false) {
   const same = require("node:util").isDeepStrictEqual;
   const matches = new Map();
   function assign(signal, seen) {
@@ -2940,7 +2940,10 @@ function requireRetention(prior, corrected) {
       if (
         seen.has(candidate) ||
         !sameSignal(signal, candidate) ||
-        !signal.evidence.every((old) => candidate.evidence.some((item) => same(item, old)))
+        (capacity
+          ? new Set([...candidate.evidence, ...signal.evidence].map(evidenceIdentityKey)).size >
+            MAX_EVIDENCE_PER_FINDING
+          : !signal.evidence.every((old) => candidate.evidence.some((item) => same(item, old))))
       )
         continue;
       seen.add(candidate);
@@ -2951,9 +2954,11 @@ function requireRetention(prior, corrected) {
     }
     return false;
   }
-  for (const signal of prior)
-    if (!assign(signal, new Set()))
-      throw new Error("Must retain prior finding and evidence " + signal.id);
+  return prior.filter((signal) => !assign(signal, new Set()));
+}
+function requireRetention(prior, corrected) {
+  const [missing] = unmatchedSignals(prior, corrected);
+  if (missing) throw new Error("Must retain prior finding and evidence " + missing.id);
 }
 
 function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues) {
@@ -3054,7 +3059,10 @@ function retryHistory(
       if (
         n === 2 &&
         (boundTargetGeneratorVersion(target.generator?.version, "1.16.23") ||
-          Object.hasOwn(receipt, "redispatch"))
+          Object.hasOwn(receipt, "redispatch") ||
+          ["redispatch", "redispatch-result"].some((name) =>
+            fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
+          ))
       ) {
         if (!receipt.redispatch) throw new Error("Missing redispatch binding");
         verifyOrdinary(attempt);
@@ -3100,16 +3108,7 @@ function retryHistory(
     issues.length = 0;
     prior.push(findings);
   }
-  const unmatched = [...prior[0]];
-  for (const signal of prior[1] || []) {
-    const i = unmatched.findIndex(
-      (other) =>
-        sameSignal(signal, other) &&
-        new Set([...other.evidence, ...signal.evidence].map(evidenceIdentityKey)).size <=
-          MAX_EVIDENCE_PER_FINDING
-    );
-    if (i >= 0) unmatched.splice(i, 1);
-  }
+  const unmatched = unmatchedSignals(prior[0], prior[1] || [], true);
   if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
     throw new Error("Prior signals exceed reviewer capacity");
   const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });

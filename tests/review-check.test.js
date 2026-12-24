@@ -7412,6 +7412,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.notEqual(run([quality, fixed]).status, 0);
       return;
     }
+    if (scenario === "preserved") {
+      const pending = path.join(f.root, dir, "retry", worker.worker_id, "redispatch.json");
+      fs.writeFileSync(pending, "{}");
+      assert.match(run([quality, fixed]).stderr, /redispatch/);
+      fs.unlinkSync(pending);
+    }
     const checked = run([quality, fixed]);
     assert.equal(checked.status, 0, checked.stderr);
     assert.notEqual(run().status, 0);
