@@ -815,6 +815,7 @@ module.exports = {
   buildReviewTarget,
   resolveReviewProfile,
   changedFileInventory,
+  loadDevContext,
   loadProfile,
   parseArgs,
   readCommittedBlob,

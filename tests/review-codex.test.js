@@ -462,3 +462,40 @@ test("non-string model error cannot impersonate the allowlisted token", async ()
   });
   await assert.rejects(h.promise, /protocol or stream failure/);
 });
+
+test("oversized completed turn remains diagnostic only", () => {
+  for (const size of [2, 5]) {
+    const observations = [];
+    const receive = observe(
+      "review",
+      () => {},
+      "carry",
+      ["bug"],
+      undefined,
+      (turn, value) => observations.push(value)
+    );
+    receive({ id: 0, result: {} });
+    receive({ id: 1, result: thread });
+    receive({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
+    const text = "x".repeat(size * 1024 * 1024);
+    assert.throws(
+      () =>
+        receive({
+          method: "turn/completed",
+          params: {
+            threadId: "t",
+            turn: {
+              id: "a",
+              status: "completed",
+              items: [{ type: "agentMessage", phase: "final_answer", text }],
+            },
+          },
+        }),
+      /budget/
+    );
+    assert.equal(observations.length, 1);
+    assert.equal(observations[0].launcher.turnId, "a");
+    if (size === 2) assert.equal(observations[0].text, text);
+    else assert.equal(observations[0].oversized, true);
+  }
+});

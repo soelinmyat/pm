@@ -201,8 +201,9 @@ function checkReview(options) {
     threads = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
+    let receipt;
     if (isNativeProfile(resultFile.value?.profile)) {
-      checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
+      receipt = checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
     }
     validateResult(
       root,
@@ -221,6 +222,8 @@ function checkReview(options) {
         const expected = expectedReviewPath(reviewRoot, target.review_round, "result", {
           workerId: resultFile.value.worker_id,
         });
+        if (receipt)
+          checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues);
         if (resultFile.relative === expected.replace("/results/", "/clarifications/")) {
           const original = readJson(root, expected, `results[${index}].original`, issues);
           const clarified = structuredClone(resultFile.value);
@@ -1072,7 +1075,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!file) throw new Error("Missing launcher evidence");
     closed(
       file.value,
-      ["target", "worker_id", "launcher", "text", "independent"],
+      ["target", "worker_id", "launcher", "text", "independent", "correction", "redispatch"],
       "launcher observation",
       issues
     );
@@ -1109,6 +1112,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       })
     )
       throw new Error("Launcher output mismatch");
+    return file.value;
   } catch (error) {
     add(issues, "launcher", error.message);
   }
@@ -1255,6 +1259,8 @@ function validateVerdicts(verdicts, assignedLenses, findings, label, issues) {
     add(issues, label, "must exactly cover assigned lenses");
 }
 
+// Preserve public diagnostics while distinguishing missing support from malformed evidence.
+const evidenceFailures = new WeakMap();
 function validateSignal(root, finding, reviewerId, assignedLenses, target, label, issues) {
   if (!object(finding)) {
     add(issues, label, "must be an object");
@@ -1391,7 +1397,9 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
       }
       closed(evidence, ["kind", "ref", "sha256"], at, issues);
       if (!EVIDENCE_KINDS.has(evidence.kind) || !text(evidence.ref) || evidence.ref.length > 1000) {
-        add(issues, at, "requires a known kind and bounded reference");
+        if (!EVIDENCE_KINDS.has(evidence.kind)) add(issues, at + ".kind", "requires a known kind");
+        if (!text(evidence.ref) || evidence.ref.length > 1000)
+          add(issues, at + ".ref", "requires a bounded reference");
         identityReady = false;
       }
       const evidenceKey = evidenceIdentityKey(evidence);
@@ -1401,7 +1409,11 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
         identityReady = false;
       }
       refs.add(evidenceKey);
-      if (REQUIRED_EVIDENCE[finding.category]?.has(evidence.kind)) categoryEvidence = true;
+      if (
+        assignedLenses.includes(finding.category) &&
+        REQUIRED_EVIDENCE[finding.category]?.has(evidence.kind)
+      )
+        categoryEvidence = true;
     }
     if (!overEvidenceBudget && !duplicateEvidence)
       for (const [index, evidence] of finding.evidence.entries()) {
@@ -1427,31 +1439,32 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
           evidenceAnchorSide(finding, evidence, at, issues)
         );
       }
-    if (!categoryEvidence) add(issues, `${label}.evidence`, `does not support ${finding.category}`);
-    if (finding.category === "bug") {
-      const kinds = new Set(
-        finding.evidence.filter((item) => object(item)).map((item) => item.kind)
-      );
-      if (!kinds.has("source") || !["test", "trace", "contract"].some((kind) => kinds.has(kind)))
-        add(
-          issues,
-          `${label}.evidence`,
-          "bug requires source plus test, trace, or contract corroboration"
-        );
+    function missing(message, keys) {
+      const issue = { path: label + ".evidence", message };
+      evidenceFailures.set(issue, { count: finding.evidence.length, keys });
+      issues.push(issue);
     }
-    if (
-      finding.category === "reuse" &&
-      new Set(
+    const kinds = new Set(finding.evidence.filter(object).map((item) => item.kind));
+    const needed = [];
+    if (finding.category === "bug") {
+      if (!kinds.has("source")) needed.push("bug-source");
+      if (!["test", "trace", "contract"].some((kind) => kinds.has(kind)))
+        needed.push("bug-corroboration");
+    } else if (finding.category === "reuse") {
+      const sources = new Set(
         finding.evidence
           .filter((item) => object(item) && item.kind === "source" && text(item.ref))
           .map((item) => item.ref)
-      ).size < 2
-    )
-      add(
-        issues,
-        `${label}.evidence`,
-        "reuse requires distinct changed-source and reusable-source locators"
       );
+      if (sources.size < 2) needed.push("reuse");
+      if (!sources.size) needed.push("reuse-source");
+    } else if (!categoryEvidence && assignedLenses.includes(finding.category))
+      needed.push(finding.category);
+    if (!categoryEvidence) missing(`does not support ${finding.category}`, needed);
+    if (needed.length && finding.category === "bug")
+      missing("bug requires source plus test, trace, or contract corroboration", needed);
+    if (needed.length && finding.category === "reuse")
+      missing("reuse requires distinct changed-source and reusable-source locators", needed);
   }
   if (identityReady) {
     const expectedId = findingId(finding);
@@ -2826,7 +2839,605 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
+// A reservation survives launcher failure. Only this call can publish the checked digest.
+function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, carry) {
+  const dir = retryDirectory(targetPath, workerId);
+  const initial = !retry && !fs.lstatSync(dir + "1.json", { throwIfNoEntry: false });
+  const root = process.cwd(),
+    issues = [];
+  const file = { relative: targetPath, sha256: targetHash };
+  function requireValid() {
+    if (issues.length) throw new Error(JSON.stringify(issues));
+  }
+  validateTarget(target, issues);
+  requireValid();
+  const { evidenceRoot, canonicalRoot } = reviewPathContext(
+    targetPath,
+    target.review_round,
+    target.run_id
+  );
+  const worker = target.allocation.find((w) => w.worker_id === workerId);
+  if (!isNativeProfile(worker?.profile)) throw new Error("Expected native allocation");
+
+  const publish = (name, data) =>
+    projectFile.writeProjectTextAtomic(root, dir + name, data, {
+      replace: false,
+      fileMode: 0o600,
+      directoryMode: 0o700,
+    });
+  function revalidate() {
+    const fresh = readJson(root, targetPath, "target", issues);
+    requireValid();
+    if (fresh.sha256 !== targetHash) throw new Error("Target changed during review");
+    target = fresh.value; // Authenticate the same object used for merge-base evidence replay.
+    beforeSynthesis(true);
+    return fresh;
+  }
+  function beforeSynthesis(finishing = false) {
+    if (target.dev_context) {
+      const live = require("./review-target").loadDevContext(
+        root,
+        canonicalRoot.replace(/review$/, "session.json"),
+        { expectedSlug: canonicalRoot.split("/")[2], expectedMode: target.mode }
+      );
+      if (!require("node:util").isDeepStrictEqual(live.context, target.dev_context))
+        throw new Error("Changed Dev context");
+    }
+    if (!initial || finishing) {
+      validateLiveTarget(root, target, issues);
+      validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
+    }
+    requireValid();
+    const reportPath = (options) =>
+      expectedReviewPath(evidenceRoot, target.review_round, "report", {
+        canonicalRoot,
+        ...options,
+      });
+    const canonical = reportPath({ outcome: "passed" });
+    if (fs.lstatSync(canonical, { throwIfNoEntry: false })) {
+      const retained = readJson(root, canonical, "canonical", issues);
+      requireValid();
+      if (retained.value.target.path === targetPath && retained.value.target.sha256 === targetHash)
+        throw new Error("Correction only before synthesis");
+    }
+    for (const report of [reportPath({ stage: "draft" }), reportPath({ outcome: "failed" })]) {
+      if (fs.lstatSync(report, { throwIfNoEntry: false }))
+        throw new Error("Correction only before synthesis");
+    }
+  }
+  beforeSynthesis();
+
+  const canonicalResult = expectedReviewPath(evidenceRoot, target.review_round, "result", {
+    workerId,
+  });
+  if (fs.lstatSync(canonicalResult, { throwIfNoEntry: false })?.size) {
+    const saved = readJson(root, canonicalResult, "existing result", issues);
+    requireValid();
+    if (saved.value?.launcher?.path) {
+      const paths = initial ? [] : retry ? [1, 2] : [1];
+      const archived = paths.some(
+        (n) => readJson(root, dir + n + ".json", "archive", issues)?.sha256 === saved.sha256
+      );
+      if (!archived)
+        throw new Error(
+          "Existing native result: archive exact bytes as " +
+            dir +
+            (initial ? "1" : "2") +
+            ".json before redispatch; never replace an existing archive"
+        );
+      requireValid();
+    }
+  }
+  function preserve(turn, observation) {
+    const name = (initial ? "initial-" : retry ? "" : "redispatch-") + turn;
+    publish(name + ".json", JSON.stringify({ target: binding(file), workerId, ...observation }));
+  }
+  const slot = initial ? "1" : "2";
+  const pending = slot + ".pending.json";
+  // A failed live lookup must not consume another reviewer turn. The sealed
+  // result is never eligible as an archive until the original checks finish.
+  function finishOrdinary(encoded) {
+    if (encoded !== undefined) {
+      publish(pending, encoded);
+      publish(pending + ".sha256", digest(encoded));
+    }
+    const saved = readJson(root, dir + pending, "pending", issues);
+    requireValid();
+    if (
+      saved.sha256 !== readProjectInput(root, dir + pending + ".sha256", 64).bytes.toString() ||
+      saved.value.worker_id !== workerId
+    )
+      throw new Error("Changed pending output");
+    const fresh = revalidate();
+    const receipt = checkLauncher(
+      root,
+      saved.value,
+      fresh,
+      new Set(),
+      new Set(),
+      retryCharge(root),
+      issues
+    );
+    requireValid();
+    if (receipt.correction || Boolean(receipt.redispatch) === initial)
+      throw new Error("Wrong pending receipt");
+    if (!initial) {
+      const history = retryHistory(root, fresh, workerId, false);
+      if (
+        !receipt.independent ||
+        history.archive("redispatch").bytes.toString() !== history.reservation
+      )
+        throw new Error("Changed retry history");
+      validateBinding(
+        receipt.redispatch,
+        { relative: history.bindings[0].path, sha256: history.bindings[0].sha256 },
+        "redispatch",
+        issues
+      );
+      requireValid();
+    }
+    const output = saved.bytes.toString();
+    publish(slot + ".json", output);
+    return output;
+  }
+  if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
+  if (!retry && fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
+    return { retained: finishOrdinary() };
+  if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
+    throw new Error("Ordinary redispatch exhausted");
+  if (initial) {
+    if (fs.lstatSync(dir + "initial-independent.json", { throwIfNoEntry: false }))
+      throw new Error("Unresolved initial observation. Preserve diagnostics and stop blocked.");
+    return { preserve, finish: finishOrdinary };
+  }
+  if (!carry) throw new Error("Evidence recovery requires carry");
+  file.value = target;
+  const { prior, bindings, reservation, errors } = retryHistory(root, file, workerId, retry);
+  publish(retry ? "reserved.json" : "redispatch.json", reservation);
+  return {
+    prior,
+    mode: [...errors],
+    reservation: retry
+      ? { path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) }
+      : undefined,
+    redispatch: retry ? undefined : bindings[0],
+    preserve,
+    finish(encoded) {
+      if (!retry) return finishOrdinary(encoded);
+      publish("3.json", encoded);
+      const fresh = revalidate();
+      const history = retryHistory(root, fresh, workerId, retry);
+      if (history.reservation !== reservation) throw new Error("Changed retry history");
+      const corrected = history.inspect(3);
+      history.requireValid();
+      for (const findings of prior) requireRetention(findings, corrected);
+      publish(
+        "checked.json",
+        JSON.stringify({ path: dir + "3.json", sha256: digest(Buffer.from(encoded)) })
+      );
+    },
+  };
+}
+
+function retryDirectory(targetPath, workerId) {
+  if (!slug(workerId)) throw new Error("Invalid retry worker");
+  return targetPath.replace(/target\.json$/, "retry/" + workerId + "/");
+}
+
+function sameSignal(signal, candidate) {
+  return require("node:util").isDeepStrictEqual(candidate, {
+    ...signal,
+    id: candidate.id,
+    evidence: candidate.evidence,
+  });
+}
+
+// Match distinct signals even when several corrections extend the same subset.
+function unmatchedSignals(
+  prior,
+  corrected,
+  capacity = false,
+  repairs = new Map(),
+  grouping = false
+) {
+  const same = require("node:util").isDeepStrictEqual;
+  const matches = new Map();
+  function compatible(signal, candidate) {
+    const invalid = repairs.get(signal);
+    if (!object(signal)) return false;
+    const expected = invalid ? structuredClone(signal) : { ...signal };
+    if (invalid)
+      for (const field of invalid) {
+        if (field.startsWith("evidence[") && !Object.hasOwn(signal, field)) continue;
+        let left = expected,
+          right = candidate,
+          key = field;
+        if (!Object.hasOwn(signal, field)) {
+          const part = field.match(/^change_anchors\[(\d+)\](?:\.(.+))?$/);
+          if (part) {
+            if (!Array.isArray(left.change_anchors) || !right.change_anchors?.[part[1]])
+              return false;
+            left = left.change_anchors;
+            right = right.change_anchors;
+            key = part[1];
+            // A range or hunk diagnostic on an existing anchor never releases
+            // its causal relation, path, side or affected evidence locator.
+            if (!part[2] && object(left[key])) {
+              for (const line of ["line_start", "line_end"]) {
+                if (Object.hasOwn(right[key], line)) left[key][line] = right[key][line];
+                else delete left[key][line];
+              }
+              continue;
+            }
+            if (part[2]) {
+              left = left[key];
+              right = right[key];
+              key = part[2];
+            }
+          } else if (field.startsWith("remediation_agreement.")) {
+            left = left.remediation_agreement;
+            right = right.remediation_agreement;
+            key = field.slice("remediation_agreement.".length);
+          }
+        }
+        if (!left || !right) return false;
+        if (Object.hasOwn(right, key)) left[key] = right[key];
+        else delete left[key];
+      }
+    if (!sameSignal(expected, candidate)) return false;
+    if (capacity)
+      return (
+        new Set([...candidate.evidence, ...signal.evidence].map(evidenceIdentityKey)).size <=
+        MAX_EVIDENCE_PER_FINDING
+      );
+    if (!Array.isArray(signal.evidence)) return invalid?.has("evidence");
+    return signal.evidence.every((old, i) => {
+      const key = "evidence[" + i + "]";
+      if (invalid?.has(key) && !Object.hasOwn(signal, key)) return true;
+      return candidate.evidence.some((item) => {
+        if (!invalid || !object(old)) return same(item, old);
+        const expected = { ...old };
+        for (const field of invalid) {
+          if (Object.hasOwn(signal, field) || !field.startsWith(key + ".")) continue;
+          const prop = field.slice(key.length + 1);
+          if (Object.hasOwn(item, prop)) expected[prop] = item[prop];
+          else delete expected[prop];
+        }
+        return same(item, expected);
+      });
+    });
+  }
+  if (grouping)
+    return prior.filter((signal) => !corrected.some((candidate) => compatible(signal, candidate)));
+  function assign(signal, seen) {
+    for (const candidate of corrected) {
+      if (seen.has(candidate) || !compatible(signal, candidate)) continue;
+      seen.add(candidate);
+      if (!matches.has(candidate) || assign(matches.get(candidate), seen)) {
+        matches.set(candidate, signal);
+        return true;
+      }
+    }
+    return false;
+  }
+  return prior.filter((signal) => !assign(signal, new Set()));
+}
+function requireRetention(prior, corrected) {
+  const [missing] = unmatchedSignals(prior, corrected);
+  if (missing) throw new Error("Must retain prior finding and evidence " + missing.id);
+}
+
+function checkCorrection(
+  root,
+  targetFile,
+  resultFile,
+  receipt,
+  threads,
+  turns,
+  charge,
+  issues,
+  peer = false
+) {
+  const result = resultFile.value;
+  const dir = retryDirectory(targetFile.relative, result.worker_id);
+  const correction = Object.hasOwn(receipt, "correction");
+  if (!correction && !Object.hasOwn(receipt, "redispatch")) {
+    if (
+      exhausted(root, dir) ||
+      fs.lstatSync(path.join(root, dir, "redispatch.json"), { throwIfNoEntry: false })
+    )
+      throw new Error("Initial result superseded by reserved correction or redispatch");
+    const first = dir + "1.json";
+    if (fs.lstatSync(path.join(root, first), { throwIfNoEntry: false }) && charge(first)) {
+      const saved = readJson(root, first, "correction", issues);
+      if (!require("node:util").isDeepStrictEqual(saved?.value, result))
+        throw new Error("Expected archived initial result or bound correction");
+    }
+    return;
+  }
+  if (!receipt.independent) throw new Error("Expected independent and carry turns for correction");
+  if (
+    !correction &&
+    ["reserved", "3", "checked"].some((name) =>
+      fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
+    )
+  )
+    throw new Error("Exhausted redispatch requires checked correction");
+  const history = retryHistory(
+    root,
+    targetFile,
+    result.worker_id,
+    correction,
+    threads,
+    turns,
+    charge,
+    !peer
+  );
+  if (correction) {
+    const reservation = history.archive("reserved");
+    validateBinding(receipt.correction, reservation, "correction", issues);
+    if (reservation.bytes.toString() !== history.reservation)
+      throw new Error("Changed correction history");
+    const third = history.archive(3);
+    validateBinding(history.archive("checked").value, third, "correction", issues);
+    if (third.sha256 !== resultFile.sha256) throw new Error("Expected exact checked correction");
+  } else {
+    history.verifyOrdinary(resultFile);
+    const first = history.bindings[0];
+    validateBinding(
+      receipt.redispatch,
+      { relative: first.path, sha256: first.sha256 },
+      "correction",
+      issues
+    );
+  }
+  for (const prior of history.prior) {
+    if (
+      unmatchedSignals(
+        prior,
+        result.findings,
+        false,
+        history.malformed,
+        history.errors.has("overflow")
+      ).length
+    )
+      throw new Error("Must retain all prior signals and valid evidence");
+  }
+}
+
+function retryCharge(root) {
+  const seen = new Set();
+  let remaining = MAX_REVIEW_HISTORY_BYTES;
+  return (name) => {
+    if (!seen.has(name)) {
+      remaining -= readProjectInput(root, name, MAX_JSON_BYTES).bytes.length;
+      seen.add(name);
+    }
+    if (remaining < 0) throw new Error("Retry history exceeds budget");
+    return true;
+  };
+}
+function retryHistory(
+  root,
+  file,
+  workerId,
+  retry,
+  threads = new Set(),
+  turns = new Set(),
+  charge = retryCharge(root),
+  allowGrouping = true
+) {
+  const target = file.value,
+    targetHash = file.sha256,
+    dir = retryDirectory(file.relative, workerId);
+  const worker = target.allocation.find((w) => w.worker_id === workerId);
+  const issues = [];
+  function requireValid() {
+    if (issues.length) throw new Error(JSON.stringify(issues));
+  }
+  function archive(name) {
+    const namePath = dir + name + ".json";
+    if (!charge(namePath)) throw new Error("Correction archive exceeds history budget");
+    const saved = readJson(root, namePath, "correction", issues);
+    requireValid();
+    return saved;
+  }
+  function reservationData() {
+    // Artifact drift cannot expand the fields a reviewer is allowed to repair.
+    const repairs = malformed.size
+      ? prior[0].map((signal) => [...(malformed.get(signal) || [])].sort())
+      : undefined;
+    return { targetHash, workerId, bindings, errors: [...errors], ...(repairs ? { repairs } : {}) };
+  }
+  function verifyOrdinary(attempt) {
+    const reserved = archive("redispatch");
+    const expected = reservationData();
+    if (
+      !require("node:util").isDeepStrictEqual(reserved.value, expected) ||
+      archive(2).sha256 !== attempt.sha256
+    )
+      throw new Error("Invalid redispatch history");
+  }
+  const errors = new Set(),
+    malformed = new Map(),
+    prior = [],
+    bindings = [];
+  function inspect(n) {
+    const attempt = archive(n);
+    requireValid();
+    const result = attempt.value;
+    if (result?.worker_id !== workerId) throw new Error("Wrong retry worker");
+    const receipt = checkLauncher(root, result, file, threads, turns, charge, issues);
+    requireValid();
+    if (
+      (n === 3 || (n === 2 && boundTargetGeneratorVersion(target.generator?.version, "1.16.23"))) &&
+      !receipt.independent
+    )
+      throw new Error("Expected independent and carry turns");
+    if (n < 3) {
+      if (Object.hasOwn(receipt, "correction")) throw new Error("Cannot retry a correction");
+      if (n === 1 && Object.hasOwn(receipt, "redispatch"))
+        throw new Error("Cannot start with redispatch");
+      if (
+        n === 2 &&
+        (boundTargetGeneratorVersion(target.generator?.version, "1.16.23") ||
+          Object.hasOwn(receipt, "redispatch") ||
+          fs.lstatSync(path.join(root, dir, "redispatch.json"), { throwIfNoEntry: false }))
+      ) {
+        if (!receipt.redispatch) throw new Error("Missing redispatch binding");
+        if (!receipt.independent) throw new Error("Expected independent and carry turns");
+        requireRetention(prior[0], result.findings);
+        verifyOrdinary(attempt);
+
+        validateBinding(
+          receipt.redispatch,
+          { relative: bindings[0].path, sha256: bindings[0].sha256 },
+          "redispatch",
+          issues
+        );
+      }
+      bindings.push(binding(attempt));
+    }
+    validateResult(
+      root,
+      result,
+      attempt,
+      target,
+      file,
+      new Map([[workerId, worker]]),
+      new Set(),
+      [],
+      "result",
+      issues
+    );
+    return result.findings;
+  }
+  for (const n of retry ? [1, 2] : [1]) {
+    const findings = inspect(n);
+    if (!issues.length) {
+      if (retry || !allowGrouping) throw new Error("Expected failed evidence validation");
+      // Step 8 allows one largest-result grouping, never an evidence correction.
+      let count = findings.length;
+      const seenThreads = new Set(),
+        seenTurns = new Set();
+      for (const peer of target.allocation) {
+        if (peer.worker_id === workerId) continue;
+        const peerDir = retryDirectory(file.relative, peer.worker_id);
+        const exists = (name) =>
+          fs.lstatSync(path.join(root, peerDir, name + ".json"), { throwIfNoEntry: false });
+        const latest = exists("reserved") ? 3 : exists("redispatch") ? 2 : 1;
+        const name = peerDir + latest + ".json";
+        if (!charge(name)) throw new Error("Overflow history exceeds budget");
+        const saved = readJson(root, name, "peer", issues);
+        requireValid();
+        const observed = checkLauncher(
+          root,
+          saved.value,
+          file,
+          seenThreads,
+          seenTurns,
+          charge,
+          issues
+        );
+        requireValid();
+        if (latest === 2 || latest === 3) {
+          if ((latest === 2 && !observed.redispatch) || (latest === 3 && !observed.correction))
+            throw new Error("Missing peer retry receipt");
+          checkCorrection(
+            root,
+            file,
+            saved,
+            observed,
+            seenThreads,
+            seenTurns,
+            charge,
+            issues,
+            true
+          );
+        }
+        validateResult(
+          root,
+          saved.value,
+          saved,
+          target,
+          file,
+          new Map([[peer.worker_id, peer]]),
+          new Set(),
+          [],
+          "peer",
+          issues
+        );
+        requireValid();
+        if (
+          saved.value.findings.length > findings.length ||
+          (saved.value.findings.length === findings.length && peer.worker_id < workerId)
+        )
+          throw new Error("Group the largest result, breaking ties by lowest worker ID");
+        count += saved.value.findings.length;
+        bindings.push(binding(saved));
+      }
+      if (count <= MAX_FINDINGS_PER_ROUND)
+        throw new Error("Expected failed evidence validation or round overflow");
+      errors.add("overflow");
+    }
+    const current = new Set();
+    for (const issue of issues) {
+      const failure = evidenceFailures.get(issue);
+      if (!failure) {
+        if (!retry && /^result\.(findings\[|verdicts(?:\[|$))/.test(issue.path)) {
+          const index = issue.path.match(/^result\.findings\[(\d+)\](?:\.(.+))?$/s);
+          if (index) {
+            const signal = findings[Number(index[1])];
+            if (!malformed.has(signal)) malformed.set(signal, new Set());
+            const fields = malformed.get(signal);
+            if (index[2]) fields.add(index[2]);
+            else if (issue.message.includes("decision fixes")) fields.add("decision_required");
+            else if (issue.message.includes("line range")) {
+              fields.add("line_start");
+              fields.add("line_end");
+            }
+          }
+          current.add("malformed");
+          continue;
+        }
+        requireValid();
+      }
+      if (retry && failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
+        throw new Error("Insufficient evidence capacity");
+      for (const key of failure.keys) {
+        if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
+        current.add(key);
+      }
+    }
+    for (const key of current) errors.add(key);
+    issues.length = 0;
+
+    prior.push(findings);
+  }
+  const unmatched = unmatchedSignals(prior[0], prior[1] || [], true);
+  if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
+    throw new Error("Prior signals exceed reviewer capacity");
+  const reservation = JSON.stringify(reservationData());
+  return {
+    prior,
+    bindings,
+    reservation,
+    archive,
+    verifyOrdinary,
+    inspect,
+    requireValid,
+    errors,
+    malformed,
+  };
+}
+
+function exhausted(root, dir) {
+  return ["2", "reserved", "3", "checked"].some((name) =>
+    fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
+  );
+}
 module.exports = {
+  reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,
   buildCanonicalReport,

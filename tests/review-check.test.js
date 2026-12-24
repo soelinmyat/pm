@@ -7202,3 +7202,656 @@ test("Astra 6.3 allocations require distinct launcher threads even with differen
   });
   assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
 });
+
+for (const scenario of [
+  "preserved",
+  "dropped",
+  "downgraded",
+  "ordinary",
+  "consolidation",
+  "initial-consolidation",
+  "late-draft",
+  "initial-lookup",
+  "ordinary-lookup",
+  "late-target",
+  "anchor-rewrite",
+  "double-delete",
+  "invalid-category",
+  "mixed",
+  "accepted",
+  "current",
+  "malformed",
+  "overflow",
+  "lost",
+  "legacy",
+  "decision-loss",
+  "group-loss",
+  "group-tie",
+  "digest-loss",
+  "kind-loss",
+  "trace-drift",
+  "digest-repair",
+  "legacy-lost",
+  "anchor-loss",
+  "partial",
+  "dev-drift",
+  "unknown",
+])
+  test("native evidence correction reserves once: " + scenario, (t) => {
+    const f = makeFixture({
+      deleteFile: scenario === "double-delete",
+      maxWorkers: ["overflow", "group-loss", "group-tie"].includes(scenario) ? 2 : 1,
+    });
+    t.after(() => {
+      for (const dir of [f.root, f.root + "-origin.git"])
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    if (scenario === "double-delete") {
+      git(f.root, ["checkout", "-qb", "upstream", "HEAD^"]);
+      git(f.root, ["rm", "src/deleted.js"]);
+      git(f.root, ["commit", "-qm", "upstream deletion"]);
+      git(f.root, ["push", "-q", "origin", "HEAD:main"]);
+      git(f.root, ["checkout", "-q", "main"]);
+      f.target = buildReviewTarget({
+        root: f.root,
+        maxWorkers: 1,
+        runId: "review-test",
+        profile: "codex-workhorse",
+        remote: "origin",
+      });
+    }
+    const worker = f.target.allocation[0];
+    worker.profile = "codex-astra-floor";
+    Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+    if (["overflow", "group-loss", "group-tie"].includes(scenario))
+      Object.assign(f.target.allocation[1], { runtime: worker.runtime, profile: worker.profile });
+    if (
+      !["ordinary", "current", "mixed", "accepted", "lost", "malformed", "overflow"].includes(
+        scenario
+      )
+    )
+      f.target.generator.version = "1.16.22";
+    if (scenario === "dev-drift") {
+      const session = createSession({ slug: "example", sourceDir: f.root });
+      f.target.dev_context = require("../scripts/lib/review-contract").devReviewContext(session);
+      f.target.lenses = require("../scripts/lib/review-contract").deriveLensApplicability(
+        "full",
+        f.target.changed_files,
+        f.target.dev_context
+      );
+      write(
+        f.root,
+        ".pm/dev-sessions/example/session.json",
+        createSession({ slug: "example", sourceDir: f.root })
+      );
+    }
+    write(f.root, f.targetPath, f.target);
+    const target = binding(f.root, f.targetPath);
+    const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
+    original.source = f.target.source;
+    const dir = path.dirname(f.targetPath);
+    const attempt = (n, findings, threadId = "thread-" + n) => {
+      for (const finding of findings) finding.id = findingId(finding);
+      const verdicts = original.verdicts.map((v) => ({
+        ...v,
+        outcome: findings.some((x) => x.category === v.lens) ? "findings" : "clean",
+      }));
+      const launcher = {
+        modelProvider: "openai",
+        model: worker.runtime.model,
+        reasoningEffort: "medium",
+        threadId,
+        turnId: "turn-" + n,
+        status: "completed",
+      };
+      const receipt = dir + "/launcher/" + launcher.turnId + ".json";
+      const text = JSON.stringify({ verdicts, findings });
+      write(f.root, receipt, {
+        target,
+        worker_id: worker.worker_id,
+        launcher,
+        text,
+        independent:
+          scenario === "preserved" && n === 2
+            ? undefined
+            : { launcher: { ...launcher, turnId: "first-" + n }, text },
+      });
+      const result = {
+        ...original,
+        ...worker,
+        target,
+        verdicts,
+        findings,
+        launcher: binding(f.root, receipt),
+      };
+      delete result.independent;
+      write(f.root, dir + "/retry/" + worker.worker_id + "/" + n + ".json", result);
+      return result;
+    };
+    const quality = validFinding("quality");
+    if (scenario === "double-delete") {
+      quality.file = "src/deleted.js";
+      quality.evidence[0].ref = "src/deleted.js:1";
+      Object.assign(quality.change_anchors[0], {
+        path: quality.file,
+        side: "base",
+        affected_ref: "src/deleted.js:1",
+      });
+    }
+    quality.evidence[0].kind = "test";
+    const bug = validFinding("bug");
+    bug.evidence.pop();
+    if (
+      ![
+        "current",
+        "mixed",
+        "accepted",
+        "initial-consolidation",
+        "late-target",
+        "initial-lookup",
+        "invalid-category",
+      ].includes(scenario)
+    )
+      attempt(1, [quality]);
+    else quality.id = findingId(quality);
+    let originalQualityId = quality.id;
+    const bin = path.join(f.root, ".pm/bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, "codex"),
+      `#!/usr/bin/env node
+const send=v=>console.log(JSON.stringify(v));
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,params}=JSON.parse(line);
+ if(id===0)send({id,result:{}});
+ if(id===1)send({id,result:{thread:{id:process.env.THREAD},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
+ if(id===2||id===3){
+ const turnId=process.env.THREAD+"-"+id;
+ send({id,result:{turn:{id:turnId,status:"inProgress"}}});
+ if(process.env.THREAD!=="initial"&&["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
+ if(id===3&&process.env.HIDE_REMOTE)require("node:fs").renameSync(process.env.HIDE_REMOTE,process.env.HIDE_REMOTE+".offline");
+ if(id===3&&process.env.DRIFT_TRACE)require("node:fs").appendFileSync(".pm/trace.json"," ");
+ if(id===3&&process.env.LATE_TARGET)require("node:fs").appendFileSync(process.env.LATE_TARGET," ");
+ if(id===3&&process.env.LATE_DRAFT)require("node:fs").writeFileSync(process.env.LATE_DRAFT,"{}");
+ const text=id===2?process.env.FIRST:process.env.FINAL;
+ send({method:"turn/completed",params:{threadId:process.env.THREAD,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
+ }
+});
+`,
+      { mode: 0o755 }
+    );
+    const run = (findings = [], ordinary = scenario === "ordinary", selected = worker) =>
+      spawnSync(
+        process.execPath,
+        [
+          require.resolve("../scripts/review-codex"),
+          f.targetPath,
+          selected.worker_id,
+          ".pm/carry.json",
+          ...(ordinary ? [] : ["--evidence-retry"]),
+        ],
+        {
+          cwd: f.root,
+          input: "review",
+          encoding: "utf8",
+          timeout: 10000,
+          env: {
+            ...process.env,
+            PATH: bin + path.delimiter + process.env.PATH,
+            LATE_TARGET: scenario === "late-target" ? f.targetPath : "",
+            HIDE_REMOTE: scenario.endsWith("-lookup") ? f.root + "-origin.git" : "",
+            DRIFT_TRACE: scenario === "trace-drift" ? "yes" : "",
+            LATE_DRAFT: scenario === "late-draft" ? dir + "/draft-report.json" : "",
+            QUALITY: originalQualityId,
+            THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
+            BUG: ordinary ? originalQualityId : bug.id,
+            FIRST: JSON.stringify(
+              scenario.endsWith("consolidation")
+                ? {
+                    verdicts: original.verdicts.map((v) => ({
+                      ...v,
+                      outcome: v.lens === "bug" ? "findings" : "clean",
+                    })),
+                    findings: [validFinding("bug")],
+                  }
+                : { verdicts: original.verdicts, findings: [] }
+            ),
+            FINAL: JSON.stringify({
+              verdicts: original.verdicts.map((v) => ({
+                ...v,
+                outcome: findings.some((x) => x.category === v.lens) ? "findings" : "clean",
+              })),
+              findings,
+            }),
+          },
+        }
+      );
+    write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "initial-consolidation") {
+      const failed = run([quality], "initial");
+      assert.notEqual(failed.status, 0);
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      for (const [id, category] of [
+        [2, "bug"],
+        [3, "quality"],
+      ]) {
+        const raw = JSON.parse(
+          fs.readFileSync(
+            path.join(archive, id === 2 ? "initial-independent.json" : "initial-carry.json")
+          )
+        );
+        assert.equal(raw.launcher.turnId, "initial-" + id);
+        assert.equal(JSON.parse(raw.text).findings[0].category, category);
+      }
+      assert.match(run([], "initial").stderr, /Unresolved initial observation/);
+      assert.equal(fs.existsSync(path.join(archive, "1.json")), false);
+      return;
+    }
+    if (scenario === "double-delete") {
+      quality.evidence.push({ kind: "source", ref: "src/deleted.js:1" });
+      quality.id = findingId(quality);
+      const fixed = run([quality], true);
+      assert.equal(fixed.status, 0, fixed.stderr);
+      return;
+    }
+    if (scenario === "invalid-category") {
+      const invalid = { ...validFinding("quality"), category: "overflow" };
+      invalid.id = findingId(invalid);
+      originalQualityId = invalid.id;
+      const first = run([invalid, invalid], "initial");
+      assert.equal(first.status, 0, first.stderr);
+      const repair = run([validFinding("quality")], true);
+      assert.equal(repair.status, 0, repair.stderr);
+      const reservation = JSON.parse(
+        fs.readFileSync(path.join(f.root, dir, "retry", worker.worker_id, "redispatch.json"))
+      );
+      assert.ok(!reservation.errors.includes("overflow"));
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repair.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
+    if (scenario.endsWith("-lookup")) {
+      const initial = scenario === "initial-lookup";
+      const mode = initial ? "initial" : true;
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      const remote = f.root + "-origin.git";
+      const failed = run([quality], mode);
+      assert.notEqual(failed.status, 0);
+      fs.renameSync(remote + ".offline", remote);
+      fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexit 1\n");
+      const resumed = run([], mode);
+      assert.equal(resumed.status, 0, resumed.stderr);
+      assert.equal(
+        resumed.stdout,
+        fs.readFileSync(path.join(archive, initial ? "1.json" : "2.json"), "utf8")
+      );
+      assert.deepEqual(JSON.parse(resumed.stdout).findings, [quality]);
+      return;
+    }
+    if (scenario === "late-target") {
+      assert.match(run([quality], "initial").stderr, /Target changed/);
+      assert.equal(
+        fs.existsSync(path.join(f.root, dir, "retry", worker.worker_id, "1.json")),
+        false
+      );
+      return;
+    }
+    if (scenario === "late-draft") {
+      const failed = run([quality], true);
+      assert.match(failed.stderr, /before synthesis/);
+      assert.equal(
+        fs.existsSync(path.join(f.root, dir, "retry", worker.worker_id, "2.json")),
+        false
+      );
+      return;
+    }
+    if (scenario === "partial") {
+      write(f.root, f.resultPaths[0], attempt(7, [bug]));
+      assert.match(run([quality], true).stderr, /archive.*2.json/);
+      return;
+    }
+    if (scenario === "dev-drift") {
+      assert.match(run([quality], true).stderr, /Dev context/);
+      return;
+    }
+    if (["anchor-loss", "anchor-rewrite", "unknown"].includes(scenario)) {
+      const valid = validFinding("quality");
+      const broken = structuredClone(valid);
+      if (scenario === "anchor-loss")
+        broken.change_anchors.push({
+          ...valid.change_anchors[0],
+          relation: "",
+          affected_ref: "src/example.js:1-1",
+        });
+      else if (scenario === "anchor-rewrite") {
+        broken.change_anchors[0].line_end = 0;
+        broken.change_anchors[0].relation = "Do not drop this causal explanation.";
+      } else broken["severity.detail"] = "extra";
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const repaired = run([valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      if (scenario.startsWith("anchor-")) assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
+      return;
+    }
+    if (scenario === "legacy") {
+      fs.renameSync(
+        path.join(f.root, dir, "retry", worker.worker_id, "1.json"),
+        path.join(f.root, f.resultPaths[0])
+      );
+      assert.match(run([quality], "initial").stderr, /archive.*1.json/);
+      return;
+    }
+    if (scenario === "decision-loss") {
+      const valid = validFinding("quality");
+      const invalid = attempt(1, [
+        { ...valid, confidence: 101, severity: "medium", decision_required: true },
+      ]);
+      originalQualityId = invalid.findings[0].id;
+      const repaired = run([{ ...valid, severity: "medium" }], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
+    if (scenario === "trace-drift") {
+      write(f.root, ".pm/trace.json", { event: "observed" });
+      const valid = validFinding("quality");
+      valid.evidence.push({
+        kind: "trace",
+        ref: "artifact:.pm/trace.json#observed",
+        sha256: binding(f.root, ".pm/trace.json").sha256,
+      });
+      originalQualityId = attempt(1, [{ ...valid, confidence: 101 }]).findings[0].id;
+      valid.id = findingId(valid);
+      assert.match(run([valid], true).stderr, /Changed retry history/);
+      return;
+    }
+    if (scenario === "kind-loss") {
+      const broken = validFinding("quality");
+      broken.evidence.push({ kind: "sourc", ref: "skills/dev/references/model-profiles.json:1" });
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const fixed = run([validFinding("quality")], true);
+      assert.equal(fixed.status, 0, fixed.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), fixed.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
+    if (scenario.startsWith("digest-")) {
+      const valid = validFinding("quality");
+      valid.evidence.push({ kind: "source", ref: "skills/dev/references/model-profiles.json:1" });
+      valid.id = findingId(valid);
+      const broken = structuredClone(valid);
+      broken.evidence[1].sha256 = "a".repeat(64);
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const repaired = run([scenario === "digest-loss" ? validFinding("quality") : valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      if (scenario === "digest-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
+      return;
+    }
+    if (scenario === "malformed") {
+      const valid = validFinding("quality");
+      const invalid = attempt(1, [{ ...valid, confidence: 101 }]);
+      originalQualityId = invalid.findings[0].id;
+      const repaired = run([valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const checked = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      assert.ok(checked.ok, JSON.stringify(checked.issues));
+      return;
+    }
+    if (["overflow", "group-loss", "group-tie"].includes(scenario)) {
+      const findings = uniqueFindings(worker.lenses[0], 13, "siblings");
+      if (scenario === "overflow") {
+        findings[12].rule = findings[11].rule;
+        findings[12].evidence.push({
+          kind: "source",
+          ref: "skills/dev/references/model-profiles.json:1",
+        });
+      }
+      attempt(1, findings);
+      originalQualityId = findings[0].id;
+      const peer = f.target.allocation[1];
+      const peerResult = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[1])));
+      const peers = uniqueFindings(peer.lenses[0], scenario === "group-tie" ? 13 : 12, "other");
+      peerResult.findings = peers;
+      peerResult.verdicts[0].outcome = "findings";
+      Object.assign(peerResult, { target, profile: peer.profile, runtime: peer.runtime });
+      const peerReceipt = dir + "/launcher/peer.json";
+      write(f.root, peerReceipt, {
+        target,
+        worker_id: peer.worker_id,
+        launcher: {
+          threadId: "peer-thread",
+          turnId: "peer",
+          modelProvider: "openai",
+          model: worker.runtime.model,
+          reasoningEffort: worker.runtime.effort,
+          status: "completed",
+        },
+        text: JSON.stringify({ findings: peers, verdicts: peerResult.verdicts }),
+      });
+      peerResult.launcher = binding(f.root, peerReceipt);
+      write(f.root, dir + "/retry/" + peer.worker_id + "/1.json", peerResult);
+      if (scenario === "overflow") {
+        const base = dir + "/retry/" + peer.worker_id + "/";
+        const previous = structuredClone(peerResult);
+        previous.findings[0].confidence = 101;
+        const prevReceipt = dir + "/launcher/peer-before.json";
+        const raw = JSON.parse(fs.readFileSync(path.join(f.root, peerReceipt)));
+        write(f.root, prevReceipt, {
+          ...raw,
+          launcher: { ...raw.launcher, turnId: "peer-before", threadId: "before" },
+          text: JSON.stringify({ findings: previous.findings, verdicts: previous.verdicts }),
+        });
+        previous.launcher = binding(f.root, prevReceipt);
+        write(f.root, base + "1.json", previous);
+        const first = binding(f.root, base + "1.json");
+        write(f.root, base + "redispatch.json", {
+          targetHash: target.sha256,
+          workerId: peer.worker_id,
+          bindings: [first],
+          errors: ["malformed"],
+          repairs: previous.findings.map((_, i) => (i === 0 ? ["confidence"] : [])),
+        });
+        write(f.root, peerReceipt, {
+          ...raw,
+          redispatch: first,
+          independent: { launcher: { ...raw.launcher, turnId: "peer-first" }, text: raw.text },
+        });
+        peerResult.launcher = binding(f.root, peerReceipt);
+        write(f.root, base + "2.json", peerResult);
+      }
+      write(f.root, f.resultPaths[1], peerResult);
+      if (scenario === "group-tie") {
+        originalQualityId = peers[0].id;
+        const second = run([], true, peer);
+        assert.match(second.stderr, /Group the largest result/);
+        assert.equal(
+          fs.existsSync(path.join(f.root, dir, "retry", peer.worker_id, "redispatch.json")),
+          false
+        );
+        return;
+      }
+      const grouped = run(
+        scenario === "overflow" ? [...findings.slice(0, 11), findings[12]] : findings.slice(0, 12),
+        true
+      );
+      assert.equal(grouped.status, 0, grouped.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), grouped.stdout);
+      const report = checkReview({
+        root: f.root,
+        targetPath: f.targetPath,
+        resultPaths: f.resultPaths,
+        reportPath: f.roundReportPath,
+        writeReport: true,
+      });
+      if (scenario === "overflow") {
+        fs.copyFileSync(
+          path.join(f.root, dir, "retry", worker.worker_id, "1.json"),
+          path.join(f.root, f.resultPaths[0])
+        );
+        assert.match(
+          JSON.stringify(
+            checkReview({
+              root: f.root,
+              targetPath: f.targetPath,
+              resultPaths: f.resultPaths,
+              validateOnly: true,
+            }).issues
+          ),
+          /superseded/
+        );
+      }
+      if (scenario === "group-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
+      return;
+    }
+    if (scenario === "accepted") {
+      const initial = run([], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), initial.stdout);
+      assert.ok(
+        checkReview({
+          root: f.root,
+          targetPath: f.targetPath,
+          resultPaths: f.resultPaths,
+          reportPath: f.reportPath,
+          writeReport: true,
+        }).ok
+      );
+      assert.match(run([quality], "initial").stderr, /synthesis/);
+      assert.ok(
+        checkReview(
+          expandFromReport({
+            root: f.root,
+            fromReport: true,
+            reportPath: f.reportPath,
+            verifyBrowser: false,
+          })
+        ).ok
+      );
+      return;
+    }
+    if (scenario === "mixed") {
+      const initial = run([{ ...quality, id: "incorrect" }], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      const archived = path.join(f.root, dir, "retry", worker.worker_id, "1.json");
+      assert.equal(fs.readFileSync(archived, "utf8"), initial.stdout);
+      assert.notEqual(run([quality, bug]).status, 0);
+      return;
+    }
+    if (scenario === "current") {
+      const initial = run([quality], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      assert.equal(
+        fs.readFileSync(path.join(f.root, dir, "retry", worker.worker_id, "1.json"), "utf8"),
+        initial.stdout
+      );
+    }
+    if (scenario === "ordinary") {
+      quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
+      quality.id = findingId(quality);
+      const retry = run([quality]);
+      assert.equal(retry.status, 0, retry.stderr);
+      const receipt = JSON.parse(
+        fs.readFileSync(path.join(f.root, JSON.parse(retry.stdout).launcher.path))
+      );
+      assert.equal(
+        receipt.redispatch.sha256,
+        binding(f.root, dir + "/retry/" + worker.worker_id + "/1.json").sha256
+      );
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), retry.stdout);
+      const options = { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath };
+      assert.ok(generate(f, options).ok);
+      fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
+      assert.match(JSON.stringify(generate(f, options).issues), /correction/);
+      return;
+    }
+    if (scenario === "preserved") {
+      attempt(2, [{ ...quality, rule: "different-rule" }]);
+      assert.match(run().stderr, /repeated/);
+      const full = {
+        ...bug,
+        evidence: Array.from({ length: 12 }, (_, i) => ({
+          kind: "source",
+          ref: "src/example.js:" + "0".repeat(i) + "1",
+        })),
+      };
+      attempt(2, [full]);
+      assert.match(run().stderr, /capacity/);
+      attempt(2, [bug], "thread-1");
+      assert.match(run().stderr, /Reused/);
+    }
+    quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
+    if (scenario === "current" || scenario.endsWith("lost")) {
+      attempt(2, [quality, bug]);
+      if (scenario !== "legacy-lost") assert.match(run().stderr, /redispatch/);
+      const second = path.join(f.root, dir, "retry", worker.worker_id, "2.json");
+      fs.unlinkSync(second);
+      const ordinary = run(scenario.endsWith("lost") ? [bug] : [quality, bug], true);
+      assert.equal(ordinary.status, 0, ordinary.stderr);
+      assert.equal(fs.readFileSync(second, "utf8"), ordinary.stdout);
+      if (scenario.endsWith("lost")) {
+        assert.match(run([quality, validFinding("bug")]).stderr, /retain/);
+        return;
+      }
+    } else attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
+    const fixed = validFinding("bug");
+    if (scenario === "preserved") {
+      const draft = dir + "/draft-report.json";
+      write(f.root, draft, {});
+      assert.match(run().stderr, /synthesis/);
+      fs.unlinkSync(path.join(f.root, draft));
+    }
+    if (scenario === "consolidation") {
+      const failed = run([quality]);
+      assert.notEqual(failed.status, 0);
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      for (const turn of ["independent", "carry"]) {
+        const raw = JSON.parse(fs.readFileSync(path.join(archive, turn + ".json")));
+        assert.equal(raw.launcher.status, "completed");
+        assert.equal(
+          JSON.parse(raw.text).findings[0].category,
+          turn === "independent" ? "bug" : "quality"
+        );
+      }
+      assert.equal(fs.existsSync(path.join(archive, "checked.json")), false);
+      return;
+    }
+    if (!["preserved", "current"].includes(scenario)) {
+      const failed = run(
+        scenario === "dropped" ? [fixed] : [quality, { ...fixed, severity: "low" }]
+      );
+      assert.match(failed.stderr, /retain/);
+      assert.equal(failed.stdout, "");
+      assert.notEqual(run([quality, fixed]).status, 0);
+      return;
+    }
+    if (scenario === "preserved") {
+      const pending = path.join(f.root, dir, "retry", worker.worker_id, "redispatch.json");
+      fs.writeFileSync(pending, "{}");
+      assert.match(run([quality, fixed]).stderr, /redispatch/);
+      fs.unlinkSync(pending);
+    }
+    const checked = run([quality, fixed]);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.notEqual(run().status, 0);
+    const result = JSON.parse(checked.stdout);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(f.root, result.launcher.path))).correction);
+    const options = { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath };
+    write(f.root, f.resultPaths[0], attempt(4, []));
+    assert.match(JSON.stringify(generate(f, options).issues), /correction/);
+    fs.writeFileSync(path.join(f.root, f.resultPaths[0]), checked.stdout);
+    const report = generate(f, options);
+    assert.equal(report.ok, true, JSON.stringify(report.issues));
+    assert.equal(report.report.outcome, "failed");
+    assert.equal(result.findings.length, 2);
+    fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
+    assert.match(JSON.stringify(generate(f, options).issues), /correction/);
+  });
