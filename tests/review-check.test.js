@@ -7220,6 +7220,11 @@ for (const scenario of [
   "group-loss",
   "digest-loss",
   "digest-repair",
+  "legacy-lost",
+  "anchor-loss",
+  "partial",
+  "dev-drift",
+  "unknown",
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({
@@ -7240,6 +7245,20 @@ for (const scenario of [
       )
     )
       f.target.generator.version = "1.16.22";
+    if (scenario === "dev-drift") {
+      const session = createSession({ slug: "example", sourceDir: f.root });
+      f.target.dev_context = require("../scripts/lib/review-contract").devReviewContext(session);
+      f.target.lenses = require("../scripts/lib/review-contract").deriveLensApplicability(
+        "full",
+        f.target.changed_files,
+        f.target.dev_context
+      );
+      write(
+        f.root,
+        ".pm/dev-sessions/example/session.json",
+        createSession({ slug: "example", sourceDir: f.root })
+      );
+    }
     write(f.root, f.targetPath, f.target);
     const target = binding(f.root, f.targetPath);
     const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
@@ -7353,6 +7372,34 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "partial") {
+      write(f.root, f.resultPaths[0], attempt(7, [bug]));
+      assert.match(run([quality], true).stderr, /archive.*2.json/);
+      return;
+    }
+    if (scenario === "dev-drift") {
+      assert.match(run([quality], true).stderr, /Dev context/);
+      return;
+    }
+    if (["anchor-loss", "unknown"].includes(scenario)) {
+      const valid = validFinding("quality");
+      const broken = structuredClone(valid);
+      if (scenario === "anchor-loss")
+        broken.change_anchors.push({
+          ...valid.change_anchors[0],
+          relation: "",
+          affected_ref: "src/example.js:1-1",
+        });
+      else broken["severity.detail"] = "extra";
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const repaired = run([valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      if (scenario === "anchor-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
+      return;
+    }
     if (scenario === "legacy") {
       fs.renameSync(
         path.join(f.root, dir, "retry", worker.worker_id, "1.json"),
@@ -7572,15 +7619,15 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(run().stderr, /Reused/);
     }
     quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
-    if (scenario === "current" || scenario === "lost") {
+    if (scenario === "current" || scenario.endsWith("lost")) {
       attempt(2, [quality, bug]);
-      assert.match(run().stderr, /redispatch/);
+      if (scenario !== "legacy-lost") assert.match(run().stderr, /redispatch/);
       const second = path.join(f.root, dir, "retry", worker.worker_id, "2.json");
       fs.unlinkSync(second);
-      const ordinary = run(scenario === "lost" ? [bug] : [quality, bug], true);
+      const ordinary = run(scenario.endsWith("lost") ? [bug] : [quality, bug], true);
       assert.equal(ordinary.status, 0, ordinary.stderr);
       assert.equal(fs.readFileSync(second, "utf8"), ordinary.stdout);
-      if (scenario === "lost") {
+      if (scenario.endsWith("lost")) {
         assert.match(run([quality, validFinding("bug")]).stderr, /retain/);
         return;
       }

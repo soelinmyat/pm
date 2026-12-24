@@ -2859,6 +2859,15 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       directoryMode: 0o700,
     });
   function beforeSynthesis() {
+    if (target.dev_context) {
+      const live = require("./review-target").loadDevContext(
+        root,
+        canonicalRoot.replace(/review$/, "session.json"),
+        { expectedSlug: canonicalRoot.split("/")[2], expectedMode: target.mode }
+      );
+      if (!require("node:util").isDeepStrictEqual(live.context, target.dev_context))
+        throw new Error("Changed Dev context");
+    }
     if (!initial) {
       validateLiveTarget(root, target, issues);
       validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
@@ -2884,19 +2893,29 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
   beforeSynthesis();
   if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
     throw new Error("Ordinary redispatch exhausted");
+  const canonicalResult = expectedReviewPath(evidenceRoot, target.review_round, "result", {
+    workerId,
+  });
+  if (fs.lstatSync(canonicalResult, { throwIfNoEntry: false })?.size) {
+    const saved = readJson(root, canonicalResult, "existing result", issues);
+    requireValid();
+    if (saved.value?.launcher?.path) {
+      const paths = initial ? [] : retry ? [1, 2] : [1];
+      const archived = paths.some(
+        (n) => readJson(root, dir + n + ".json", "archive", issues)?.sha256 === saved.sha256
+      );
+      if (!archived)
+        throw new Error(
+          "Existing native result: archive exact bytes as " +
+            dir +
+            (initial ? "1" : "2") +
+            ".json before redispatch; never replace an existing archive"
+        );
+      requireValid();
+    }
+  }
   if (initial) {
     if (exhausted(root, dir)) throw new Error("Missing initial archive");
-    const canonicalResult = expectedReviewPath(evidenceRoot, target.review_round, "result", {
-      workerId,
-    });
-    if (fs.lstatSync(canonicalResult, { throwIfNoEntry: false })?.size) {
-      const saved = readJson(root, canonicalResult, "existing result", issues);
-      requireValid();
-      if (saved.value?.launcher?.path)
-        throw new Error(
-          "Existing native result: archive exact bytes as " + dir + "1.json before redispatch"
-        );
-    }
     return {
       finish(encoded) {
         beforeSynthesis();
@@ -2969,12 +2988,35 @@ function unmatchedSignals(
   function compatible(signal, candidate) {
     const invalid = repairs.get(signal);
     if (!object(signal)) return false;
-    const expected = { ...signal };
+    const expected = invalid ? structuredClone(signal) : { ...signal };
     if (invalid)
       for (const field of invalid) {
-        if (field.startsWith("evidence")) continue;
-        if (Object.hasOwn(candidate, field)) expected[field] = candidate[field];
-        else delete expected[field];
+        if (field.startsWith("evidence[") && !Object.hasOwn(signal, field)) continue;
+        let left = expected,
+          right = candidate,
+          key = field;
+        if (!Object.hasOwn(signal, field)) {
+          const part = field.match(/^change_anchors\[(\d+)\](?:\.(.+))?$/);
+          if (part) {
+            if (!Array.isArray(left.change_anchors) || !right.change_anchors?.[part[1]])
+              return false;
+            left = left.change_anchors;
+            right = right.change_anchors;
+            key = part[1];
+            if (part[2]) {
+              left = left[key];
+              right = right[key];
+              key = part[2];
+            }
+          } else if (field.startsWith("remediation_agreement.")) {
+            left = left.remediation_agreement;
+            right = right.remediation_agreement;
+            key = field.slice("remediation_agreement.".length);
+          }
+        }
+        if (!left || !right) return false;
+        if (Object.hasOwn(right, key)) left[key] = right[key];
+        else delete left[key];
       }
     if (!sameSignal(expected, candidate)) return false;
     if (capacity)
@@ -2985,12 +3027,12 @@ function unmatchedSignals(
     if (!Array.isArray(signal.evidence)) return invalid?.has("evidence");
     return signal.evidence.every((old, i) => {
       const key = "evidence[" + i + "]";
-      if (invalid?.has(key)) return true;
+      if (invalid?.has(key) && !Object.hasOwn(signal, key)) return true;
       return candidate.evidence.some((item) => {
         if (!invalid || !object(old)) return same(item, old);
         const expected = { ...old };
         for (const field of invalid) {
-          if (!field.startsWith(key + ".")) continue;
+          if (Object.hasOwn(signal, field) || !field.startsWith(key + ".")) continue;
           const prop = field.slice(key.length + 1);
           if (Object.hasOwn(item, prop)) expected[prop] = item[prop];
           else delete expected[prop];
@@ -3170,6 +3212,8 @@ function retryHistory(
           fs.lstatSync(path.join(root, dir, "redispatch.json"), { throwIfNoEntry: false }))
       ) {
         if (!receipt.redispatch) throw new Error("Missing redispatch binding");
+        if (!receipt.independent) throw new Error("Expected independent and carry turns");
+        requireRetention(prior[0], result.findings);
         verifyOrdinary(attempt);
 
         validateBinding(
@@ -3265,9 +3309,7 @@ function retryHistory(
       const failure = evidenceFailures.get(issue);
       if (!failure) {
         if (!retry && /^result\.(findings\[|verdicts(?:\[|$))/.test(issue.path)) {
-          const index = issue.path.match(
-            /^result\.findings\[(\d+)\](?:\.(evidence\[\d+\](?:\.[^.]*)?|[^.[]+))?/
-          );
+          const index = issue.path.match(/^result\.findings\[(\d+)\](?:\.(.+))?$/s);
           if (index) {
             const signal = findings[Number(index[1])];
             if (!malformed.has(signal)) malformed.set(signal, new Set());
@@ -3293,8 +3335,7 @@ function retryHistory(
     }
     for (const key of current) errors.add(key);
     issues.length = 0;
-    if (n === 2 && boundTargetGeneratorVersion(target.generator?.version, "1.16.23"))
-      requireRetention(prior[0], findings);
+
     prior.push(findings);
   }
   const unmatched = unmatchedSignals(prior[0], prior[1] || [], true);
