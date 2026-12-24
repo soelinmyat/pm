@@ -7203,7 +7203,7 @@ test("Astra 6.3 allocations require distinct launcher threads even with differen
   assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
 });
 
-for (const scenario of ["preserved", "dropped", "downgraded"])
+for (const scenario of ["preserved", "dropped", "downgraded", "ordinary", "consolidation"])
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({ maxWorkers: 1 });
     t.after(() => {
@@ -7239,7 +7239,10 @@ for (const scenario of ["preserved", "dropped", "downgraded"])
         worker_id: worker.worker_id,
         launcher,
         text,
-        independent: { launcher: { ...launcher, turnId: "first-" + n }, text },
+        independent:
+          scenario === "preserved" && n === 2
+            ? undefined
+            : { launcher: { ...launcher, turnId: "first-" + n }, text },
       });
       const result = {
         ...original,
@@ -7288,7 +7291,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           f.targetPath,
           worker.worker_id,
           ".pm/carry.json",
-          "--evidence-retry",
+          ...(scenario === "ordinary" ? [] : ["--evidence-retry"]),
         ],
         {
           cwd: f.root,
@@ -7299,8 +7302,18 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
             QUALITY: originalQualityId,
-            BUG: bug.id,
-            FIRST: JSON.stringify({ verdicts: original.verdicts, findings: [] }),
+            BUG: scenario === "ordinary" ? originalQualityId : bug.id,
+            FIRST: JSON.stringify(
+              scenario === "consolidation"
+                ? {
+                    verdicts: original.verdicts.map((v) => ({
+                      ...v,
+                      outcome: v.lens === "bug" ? "findings" : "clean",
+                    })),
+                    findings: [validFinding("bug")],
+                  }
+                : { verdicts: original.verdicts, findings: [] }
+            ),
             FINAL: JSON.stringify({
               verdicts: original.verdicts.map((v) => ({
                 ...v,
@@ -7312,6 +7325,25 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "ordinary") {
+      quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
+      quality.id = findingId(quality);
+      const retry = run([quality]);
+      assert.equal(retry.status, 0, retry.stderr);
+      const receipt = JSON.parse(
+        fs.readFileSync(path.join(f.root, JSON.parse(retry.stdout).launcher.path))
+      );
+      assert.equal(
+        receipt.redispatch.sha256,
+        binding(f.root, dir + "/retry/" + worker.worker_id + "/1.json").sha256
+      );
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), retry.stdout);
+      const options = { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath };
+      assert.ok(generate(f, options).ok);
+      fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
+      assert.match(JSON.stringify(generate(f, options).issues), /correction/);
+      return;
+    }
     attempt(2, [{ ...quality, rule: "different-rule" }]);
     assert.match(run().stderr, /repeated/);
     const full = {
@@ -7332,6 +7364,21 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     write(f.root, draft, {});
     assert.match(run().stderr, /synthesis/);
     fs.unlinkSync(path.join(f.root, draft));
+    if (scenario === "consolidation") {
+      const failed = run([quality]);
+      assert.notEqual(failed.status, 0);
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      for (const turn of ["independent", "carry"]) {
+        const raw = JSON.parse(fs.readFileSync(path.join(archive, turn + ".json")));
+        assert.equal(raw.launcher.status, "completed");
+        assert.equal(
+          JSON.parse(raw.text).findings[0].category,
+          turn === "independent" ? "bug" : "quality"
+        );
+      }
+      assert.equal(fs.existsSync(path.join(archive, "checked.json")), false);
+      return;
+    }
     if (scenario !== "preserved") {
       const failed = run(
         scenario === "dropped" ? [fixed] : [quality, { ...fixed, severity: "low" }]

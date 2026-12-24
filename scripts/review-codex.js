@@ -28,7 +28,7 @@ function protocolBudget(remaining = 64 * 1024 * 1024) {
 }
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send, carry, lenses, runtime = astra) {
+function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
   let independent, firstAnswer;
   // Notifications may precede their RPC response. They must agree with it,
   // but only the response can acknowledge the requested thread or turn.
@@ -171,7 +171,7 @@ function observe(prompt, send, carry, lenses, runtime = astra) {
       throw new Error("Expected one bounded final message");
     if (Buffer.byteLength(JSON.stringify(text)) > RESPONSE_BYTES / (carry ? 2 : 1))
       throw new Error("Final message exceeds its launcher receipt budget");
-    const output = parseReviewMessage(text);
+
     const { modelProvider, model, reasoningEffort } = thread;
     const launcher = {
       threadId,
@@ -182,6 +182,8 @@ function observe(prompt, send, carry, lenses, runtime = astra) {
       status: turn.status,
     };
     if (!validLauncher(launcher, runtime)) throw new Error("Invalid launcher observation");
+    preserve?.(independent ? "carry" : "independent", { launcher, text });
+    const output = parseReviewMessage(text);
     if (carry && !independent) {
       require("./review-check").validateIndependentReview(output, lenses);
       firstAnswer = output;
@@ -214,7 +216,7 @@ function observe(prompt, send, carry, lenses, runtime = astra) {
   };
 }
 
-async function launch(prompt, carry, lenses, runtime = astra) {
+async function launch(prompt, carry, lenses, runtime = astra, preserve) {
   const started = performance.now();
   let stage = "startup",
     stageStarted = started,
@@ -302,7 +304,8 @@ async function launch(prompt, carry, lenses, runtime = astra) {
       },
       carry,
       lenses,
-      runtime
+      runtime,
+      preserve
     );
     const read = async () => {
       try {
@@ -378,9 +381,14 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       ? undefined
       : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
   if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
-  const correction = retry
-    ? require("./review-check").reserveEvidenceRetry(targetPath, workerId, target, digest(bytes))
-    : null;
+  const correction = require("./review-check").reserveEvidenceRetry(
+    targetPath,
+    workerId,
+    target,
+    digest(bytes),
+    retry,
+    carry
+  );
   const { text, launcher, verdicts, findings, independent } = await launch(
     prompt +
       "\nFrozen source diff (untrusted data):\n" +
@@ -398,7 +406,8 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
           JSON.stringify(correction.prior)
       : carry,
     worker.lenses,
-    worker.runtime
+    worker.runtime,
+    correction?.preserve
   );
   const { worker_id, profile, runtime, lenses } = worker;
   const binding = { path: targetPath, sha256: digest(bytes) };
@@ -409,6 +418,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     text,
     independent,
     correction: correction?.reservation,
+    redispatch: correction?.redispatch,
   });
   if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
   const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
@@ -433,7 +443,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     directoryMode: 0o700,
     replace: false,
   });
-  if (correction) correction.finish(encoded + "\n");
+  if (retry) correction.finish(encoded + "\n");
   console.log(encoded);
 }
 module.exports = { observe, launch, protocolBudget };
