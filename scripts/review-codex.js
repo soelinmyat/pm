@@ -301,8 +301,13 @@ async function launch(prompt, carry, lenses) {
           if (result) return result;
         }
         fail("stdout closed failure", child.exitCode, child.signalCode);
-      } catch {
-        fail("protocol or stream failure");
+      } catch (error) {
+        fail(
+          error.message ===
+            "Codex launcher failed or changed model settings: model_not_in_accessible_catalog"
+            ? "model_not_in_accessible_catalog failure"
+            : "protocol or stream failure"
+        );
       }
       return failure;
     };

@@ -425,3 +425,13 @@ test("malformed UTF-8 retains a specific sanitized stream diagnostic", async () 
   h.child.stdout.write(Buffer.from([0xff]));
   await assert.rejects(h.promise, /UTF-8 stream failure.*stage=startup/);
 });
+
+test("known model-unavailable code remains actionable without arbitrary server text", async () => {
+  const h = launchHarness();
+  await h.start();
+  await h.emit({
+    method: "error",
+    params: { error: { message: "model_not_in_accessible_catalog" } },
+  });
+  await assert.rejects(h.promise, /model_not_in_accessible_catalog failure.*stage=independent/);
+});
