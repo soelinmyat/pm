@@ -1397,7 +1397,9 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
       }
       closed(evidence, ["kind", "ref", "sha256"], at, issues);
       if (!EVIDENCE_KINDS.has(evidence.kind) || !text(evidence.ref) || evidence.ref.length > 1000) {
-        add(issues, at, "requires a known kind and bounded reference");
+        if (!EVIDENCE_KINDS.has(evidence.kind)) add(issues, at + ".kind", "requires a known kind");
+        if (!text(evidence.ref) || evidence.ref.length > 1000)
+          add(issues, at + ".ref", "requires a bounded reference");
         identityReady = false;
       }
       const evidenceKey = evidenceIdentityKey(evidence);
@@ -3240,9 +3242,16 @@ function retryHistory(
     requireValid();
     return saved;
   }
+  function reservationData() {
+    // Artifact drift cannot expand the fields a reviewer is allowed to repair.
+    const repairs = malformed.size
+      ? prior[0].map((signal) => [...(malformed.get(signal) || [])].sort())
+      : undefined;
+    return { targetHash, workerId, bindings, errors: [...errors], ...(repairs ? { repairs } : {}) };
+  }
   function verifyOrdinary(attempt) {
     const reserved = archive("redispatch");
-    const expected = { targetHash, workerId, bindings, errors: [...errors] };
+    const expected = reservationData();
     if (
       !require("node:util").isDeepStrictEqual(reserved.value, expected) ||
       archive(2).sha256 !== attempt.sha256
@@ -3408,7 +3417,7 @@ function retryHistory(
   const unmatched = unmatchedSignals(prior[0], prior[1] || [], true);
   if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
     throw new Error("Prior signals exceed reviewer capacity");
-  const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
+  const reservation = JSON.stringify(reservationData());
   return {
     prior,
     bindings,

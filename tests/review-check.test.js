@@ -7228,6 +7228,8 @@ for (const scenario of [
   "group-loss",
   "group-tie",
   "digest-loss",
+  "kind-loss",
+  "trace-drift",
   "digest-repair",
   "legacy-lost",
   "anchor-loss",
@@ -7368,6 +7370,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
  if(process.env.THREAD!=="initial"&&["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
  if(id===3&&process.env.HIDE_REMOTE)require("node:fs").renameSync(process.env.HIDE_REMOTE,process.env.HIDE_REMOTE+".offline");
+ if(id===3&&process.env.DRIFT_TRACE)require("node:fs").appendFileSync(".pm/trace.json"," ");
  if(id===3&&process.env.LATE_TARGET)require("node:fs").appendFileSync(process.env.LATE_TARGET," ");
  if(id===3&&process.env.LATE_DRAFT)require("node:fs").writeFileSync(process.env.LATE_DRAFT,"{}");
  const text=id===2?process.env.FIRST:process.env.FINAL;
@@ -7397,6 +7400,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             PATH: bin + path.delimiter + process.env.PATH,
             LATE_TARGET: scenario === "late-target" ? f.targetPath : "",
             HIDE_REMOTE: scenario.endsWith("-lookup") ? f.root + "-origin.git" : "",
+            DRIFT_TRACE: scenario === "trace-drift" ? "yes" : "",
             LATE_DRAFT: scenario === "late-draft" ? dir + "/draft-report.json" : "",
             QUALITY: originalQualityId,
             THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
@@ -7552,6 +7556,29 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(JSON.stringify(generate(f).issues), /retain/);
       return;
     }
+    if (scenario === "trace-drift") {
+      write(f.root, ".pm/trace.json", { event: "observed" });
+      const valid = validFinding("quality");
+      valid.evidence.push({
+        kind: "trace",
+        ref: "artifact:.pm/trace.json#observed",
+        sha256: binding(f.root, ".pm/trace.json").sha256,
+      });
+      originalQualityId = attempt(1, [{ ...valid, confidence: 101 }]).findings[0].id;
+      valid.id = findingId(valid);
+      assert.match(run([valid], true).stderr, /Changed retry history/);
+      return;
+    }
+    if (scenario === "kind-loss") {
+      const broken = validFinding("quality");
+      broken.evidence.push({ kind: "sourc", ref: "skills/dev/references/model-profiles.json:1" });
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const fixed = run([validFinding("quality")], true);
+      assert.equal(fixed.status, 0, fixed.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), fixed.stdout);
+      assert.match(JSON.stringify(generate(f).issues), /retain/);
+      return;
+    }
     if (scenario.startsWith("digest-")) {
       const valid = validFinding("quality");
       valid.evidence.push({ kind: "source", ref: "skills/dev/references/model-profiles.json:1" });
@@ -7630,6 +7657,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           workerId: peer.worker_id,
           bindings: [first],
           errors: ["malformed"],
+          repairs: previous.findings.map((_, i) => (i === 0 ? ["confidence"] : [])),
         });
         write(f.root, peerReceipt, {
           ...raw,
