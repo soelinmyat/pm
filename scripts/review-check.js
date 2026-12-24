@@ -201,8 +201,9 @@ function checkReview(options) {
     threads = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
+    let receipt;
     if (isNativeProfile(resultFile.value?.profile)) {
-      checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
+      receipt = checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
     }
     validateResult(
       root,
@@ -221,8 +222,8 @@ function checkReview(options) {
         const expected = expectedReviewPath(reviewRoot, target.review_round, "result", {
           workerId: resultFile.value.worker_id,
         });
-        if (isNativeProfile(resultFile.value.profile))
-          checkCorrection(root, targetFile, resultFile, charge, issues);
+        if (receipt)
+          checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues);
         if (resultFile.relative === expected.replace("/results/", "/clarifications/")) {
           const original = readJson(root, expected, `results[${index}].original`, issues);
           const clarified = structuredClone(resultFile.value);
@@ -1074,7 +1075,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!file) throw new Error("Missing launcher evidence");
     closed(
       file.value,
-      ["target", "worker_id", "launcher", "text", "independent"],
+      ["target", "worker_id", "launcher", "text", "independent", "correction"],
       "launcher observation",
       issues
     );
@@ -2859,17 +2860,19 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash) {
     validateLiveTarget(root, target, issues);
     validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
     requireValid();
-    const canonical = canonicalRoot + "/report.json";
+    const reportPath = (options) =>
+      expectedReviewPath(evidenceRoot, target.review_round, "report", {
+        canonicalRoot,
+        ...options,
+      });
+    const canonical = reportPath({ outcome: "passed" });
     if (fs.lstatSync(canonical, { throwIfNoEntry: false })) {
       const retained = readJson(root, canonical, "canonical", issues);
       requireValid();
       if (retained.value.target.path === targetPath)
         throw new Error("Correction only before synthesis");
     }
-    for (const report of [
-      targetPath.replace(/target\.json$/, "draft-report.json"),
-      targetPath.replace(/target\.json$/, "report.json"),
-    ]) {
+    for (const report of [reportPath({ stage: "draft" }), reportPath({ outcome: "failed" })]) {
       if (fs.lstatSync(report, { throwIfNoEntry: false }))
         throw new Error("Correction only before synthesis");
     }
@@ -2888,7 +2891,10 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash) {
     const receipt = checkLauncher(root, result, file, threads, turns, () => true, issues);
     requireValid();
     if (n > 1 && !receipt.independent) throw new Error("Expected independent and carry turns");
-    bindings.push(binding(attempt), result.launcher);
+    if (n < 3) {
+      if (Object.hasOwn(receipt, "correction")) throw new Error("Cannot retry a correction");
+      bindings.push(binding(attempt));
+    }
     validateResult(
       root,
       result,
@@ -2921,18 +2927,36 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash) {
     issues.length = 0;
     prior.push(findings);
   }
+  const distinct = [];
+  for (const signal of prior.flat()) {
+    if (
+      !distinct.some((other) =>
+        require("node:util").isDeepStrictEqual(other, {
+          ...signal,
+          id: other.id,
+          evidence: other.evidence,
+        })
+      )
+    )
+      distinct.push(signal);
+  }
+  if (distinct.length > MAX_FINDINGS_PER_REVIEWER)
+    throw new Error("Prior signals exceed reviewer capacity");
   const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
   publish("reserved.json", reservation);
-  bindings.push({ path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) });
   return {
     prior,
+    reservation: { path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) },
     finish(encoded) {
       publish("3.json", encoded);
       beforeSynthesis();
       const corrected = inspect(3);
       requireValid();
       for (const findings of prior) requireRetention(findings, corrected);
-      publish("checked.json", JSON.stringify(bindings));
+      publish(
+        "checked.json",
+        JSON.stringify({ path: dir + "3.json", sha256: digest(Buffer.from(encoded)) })
+      );
     },
   };
 }
@@ -2967,32 +2991,52 @@ function requireRetention(prior, corrected) {
       throw new Error("Must retain prior finding and evidence " + signal.id);
 }
 
-function checkCorrection(root, targetFile, resultFile, charge, issues) {
-  const dir = retryDirectory(targetFile.relative, resultFile.value.worker_id);
-  if (
-    !["reserved.json", "3.json", "checked.json"].some((name) =>
-      fs.lstatSync(path.join(root, dir, name), { throwIfNoEntry: false })
+function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues) {
+  const result = resultFile.value;
+  const dir = retryDirectory(targetFile.relative, result.worker_id);
+  const correction = Object.hasOwn(receipt, "correction");
+  if (!correction && !fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false })) return;
+  function archive(name) {
+    const file = dir + name + ".json";
+    if (!charge(file)) throw new Error("Correction archive exceeds history budget");
+    const archived = readJson(root, file, "correction", issues);
+    if (!archived) throw new Error("Missing correction archive");
+    return archived;
+  }
+  if (!receipt.independent) throw new Error("Expected independent and carry turns for correction");
+  let bindings;
+  if (correction) {
+    const reservation = archive("reserved");
+    validateBinding(receipt.correction, reservation, "correction", issues);
+    bindings = reservation.value.bindings;
+    if (!Array.isArray(bindings) || bindings.length !== 2)
+      throw new Error("Invalid correction history");
+    const third = archive(3);
+    validateBinding(archive("checked").value, third, "correction", issues);
+    if (third.sha256 !== resultFile.sha256) throw new Error("Expected exact checked correction");
+  } else if (
+    ["2", "reserved", "3", "checked"].some((name) =>
+      fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
     )
-  )
-    return;
-  const checked = dir + "checked.json";
-  if (!charge(checked)) return;
-  const bindings = readJson(root, checked, "correction", issues)?.value;
-  if (
-    !Array.isArray(bindings) ||
-    bindings.length !== 7 ||
-    bindings[0]?.path !== dir + "1.json" ||
-    bindings[2]?.path !== dir + "2.json" ||
-    bindings[4]?.path !== dir + "reserved.json" ||
-    bindings[5]?.path !== dir + "3.json" ||
-    bindings[5]?.sha256 !== resultFile.sha256
-  )
-    throw new Error("Expected exact checked correction");
-  for (const item of bindings) {
-    if (!projectPath(item?.path) || !charge(item.path))
-      throw new Error("Invalid correction binding");
-    const bound = readJson(root, item.path, "correction", issues);
-    if (bound) validateBinding(item, bound, "correction", issues);
+  ) {
+    throw new Error("Exhausted redispatch requires checked correction");
+  }
+  for (let n = 1; n <= (correction ? 2 : 1); n++) {
+    const previous = archive(n);
+    if (correction) validateBinding(bindings[n - 1], previous, "correction", issues);
+    const prior = previous.value;
+    if (
+      prior.worker_id !== result.worker_id ||
+      prior.profile !== result.profile ||
+      JSON.stringify(prior.runtime) !== JSON.stringify(result.runtime) ||
+      !Array.isArray(prior.findings) ||
+      prior.findings.length > MAX_FINDINGS_PER_REVIEWER
+    )
+      throw new Error("Invalid correction worker");
+    const observed = checkLauncher(root, prior, targetFile, threads, turns, charge, issues);
+    if (!observed || Object.hasOwn(observed, "correction"))
+      throw new Error("Invalid correction history");
+    requireRetention(prior.findings, result.findings);
   }
 }
 

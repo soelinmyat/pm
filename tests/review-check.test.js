@@ -7258,6 +7258,7 @@ for (const scenario of ["preserved", "dropped", "downgraded"])
     const bug = validFinding("bug");
     bug.evidence.pop();
     attempt(1, [quality]);
+    const originalQualityId = quality.id;
     const bin = path.join(f.root, ".pm/bin");
     fs.mkdirSync(bin);
     fs.writeFileSync(
@@ -7271,7 +7272,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  if(id===2||id===3){
  const turnId="fresh-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
- if(params.input[0].text.includes("prior signals")!==(id===3))process.exit(2);
+ if(["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
  const text=id===2?process.env.FIRST:process.env.FINAL;
  send({method:"turn/completed",params:{threadId:"fresh",turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
  }
@@ -7297,6 +7298,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           env: {
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
+            QUALITY: originalQualityId,
+            BUG: bug.id,
             FIRST: JSON.stringify({ verdicts: original.verdicts, findings: [] }),
             FINAL: JSON.stringify({
               verdicts: original.verdicts.map((v) => ({
@@ -7323,7 +7326,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     attempt(2, [bug], "thread-1");
     assert.match(run().stderr, /Reused/);
     quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
-    attempt(2, [quality, bug]);
+    attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
     const fixed = validFinding("bug");
     const draft = dir + "/draft-report.json";
     write(f.root, draft, {});
@@ -7342,6 +7345,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     assert.equal(checked.status, 0, checked.stderr);
     assert.notEqual(run().status, 0);
     const result = JSON.parse(checked.stdout);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(f.root, result.launcher.path))).correction);
     const options = { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath };
     write(f.root, f.resultPaths[0], attempt(4, []));
     assert.match(JSON.stringify(generate(f, options).issues), /correction/);
@@ -7350,4 +7354,6 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     assert.equal(report.ok, true, JSON.stringify(report.issues));
     assert.equal(report.report.outcome, "failed");
     assert.equal(result.findings.length, 2);
+    fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
+    assert.match(JSON.stringify(generate(f, options).issues), /correction/);
   });

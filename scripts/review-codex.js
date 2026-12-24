@@ -402,7 +402,14 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   );
   const { worker_id, profile, runtime, lenses } = worker;
   const binding = { path: targetPath, sha256: digest(bytes) };
-  const receipt = JSON.stringify({ target: binding, worker_id, launcher, text, independent });
+  const receipt = JSON.stringify({
+    target: binding,
+    worker_id,
+    launcher,
+    text,
+    independent,
+    correction: correction?.reservation,
+  });
   if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
   const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
   const encoded = JSON.stringify({
