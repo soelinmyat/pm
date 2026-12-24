@@ -170,7 +170,7 @@ function completedTurn(id) {
 }
 
 // Deterministic clock and process: no sleeps and no real Codex child.
-function launchHarness(carry) {
+function launchHarness(carry, missingPipes = false) {
   const { readFileSync } = require("node:fs");
   const { createRequire } = require("node:module");
   const { EventEmitter } = require("node:events");
@@ -200,6 +200,11 @@ function launchHarness(carry) {
         ? {
             spawn: (...args) => {
               calls.push(args);
+              if (missingPipes) {
+                child.stdin = undefined;
+                child.stdout = undefined;
+                process.nextTick(() => child.emit("error", new Error("EMFILE secret")));
+              }
               return child;
             },
           }
@@ -358,4 +363,11 @@ test("child stderr cannot bypass sanitized lifecycle diagnostics", async () => {
   h.child.emit("exit", 7, null);
   await assert.rejects(h.promise, /failure.*exit_code=7/);
   assert.equal(h.calls[0][2].stdio[2], "ignore");
+});
+
+test("spawn failure without stdio keeps sanitized diagnostic and cleanup", async () => {
+  const h = launchHarness(undefined, true);
+  await assert.rejects(h.promise, /launcher failure: stage=startup/);
+  assert.deepEqual(h.killed, ["SIGKILL"]);
+  assert.equal(h.timers.size, 0);
 });

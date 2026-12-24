@@ -300,8 +300,8 @@ async function launch(prompt, carry, lenses) {
     clearTimeout(timer);
     lines?.close();
     input?.destroy();
-    child?.stdout.destroy();
-    child?.stdin.destroy();
+    child?.stdout?.destroy();
+    child?.stdin?.destroy();
     child?.kill("SIGKILL");
   }
 }
