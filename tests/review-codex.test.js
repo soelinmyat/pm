@@ -192,6 +192,10 @@ function launchHarness(carry, missingPipes = false) {
     killed.push(signal);
     return true;
   };
+  let unreferenced = false;
+  child.unref = () => {
+    unreferenced = true;
+  };
   const module = { exports: {} };
   runInNewContext(readFileSync(filename, "utf8"), {
     module,
@@ -248,6 +252,7 @@ function launchHarness(carry, missingPipes = false) {
   }
   return {
     promise,
+    isUnreferenced: () => unreferenced,
     child,
     calls,
     killed,
@@ -278,6 +283,7 @@ test("independent and carry receive separate fixed 30-minute budgets", async () 
   assert.equal(result.launcher.turnId, "b");
   assert.equal(result.independent.launcher.turnId, "a");
   assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0][0], "codex");
   assert.equal(h.calls[0][2].timeout, undefined);
   assert.deepEqual(Array.from(h.calls[0][1]), ["app-server", "--listen", "stdio://"]);
   assert.deepEqual(h.killed, ["SIGKILL"]);
@@ -370,4 +376,36 @@ test("spawn failure without stdio keeps sanitized diagnostic and cleanup", async
   await assert.rejects(h.promise, /launcher failure: stage=startup/);
   assert.deepEqual(h.killed, ["SIGKILL"]);
   assert.equal(h.timers.size, 0);
+});
+
+for (const carry of [undefined, "carry"]) {
+  test(`clean exit drains a buffered ${carry ? "carry" : "independent"} completion`, async () => {
+    const h = launchHarness(carry);
+    await h.start();
+    if (carry) {
+      await h.complete("a");
+      await h.emit({ id: 3, result: { turn: { id: "b", status: "inProgress" } } });
+    }
+    const id = carry ? "b" : "a";
+    h.child.stdout.end(JSON.stringify(completedTurn(id)) + "\n");
+    h.child.emit("exit", 0, null);
+    assert.equal((await h.promise).launcher.turnId, id);
+  });
+}
+
+test("clean exit without completed output remains bounded", async () => {
+  const h = launchHarness();
+  await h.start();
+  h.child.emit("exit", 0, null);
+  await h.tick(1_800_000);
+  await assert.rejects(h.promise, /timeout.*stage=independent/);
+  assert.equal(h.isUnreferenced(), true);
+});
+
+test("timeout releases the child handle even when termination fails", async () => {
+  const h = launchHarness();
+  h.child.kill = () => false;
+  await h.tick(120_000);
+  await assert.rejects(h.promise, /timeout.*stage=startup/);
+  assert.equal(h.isUnreferenced(), true);
 });

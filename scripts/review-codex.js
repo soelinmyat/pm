@@ -250,7 +250,11 @@ async function launch(prompt, carry, lenses) {
       stdio: ["pipe", "pipe", "ignore"],
     });
     child.on("error", () => fail("process failure"));
-    child.on("exit", (code, signal) => fail("process failure", code, signal));
+    child.on("exit", (code, signal) => {
+      // A clean exit may precede draining its final stdout bytes. The stage
+      // deadline still bounds an inherited pipe that never closes.
+      if (code !== 0 || signal) fail("process failure", code, signal);
+    });
     child.stdin.on("error", () => fail("stdin failure"));
     const charge = protocolBudget();
     async function* boundedStream() {
@@ -303,6 +307,7 @@ async function launch(prompt, carry, lenses) {
     child?.stdout?.destroy();
     child?.stdin?.destroy();
     child?.kill("SIGKILL");
+    child?.unref();
   }
 }
 
