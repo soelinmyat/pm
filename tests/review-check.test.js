@@ -7267,7 +7267,8 @@ for (const scenario of [
     quality.evidence[0].kind = "test";
     const bug = validFinding("bug");
     bug.evidence.pop();
-    attempt(1, [quality]);
+    if (scenario !== "current") attempt(1, [quality]);
+    else quality.id = findingId(quality);
     const originalQualityId = quality.id;
     const bin = path.join(f.root, ".pm/bin");
     fs.mkdirSync(bin);
@@ -7282,7 +7283,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  if(id===2||id===3){
  const turnId=process.env.THREAD+"-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
- if(["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
+ if(process.env.THREAD!=="initial"&&["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
  const text=id===2?process.env.FIRST:process.env.FINAL;
  send({method:"turn/completed",params:{threadId:process.env.THREAD,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
  }
@@ -7309,7 +7310,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
             QUALITY: originalQualityId,
-            THREAD: ordinary ? "ordinary" : "fresh",
+            THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
             BUG: ordinary ? originalQualityId : bug.id,
             FIRST: JSON.stringify(
               scenario === "consolidation"
@@ -7333,6 +7334,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "current") {
+      const initial = run([quality], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      assert.equal(
+        fs.readFileSync(path.join(f.root, dir, "retry", worker.worker_id, "1.json"), "utf8"),
+        initial.stdout
+      );
+    }
     if (scenario === "ordinary") {
       quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
       quality.id = findingId(quality);
@@ -7379,7 +7388,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         fs.readFileSync(path.join(path.dirname(second), "redispatch-result.json"), "utf8"),
         ordinary.stdout
       );
-      fs.writeFileSync(second, ordinary.stdout);
+      assert.equal(fs.readFileSync(second, "utf8"), ordinary.stdout);
     } else attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
     const fixed = validFinding("bug");
     if (scenario === "preserved") {

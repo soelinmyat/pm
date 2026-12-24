@@ -2832,6 +2832,35 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
+// Classify completed messages before stdout can be lost or redirected.
+// This is a diagnostic only. Synthesis still checks the whole allocation.
+function archiveEvidenceFailure(target, worker, encoded, attempt) {
+  const result = JSON.parse(encoded);
+  if (!result.findings.length) return;
+  const root = process.cwd(),
+    issues = [];
+  validateResult(
+    root,
+    result,
+    { sha256: digest(encoded) },
+    target,
+    { relative: result.target.path, sha256: result.target.sha256 },
+    new Map([[worker.worker_id, worker]]),
+    new Set(),
+    [],
+    "result",
+    issues
+  );
+  if (!issues.length || !issues.every((issue) => evidenceFailures.has(issue))) return;
+  const name = retryDirectory(result.target.path, worker.worker_id) + attempt + ".json";
+  projectFile.writeProjectTextAtomic(root, name, encoded, {
+    replace: false,
+    fileMode: 0o600,
+    directoryMode: 0o700,
+  });
+  console.error(JSON.stringify({ archive: name, issues }));
+}
+
 // A reservation survives launcher failure. Only this call can publish the checked digest.
 function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, carry) {
   const dir = retryDirectory(targetPath, workerId);
@@ -3121,6 +3150,7 @@ function exhausted(root, dir) {
   );
 }
 module.exports = {
+  archiveEvidenceFailure,
   reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,

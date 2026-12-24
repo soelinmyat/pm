@@ -444,6 +444,13 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     replace: false,
   });
   if (correction) correction.finish(encoded + "\n");
+  if (!retry)
+    require("./review-check").archiveEvidenceFailure(
+      target,
+      worker,
+      encoded + "\n",
+      correction ? 2 : 1
+    );
   console.log(encoded);
 }
 module.exports = { observe, launch, protocolBudget };
