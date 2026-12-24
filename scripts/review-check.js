@@ -3,7 +3,7 @@
 
 const {
   parseReviewMessage,
-  nativeProfile,
+  isNativeProfile,
   matchesProfile,
   validLauncher,
 } = require("./lib/review-profiles");
@@ -201,7 +201,7 @@ function checkReview(options) {
     threads = new Set();
   for (const [index, resultFile] of resultFiles.entries()) {
     if (!resultFile) continue;
-    if (resultFile.value?.profile === nativeProfile) {
+    if (isNativeProfile(resultFile.value?.profile)) {
       checkLauncher(root, resultFile.value, targetFile, threads, turns, charge, issues);
     }
     validateResult(
@@ -1080,7 +1080,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     const { target: binding, worker_id, launcher, text } = file.value;
     validateBinding(binding, targetFile, "launcher.target", issues);
     if (
-      !validLauncher(launcher) ||
+      !validLauncher(launcher, result.runtime) ||
       worker_id !== result.worker_id ||
       receipt.path !== prefix + launcher.turnId + ".json"
     )
@@ -1093,7 +1093,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       const first = file.value.independent;
       closed(first, ["launcher", "text"], "launcher independent pass", issues);
       if (
-        !validLauncher(first?.launcher) ||
+        !validLauncher(first?.launcher, result.runtime) ||
         first.launcher.threadId !== launcher.threadId ||
         turns.has(first.launcher.turnId)
       )
@@ -1138,7 +1138,7 @@ function validateResult(
       "worker_id",
       "profile",
       "runtime",
-      ...(result.profile === nativeProfile ? ["launcher"] : []),
+      ...(isNativeProfile(result.profile) ? ["launcher"] : []),
       "lenses",
       "verdicts",
       "findings",

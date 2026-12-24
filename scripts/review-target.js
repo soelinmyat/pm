@@ -638,7 +638,7 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
     throw new Error(`unknown or invalid review profile ${name}`);
   if (!profile.model || !profile.effort || profile.externalEffects !== false)
     throw new Error(`review profile ${name} lacks safe model metadata`);
-  if (!options.profile && retained) {
+  if (!options.profile && !options.model && !options.effort && retained) {
     if (!matchesProfile(name, retained.runtime))
       throw new Error("retained Review runtime does not match its named profile");
     return structuredClone(retained);
@@ -647,17 +647,37 @@ function resolveReviewProfile(options, root, execution = null, retained = null) 
     !options.profile &&
     !phasePolicy &&
     persisted &&
-    (persisted.model !== profile.model || persisted.runtime !== profile.provider)
+    !matchesProfile(name, {
+      provider: persisted.runtime,
+      model: persisted.model,
+      effort: persisted.reasoning,
+      external_effects: false,
+    })
   )
     throw new Error("persisted Dev execution does not match its named Review profile");
-  const effort = options.profile
-    ? profile.effort
-    : phasePolicy?.effort || persisted?.reasoning || selected?.effort || profile.effort;
+  const effort =
+    options.effort ||
+    (options.profile
+      ? profile.effort
+      : retained?.runtime.effort ||
+        phasePolicy?.effort ||
+        persisted?.reasoning ||
+        selected?.effort ||
+        profile.effort);
+  const model =
+    options.model ||
+    (options.profile
+      ? profile.model
+      : retained?.runtime.model ||
+        phasePolicy?.model ||
+        persisted?.model ||
+        selected?.model ||
+        profile.model);
   const selectedReview = {
     name,
     runtime: {
       provider: profile.provider,
-      model: profile.model,
+      model,
       effort,
       external_effects: false,
     },
@@ -699,6 +719,8 @@ function parseArgs(argv) {
     "--round": "round",
     "--mode": "mode",
     "--profile": "profile",
+    "--model": "model",
+    "--effort": "effort",
     "--max-workers": "maxWorkers",
     "--remote": "remote",
     "--base": "baseRef",

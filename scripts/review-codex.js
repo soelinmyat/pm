@@ -11,7 +11,7 @@ const {
   matchesLauncherSettings,
   parseReviewMessage,
   astra,
-  nativeProfile,
+  isNativeProfile,
   matchesProfile,
   validLauncher,
 } = require("./lib/review-profiles");
@@ -26,11 +26,15 @@ function protocolBudget(remaining = 64 * 1024 * 1024) {
 }
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send, carry, lenses) {
+function observe(prompt, send, carry, lenses, runtime = astra) {
   let independent, firstAnswer;
   // Notifications may precede their RPC response. They must agree with it,
   // but only the response can acknowledge the requested thread or turn.
-  const settings = { modelProvider: "openai", model: astra.model, reasoningEffort: astra.effort };
+  const settings = {
+    modelProvider: "openai",
+    model: runtime.model,
+    reasoningEffort: runtime.effort,
+  };
   let observedThread, observedTurn;
   function correlate(value) {
     if (!value) return;
@@ -94,18 +98,18 @@ function observe(prompt, send, carry, lenses) {
           method: "thread/start",
           params: {
             ephemeral: true,
-            model: astra.model,
+            model: runtime.model,
             modelProvider: "openai",
             sandbox: "read-only",
             approvalPolicy: "never",
-            config: { model_reasoning_effort: astra.effort },
+            config: { model_reasoning_effort: runtime.effort },
           },
         });
       } else if (id === 1) {
         thread = result;
         if (
           !thread.thread?.id ||
-          !matchesLauncherSettings(thread) ||
+          !matchesLauncherSettings(thread, runtime) ||
           thread.sandbox?.type !== "readOnly" ||
           thread.sandbox.networkAccess !== false ||
           thread.approvalPolicy !== "never"
@@ -175,7 +179,7 @@ function observe(prompt, send, carry, lenses) {
       reasoningEffort,
       status: turn.status,
     };
-    if (!validLauncher(launcher)) throw new Error("Invalid launcher observation");
+    if (!validLauncher(launcher, runtime)) throw new Error("Invalid launcher observation");
     if (carry && !independent) {
       require("./review-check").validateIndependentReview(output, lenses);
       firstAnswer = output;
@@ -206,7 +210,7 @@ function observe(prompt, send, carry, lenses) {
   };
 }
 
-async function launch(prompt, carry, lenses) {
+async function launch(prompt, carry, lenses, runtime = astra) {
   const started = performance.now();
   let stage = "startup",
     stageStarted = started,
@@ -293,7 +297,8 @@ async function launch(prompt, carry, lenses) {
         child.stdin.write(wire);
       },
       carry,
-      lenses
+      lenses,
+      runtime
     );
     const read = async () => {
       try {
@@ -337,8 +342,8 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   const target = JSON.parse(decode(bytes));
   reviewPathContext(targetPath, target.review_round, target.run_id);
   const worker = target.allocation.find((w) => w.worker_id === workerId);
-  if (worker?.profile !== nativeProfile || !matchesProfile(worker.profile, worker.runtime))
-    throw new Error("Expected a frozen Astra 6.3 reviewer");
+  if (!isNativeProfile(worker?.profile) || !matchesProfile(worker.profile, worker.runtime))
+    throw new Error("Expected a frozen native Astra reviewer");
   const chunks = [];
   let size = 0;
 
@@ -378,7 +383,8 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       worker.lenses.join(", ") +
       ". Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
     carry,
-    worker.lenses
+    worker.lenses,
+    worker.runtime
   );
   const { worker_id, profile, runtime, lenses } = worker;
   const binding = { path: targetPath, sha256: digest(bytes) };

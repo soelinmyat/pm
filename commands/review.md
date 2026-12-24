@@ -21,3 +21,9 @@ successor-source review still apply.
 
 For explicit `codex-astra-63` review use the native Codex launcher in Step 2.
 A matching completed read-only turn is required for each allocation.
+
+Native Codex Review supports explicit `codex-astra-floor` model/effort selections
+under the Astra 6+ family contract. Preserve the frozen exact runtime and require
+its completed launcher observation; never fall back on an unavailable pinned
+model. Read `references/execution-policy.md` for configuration and legacy exact
+profile compatibility.

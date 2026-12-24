@@ -29,6 +29,13 @@
       "model": "inherit",
       "effort": "inherit",
       "mode": "inherit"
+    },
+    "codex-astra-floor": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "high",
+      "mode": "workspace-write",
+      "modelFloor": "gpt-6-astra"
     }
   }
 }

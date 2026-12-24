@@ -19,6 +19,13 @@ const PROFILES = Object.freeze({
       effort: "high",
       mode: "workspace-write",
     },
+    "codex-astra-floor": {
+      provider: "codex",
+      model: "gpt-6-astra",
+      modelFloor: "gpt-6-astra",
+      effort: "high",
+      mode: "workspace-write",
+    },
     "claude-opus-4-8-xhigh": {
       provider: "claude",
       model: "claude-opus-4-8",
@@ -48,7 +55,7 @@ function resolveGroomProfile(options = {}) {
       provider,
       profileName: options.profile || policy?.profileName,
       overrides: {
-        ...(policy ? { effort: policy.effort } : {}),
+        ...(policy ? { model: policy.model, effort: policy.effort } : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.reasoning ? { effort: options.reasoning } : {}),
       },

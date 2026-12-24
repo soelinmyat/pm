@@ -297,10 +297,12 @@ If the immutable classification record already exists, inspect it without
 replaying creation using `review-classification.js --root "$PWD" --report
 "{round}/report.json" --check "{round}/classification-resolution.json"`.
 
-### Native Astra 6.3 reviewer results
+### Native Astra reviewer results
 
-Only `codex-astra-63` results add a required `launcher` path and SHA-256 binding to the
-exclusive `round-{N}/launcher/{turnId}.json` receipt. It binds the worker, exact
+`codex-astra-floor` and legacy `codex-astra-63` results add a required `launcher` path and SHA-256 binding to the
+exclusive `round-{N}/launcher/{turnId}.json` receipt. The floor permits selection
+within the explicit supported family; the observation must still match the
+frozen allocation's exact provider, model and effort. It binds the worker, exact
 target, launcher settings and final message. Each worker needs a fresh thread
 and turn. The local
 orchestrator records `modelProvider` (OpenAI's `openai` in Codex), `model`,

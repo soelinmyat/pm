@@ -27,7 +27,7 @@ Produce exactly one hash-bound JSON result for every physical reviewer in `targe
 
 ### Native Codex allocation
 
-For formal results only (the advisory sweep below stays separate), for `codex-astra-63`, replace generic dispatch and the reviewer envelope with
+For formal results only (the advisory sweep below stays separate), for `codex-astra-floor` or legacy `codex-astra-63`, replace generic dispatch and the reviewer envelope with
 `node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" < "$brief"`
 from the source root. Use the project-relative target path. Supply the assigned
 brief, applicable evidence rules and acceptance criteria. The launcher appends

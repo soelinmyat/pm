@@ -24,7 +24,13 @@ function keys(value, allowed, label) {
 function selections(value, label) {
   keys(value, PROVIDERS, label);
   for (const [provider, selection] of Object.entries(value)) {
-    keys(selection, new Set(["model", "effort"]), `${label}.${provider}`);
+    keys(selection, new Set(["model", "effort", "profile"]), `${label}.${provider}`);
+    if (
+      selection.profile !== undefined &&
+      (typeof selection.profile !== "string" ||
+        !/^[a-z0-9][a-z0-9-]{1,99}$/.test(selection.profile))
+    )
+      throw new Error(`${label}.${provider}.profile must name a registered profile`);
     if (typeof selection.model !== "string" || !/^[a-z0-9][a-z0-9._-]{1,99}$/.test(selection.model))
       throw new Error(`${label}.${provider}.model must name an exact model`);
     if (!EFFORTS.has(selection.effort))
@@ -97,24 +103,33 @@ function selectExecutionProfile({ data, provider, workflow, sourceDir, env = pro
       };
   }
   if (!selected) return null;
-  const entry = Object.entries(data.profiles || {}).find(
-    ([name, profile]) =>
-      profile.provider === provider &&
-      profile.model === selected.model &&
-      (workflow !== "review" ||
-        require("./review-profiles").matchesProfile(name, {
-          provider,
-          model: selected.model,
-          effort: selected.effort,
-          external_effects: false,
-        }))
-  );
+  const entry = Object.entries(data.profiles || {})
+    .sort(([, a], [, b]) => Number(a.modelFloor !== undefined) - Number(b.modelFloor !== undefined))
+    .find(
+      ([name, profile]) =>
+        (!selected.profile || name === selected.profile) &&
+        profile.provider === provider &&
+        (profile.modelFloor !== undefined
+          ? require("./workflow-runtime/model-profile").meetsAstraFloor(
+              selected.model,
+              profile.modelFloor
+            )
+          : profile.model === selected.model) &&
+        (workflow !== "review" ||
+          require("./review-profiles").matchesProfile(name, {
+            provider,
+            model: selected.model,
+            effort: selected.effort,
+            external_effects: false,
+          }))
+    );
   if (!entry)
     throw new Error(
       `execution policy selects unsupported ${provider} model ${selected.model} for ${workflow}`
     );
   return {
     profileName: entry[0],
+    model: selected.model,
     effort: selected.effort,
     scope: selected.scope,
     path: selected.path,

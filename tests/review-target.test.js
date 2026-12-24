@@ -107,7 +107,10 @@ test("Review opts into exact Astra 6.3 medium without changing Dev or retained p
     };
     assert.deepEqual(resolveReviewProfile({ env }, root, dev), { name: profile, runtime });
     assert.throws(() =>
-      validateRegisteredPolicy({ ...policy, workflows: { dev: policy.workflows.review } })
+      validateRegisteredPolicy({
+        ...policy,
+        workflows: { dev: { codex: { ...policy.workflows.review.codex, profile } } },
+      })
     );
     for (const change of [
       { model: "gpt-6-astra" },
@@ -121,6 +124,7 @@ test("Review opts into exact Astra 6.3 medium without changing Dev or retained p
           runtime: { ...runtime, ...change },
         })
       );
+    policy.workflows.review.codex.profile = profile;
     for (const change of [{ model: "gpt-6.30-astra" }, { effort: "high" }]) {
       Object.assign(
         policy.workflows.review.codex,

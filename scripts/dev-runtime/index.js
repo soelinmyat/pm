@@ -30,7 +30,11 @@ function resolveProfile({
     data: profiles,
     provider,
     profileName: profileName || policy?.profileName,
-    overrides: { ...(policy ? { effort: policy.effort } : {}), ...environment, ...overrides },
+    overrides: {
+      ...(policy ? { model: policy.model, effort: policy.effort } : {}),
+      ...environment,
+      ...overrides,
+    },
   });
   delete resolved.allowBroadPermissions;
   const permission = provider === "codex" ? resolved.sandbox : resolved.permissionMode;
