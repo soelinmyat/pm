@@ -7209,6 +7209,7 @@ for (const scenario of [
   "downgraded",
   "ordinary",
   "consolidation",
+  "initial-consolidation",
   "mixed",
   "accepted",
   "current",
@@ -7305,7 +7306,8 @@ for (const scenario of [
     quality.evidence[0].kind = "test";
     const bug = validFinding("bug");
     bug.evidence.pop();
-    if (!["current", "mixed", "accepted"].includes(scenario)) attempt(1, [quality]);
+    if (!["current", "mixed", "accepted", "initial-consolidation"].includes(scenario))
+      attempt(1, [quality]);
     else quality.id = findingId(quality);
     let originalQualityId = quality.id;
     const bin = path.join(f.root, ".pm/bin");
@@ -7351,7 +7353,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             THREAD: ordinary === "initial" ? "initial" : ordinary ? "ordinary" : "fresh",
             BUG: ordinary ? originalQualityId : bug.id,
             FIRST: JSON.stringify(
-              scenario === "consolidation"
+              scenario.endsWith("consolidation")
                 ? {
                     verdicts: original.verdicts.map((v) => ({
                       ...v,
@@ -7372,6 +7374,23 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "initial-consolidation") {
+      const failed = run([quality], "initial");
+      assert.notEqual(failed.status, 0);
+      const archive = path.join(f.root, dir, "retry", worker.worker_id);
+      for (const [id, category] of [
+        [2, "bug"],
+        [3, "quality"],
+      ]) {
+        const raw = JSON.parse(
+          fs.readFileSync(path.join(archive, "observed-initial-" + id + ".json"))
+        );
+        assert.equal(raw.launcher.turnId, "initial-" + id);
+        assert.equal(JSON.parse(raw.text).findings[0].category, category);
+      }
+      assert.equal(fs.existsSync(path.join(archive, "1.json")), false);
+      return;
+    }
     if (scenario === "partial") {
       write(f.root, f.resultPaths[0], attempt(7, [bug]));
       assert.match(run([quality], true).stderr, /archive.*2.json/);

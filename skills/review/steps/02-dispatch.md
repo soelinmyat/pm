@@ -44,7 +44,7 @@ Preserve the stage/elapsed diagnostic on timeout or process failure. A failed
 launch supplies no passing result. For an unreserved launch retry with a fresh thread after diagnosis. For either reserved evidence attempt below, never replay.
 Allow 64 MiB of protocol traffic per worker and 4 MiB less 8 KiB of overhead for
 the escaped final response, split equally between turns when carrying groups.
-If stdout delivery was interrupted after initial result publication, recover the identical `retry/{worker-id}/1.json` and run Step 3 validation. Only for unreserved launches without that file, preserve the orphan receipt and run a
+Keep initial completed turn diagnostics in `retry/{worker-id}/observed-{turn-id}.json` even on parsing or consolidation failure. They cannot certify a result. If stdout delivery was interrupted after initial result publication, recover the identical `retry/{worker-id}/1.json` and run Step 3 validation. Only for unreserved launches without that file, preserve the orphan receipt and run a
 fresh thread for missing output. Never reconstruct a result from a receipt.
 
 For every profile, verify actual provider, model and effort against the frozen

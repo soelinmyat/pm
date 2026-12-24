@@ -2914,9 +2914,16 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       requireValid();
     }
   }
+  function preserve(turn, observation) {
+    const name = initial
+      ? "observed-" + observation.launcher.turnId
+      : (retry ? "" : "redispatch-") + turn;
+    publish(name + ".json", JSON.stringify({ target: binding(file), workerId, ...observation }));
+  }
   if (initial) {
     if (exhausted(root, dir)) throw new Error("Missing initial archive");
     return {
+      preserve,
       finish(encoded) {
         beforeSynthesis();
         publish("1.json", encoded);
@@ -2935,12 +2942,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       ? { path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) }
       : undefined,
     redispatch: retry ? undefined : bindings[0],
-    preserve(turn, observation) {
-      publish(
-        (retry ? "" : "redispatch-") + turn + ".json",
-        JSON.stringify({ target: binding(file), workerId, ...observation })
-      );
-    },
+    preserve,
     finish(encoded) {
       publish(retry ? "3.json" : "2.json", encoded);
       const fresh = readJson(root, targetPath, "target", issues);
