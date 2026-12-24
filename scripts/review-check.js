@@ -2832,40 +2832,10 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
-// Classify completed messages before stdout can be lost or redirected.
-// This is a diagnostic only. Synthesis still checks the whole allocation.
-function archiveEvidenceFailure(target, worker, encoded, attempt) {
-  const result = JSON.parse(encoded);
-  if (!result.findings.length) return;
-  const root = process.cwd(),
-    issues = [];
-  validateResult(
-    root,
-    result,
-    { sha256: digest(encoded) },
-    target,
-    { relative: result.target.path, sha256: result.target.sha256 },
-    new Map([[worker.worker_id, worker]]),
-    new Set(),
-    [],
-    "result",
-    issues
-  );
-  if (!issues.length || !issues.every((issue) => evidenceFailures.has(issue))) return;
-  const name = retryDirectory(result.target.path, worker.worker_id) + attempt + ".json";
-  projectFile.writeProjectTextAtomic(root, name, encoded, {
-    replace: false,
-    fileMode: 0o600,
-    directoryMode: 0o700,
-  });
-  console.error(JSON.stringify({ archive: name, issues }));
-}
-
 // A reservation survives launcher failure. Only this call can publish the checked digest.
 function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, carry) {
   const dir = retryDirectory(targetPath, workerId);
-  if (!retry && !fs.lstatSync(dir, { throwIfNoEntry: false })) return null;
-  if (!carry) throw new Error("Evidence recovery requires carry");
+  const initial = !retry && !fs.lstatSync(dir + "1.json", { throwIfNoEntry: false });
   const root = process.cwd(),
     issues = [];
   const file = { relative: targetPath, sha256: targetHash };
@@ -2889,8 +2859,10 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       directoryMode: 0o700,
     });
   function beforeSynthesis() {
-    validateLiveTarget(root, target, issues);
-    validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
+    if (!initial) {
+      validateLiveTarget(root, target, issues);
+      validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
+    }
     requireValid();
     const reportPath = (options) =>
       expectedReviewPath(evidenceRoot, target.review_round, "report", {
@@ -2901,7 +2873,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     if (fs.lstatSync(canonical, { throwIfNoEntry: false })) {
       const retained = readJson(root, canonical, "canonical", issues);
       requireValid();
-      if (retained.value.target.path === targetPath)
+      if (retained.value.target.path === targetPath && retained.value.target.sha256 === targetHash)
         throw new Error("Correction only before synthesis");
     }
     for (const report of [reportPath({ stage: "draft" }), reportPath({ outcome: "failed" })]) {
@@ -2910,6 +2882,18 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     }
   }
   beforeSynthesis();
+  if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
+    throw new Error("Ordinary redispatch exhausted");
+  if (initial) {
+    if (exhausted(root, dir)) throw new Error("Missing initial archive");
+    return {
+      finish(encoded) {
+        beforeSynthesis();
+        publish("1.json", encoded);
+      },
+    };
+  }
+  if (!carry) throw new Error("Evidence recovery requires carry");
   file.value = target;
   if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
   const { prior, bindings, reservation } = retryHistory(root, file, workerId, retry);
@@ -2927,7 +2911,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       );
     },
     finish(encoded) {
-      publish(retry ? "3.json" : "redispatch-result.json", encoded);
+      publish(retry ? "3.json" : "2.json", encoded);
       const fresh = readJson(root, targetPath, "target", issues);
       requireValid();
       if (fresh.sha256 !== targetHash) throw new Error("Target changed during correction");
@@ -2994,14 +2978,22 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
   const result = resultFile.value;
   const dir = retryDirectory(targetFile.relative, result.worker_id);
   const correction = Object.hasOwn(receipt, "correction");
+  if (!correction && !Object.hasOwn(receipt, "redispatch")) {
+    const first = dir + "1.json";
+    if (fs.lstatSync(path.join(root, first), { throwIfNoEntry: false }) && charge(first)) {
+      const saved = readJson(root, first, "correction", issues);
+      if (!require("node:util").isDeepStrictEqual(saved?.value, result))
+        throw new Error("Expected archived initial result or bound correction");
+    }
+    return;
+  }
+  if (!receipt.independent) throw new Error("Expected independent and carry turns for correction");
   if (
     !correction &&
-    !Object.hasOwn(receipt, "redispatch") &&
-    !fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false })
+    ["reserved", "3", "checked"].some((name) =>
+      fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
+    )
   )
-    return;
-  if (!receipt.independent) throw new Error("Expected independent and carry turns for correction");
-  if (!correction && exhausted(root, dir))
     throw new Error("Exhausted redispatch requires checked correction");
   const history = retryHistory(
     root,
@@ -3062,7 +3054,7 @@ function retryHistory(
     const expected = { targetHash, workerId, bindings, errors: [...errors] };
     if (
       !require("node:util").isDeepStrictEqual(reserved.value, expected) ||
-      archive("redispatch-result").sha256 !== attempt.sha256
+      archive(2).sha256 !== attempt.sha256
     )
       throw new Error("Invalid redispatch history");
   }
@@ -3089,9 +3081,7 @@ function retryHistory(
         n === 2 &&
         (boundTargetGeneratorVersion(target.generator?.version, "1.16.23") ||
           Object.hasOwn(receipt, "redispatch") ||
-          ["redispatch", "redispatch-result"].some((name) =>
-            fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
-          ))
+          fs.lstatSync(path.join(root, dir, "redispatch.json"), { throwIfNoEntry: false }))
       ) {
         if (!receipt.redispatch) throw new Error("Missing redispatch binding");
         verifyOrdinary(attempt);
@@ -3125,7 +3115,17 @@ function retryHistory(
     const current = new Set();
     for (const issue of issues) {
       const failure = evidenceFailures.get(issue);
-      if (!failure) requireValid();
+      if (!failure) {
+        if (
+          !retry &&
+          /^result\.(findings|verdicts)\[/.test(issue.path) &&
+          findings.every((f) => object(f) && Array.isArray(f.evidence))
+        ) {
+          current.add("malformed");
+          continue;
+        }
+        requireValid();
+      }
       if (failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
         throw new Error("Insufficient evidence capacity");
       for (const key of failure.keys) {
@@ -3150,7 +3150,6 @@ function exhausted(root, dir) {
   );
 }
 module.exports = {
-  archiveEvidenceFailure,
   reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,

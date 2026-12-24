@@ -7209,6 +7209,8 @@ for (const scenario of [
   "downgraded",
   "ordinary",
   "consolidation",
+  "mixed",
+  "accepted",
   "current",
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
@@ -7220,7 +7222,8 @@ for (const scenario of [
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
-    if (!["ordinary", "current"].includes(scenario)) f.target.generator.version = "1.16.22";
+    if (!["ordinary", "current", "mixed", "accepted"].includes(scenario))
+      f.target.generator.version = "1.16.22";
     write(f.root, f.targetPath, f.target);
     const target = binding(f.root, f.targetPath);
     const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
@@ -7267,7 +7270,7 @@ for (const scenario of [
     quality.evidence[0].kind = "test";
     const bug = validFinding("bug");
     bug.evidence.pop();
-    if (scenario !== "current") attempt(1, [quality]);
+    if (!["current", "mixed", "accepted"].includes(scenario)) attempt(1, [quality]);
     else quality.id = findingId(quality);
     const originalQualityId = quality.id;
     const bin = path.join(f.root, ".pm/bin");
@@ -7334,6 +7337,40 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (scenario === "accepted") {
+      const initial = run([], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), initial.stdout);
+      assert.ok(
+        checkReview({
+          root: f.root,
+          targetPath: f.targetPath,
+          resultPaths: f.resultPaths,
+          reportPath: f.reportPath,
+          writeReport: true,
+        }).ok
+      );
+      assert.match(run([quality], "initial").stderr, /synthesis/);
+      assert.ok(
+        checkReview(
+          expandFromReport({
+            root: f.root,
+            fromReport: true,
+            reportPath: f.reportPath,
+            verifyBrowser: false,
+          })
+        ).ok
+      );
+      return;
+    }
+    if (scenario === "mixed") {
+      const initial = run([{ ...quality, id: "incorrect" }], "initial");
+      assert.equal(initial.status, 0, initial.stderr);
+      const archived = path.join(f.root, dir, "retry", worker.worker_id, "1.json");
+      assert.equal(fs.readFileSync(archived, "utf8"), initial.stdout);
+      assert.notEqual(run([quality, bug]).status, 0);
+      return;
+    }
     if (scenario === "current") {
       const initial = run([quality], "initial");
       assert.equal(initial.status, 0, initial.stderr);
@@ -7384,10 +7421,6 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       fs.unlinkSync(second);
       const ordinary = run([quality, bug], true);
       assert.equal(ordinary.status, 0, ordinary.stderr);
-      assert.equal(
-        fs.readFileSync(path.join(path.dirname(second), "redispatch-result.json"), "utf8"),
-        ordinary.stdout
-      );
       assert.equal(fs.readFileSync(second, "utf8"), ordinary.stdout);
     } else attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
     const fixed = validFinding("bug");
