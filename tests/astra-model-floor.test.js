@@ -305,3 +305,33 @@ test("Review selects an exact model and effort under a floor and retains old rou
     resolveReviewProfile({ profile: "codex-astra-63", model: "gpt-6-astra" }, process.cwd())
   );
 });
+
+test("retained Review selection, not unrelated Dev identity, owns explicit override negotiation", () => {
+  const { resolveReviewProfile } = require("../scripts/review-target");
+  const execution = {
+    runtime: "codex",
+    profile: "codex-workhorse",
+    model: "gpt-5.6-sol",
+    reasoning: "high",
+  };
+  const retained = {
+    name: floor,
+    runtime: { provider: "codex", model: "gpt-6.3-astra", effort: "high", external_effects: false },
+  };
+  assert.equal(
+    resolveReviewProfile({ effort: "medium", env: {} }, process.cwd(), execution, retained).runtime
+      .effort,
+    "medium"
+  );
+  assert.equal(
+    resolveReviewProfile({ model: "gpt-7-astra", env: {} }, process.cwd(), execution, retained)
+      .runtime.model,
+    "gpt-7-astra"
+  );
+  assert.throws(() =>
+    resolveReviewProfile({ effort: "medium", env: {} }, process.cwd(), execution, {
+      ...retained,
+      runtime: { ...retained.runtime, provider: "claude" },
+    })
+  );
+});

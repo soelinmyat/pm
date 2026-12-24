@@ -28,7 +28,7 @@ function selections(value, label) {
     if (
       selection.profile !== undefined &&
       (typeof selection.profile !== "string" ||
-        !/^[a-z0-9][a-z0-9-]{1,99}$/.test(selection.profile))
+        !/^[a-z0-9][a-z0-9._-]{1,99}$/.test(selection.profile))
     )
       throw new Error(`${label}.${provider}.profile must name a registered profile`);
     if (typeof selection.model !== "string" || !/^[a-z0-9][a-z0-9._-]{1,99}$/.test(selection.model))

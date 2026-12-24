@@ -279,3 +279,59 @@ test("floor session readers and phase results preserve the selected exact succes
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("older successor override sessions keep their original profiles and history on upgrade", () => {
+  const repo = makeRepo();
+  try {
+    for (const [workflow, api, profile] of [
+      ["dev", dev, "codex-workhorse"],
+      ["groom", groom, "gpt-5.6-sol-high"],
+      ["rfc", rfc, "gpt-5.6-sol-high"],
+    ]) {
+      const session = api.createSession({
+        slug: `legacy-${workflow}`,
+        sourceDir: repo,
+        profile,
+        runtime: "codex",
+        model: "gpt-6.3-astra",
+        reasoning: "high",
+      });
+      const bytes = JSON.stringify(session);
+      assert.deepEqual(api.validateSession(session), []);
+      assert.equal(JSON.stringify(session), bytes, "read must not relabel historical provenance");
+      const data =
+        workflow === "dev"
+          ? require("../skills/dev/references/model-profiles.json")
+          : workflow === "groom"
+            ? require("../scripts/lib/groom-runtime-profile").PROFILES
+            : require("../skills/rfc/references/model-profiles.json");
+      const {
+        assertRuntimeMatchesAstraProfile,
+      } = require("../scripts/lib/workflow-runtime/model-profile");
+      assert.doesNotThrow(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-6.3-astra", reasoning: "high" },
+        })
+      );
+      assert.throws(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-7-astra", reasoning: "high" },
+        })
+      );
+      assert.doesNotThrow(() =>
+        assertRuntimeMatchesAstraProfile({
+          data,
+          execution: session.execution,
+          runtime: { provider: "codex", model: "gpt-6.2-astra", reasoning: "medium" },
+          legacyRead: true,
+        })
+      );
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

@@ -34,7 +34,10 @@ function assertAstraProfileIntegrity(input) {
   const effectiveIsAstra = !!astraVersion(model);
   const profileWasExplicit = input?.profileWasExplicit !== false && Boolean(profileName);
 
-  if (!baseIsAstra && !effectiveIsAstra) return;
+  // Earlier readers allowed non-6 overrides under generic profiles. Keep that
+  // provenance readable without admitting it through new selection entrypoints.
+  if (!baseIsAstra && (!effectiveIsAstra || (input.legacyRead === true && model !== ASTRA_MODEL)))
+    return;
   if (
     effectiveIsAstra &&
     (!baseIsAstra || base.provider !== provider || provider !== "codex" || !profileWasExplicit)
@@ -61,7 +64,13 @@ function assertAstraProfileIntegrity(input) {
   }
 }
 
-function assertRuntimeMatchesAstraProfile({ data, execution, runtime }) {
+function assertRuntimeMatchesAstraProfile({ data, execution, runtime, legacyRead = false }) {
+  const base = data?.profiles?.[execution?.profile];
+  const legacySelection =
+    !base?.modelFloor &&
+    !astraVersion(base?.model) &&
+    execution?.model !== ASTRA_MODEL &&
+    !!astraVersion(execution?.model);
   assertAstraProfileIntegrity({
     data,
     provider: runtime?.provider,
@@ -69,11 +78,12 @@ function assertRuntimeMatchesAstraProfile({ data, execution, runtime }) {
     model: runtime?.model,
     effort: runtime?.reasoning,
     profileWasExplicit: true,
+    legacyRead: legacyRead || legacySelection,
   });
   // New floor sessions freeze the chosen model AND effort. Old exact-profile
   // history retains its original validation rules; never rewrite provenance.
   if (
-    data?.profiles?.[execution?.profile]?.modelFloor !== undefined &&
+    (base?.modelFloor !== undefined || (legacySelection && !legacyRead)) &&
     (runtime?.provider !== execution.runtime ||
       runtime?.model !== execution.model ||
       runtime?.reasoning !== execution.reasoning)
@@ -106,6 +116,7 @@ function resolveModelProfile(input) {
   const resolved = { name: selected, ...structuredClone(base), ...overrides };
   assertAstraProfileIntegrity({
     data: input.data,
+    legacyRead: input.legacyRead === true,
     provider: input.provider,
     profileName: selected,
     model: resolved.model,

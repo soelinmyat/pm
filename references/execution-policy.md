@@ -122,3 +122,8 @@ their legacy exact identities and effort rules. Existing runtime history and
 completed launcher receipts remain unchanged. New floor sessions bind each
 phase result to their exact selected model, provider and effort; resuming a
 session or review round preserves that selection despite policy changes.
+
+Pre-floor generic-profile successor overrides remain readable as legacy
+provenance. Resuming them does not relabel their profile; new results must match
+their exact recorded provider/model/effort. This read compatibility does not
+permit new generic-profile Astra selections or rewrite older attempt records.

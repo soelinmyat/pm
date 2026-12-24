@@ -264,6 +264,40 @@ describe("dev runtime structured dispatch", () => {
       }
     });
 
+  it("resumes a legacy successor receipt without relabeling or selecting it for new work", () => {
+    const fixture = createFixture("codex");
+    try {
+      const launchFile = path.join(fixture.tmp, "legacy-launch.json");
+      installStub(
+        fixture.binDir,
+        "codex",
+        codexStub([
+          `fs.writeFileSync(${JSON.stringify(launchFile)}, JSON.stringify(args));`,
+          `fs.writeFileSync(args[args.indexOf("--output-last-message")+1], JSON.stringify({result_json:${JSON.stringify(JSON.stringify(validCompleted("codex", fixture.commit)))}}));`,
+          'console.log(JSON.stringify({type:"thread.started",thread_id:"legacy-worker"}));',
+        ])
+      );
+      runDispatch(fixture);
+      const runtimePath = path.join(fixture.tmp, "runtime.json");
+      const recorded = JSON.parse(fs.readFileSync(runtimePath));
+      // This exact generic-profile override was valid in the released runtime.
+      recorded.model = "gpt-6.3-astra";
+      fs.writeFileSync(runtimePath, JSON.stringify(recorded));
+      runDispatch(fixture, {}, ["--resume-id", recorded.resume_id]);
+      const resumed = JSON.parse(fs.readFileSync(runtimePath));
+      assert.equal(resumed.profile, "codex-workhorse");
+      assert.equal(resumed.model, "gpt-6.3-astra");
+      const args = JSON.parse(fs.readFileSync(launchFile));
+      assert.equal(args[args.indexOf("--model") + 1], "gpt-6.3-astra");
+      assert.throws(
+        () => runDispatch(fixture, { PM_DEV_CODEX_MODEL: "gpt-6.3-astra" }),
+        /explicitly selected/
+      );
+    } finally {
+      fs.rmSync(fixture.tmp, { recursive: true, force: true });
+    }
+  });
+
   it("rejects invalid prompt, worktree, and ownership inputs before launching a model", () => {
     const fixture = createFixture("codex");
     try {

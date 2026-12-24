@@ -267,7 +267,8 @@ function validateSession(session) {
         session.execution,
         attempt?.runtime,
         errors,
-        `$.attempts[${index}].runtime`
+        `$.attempts[${index}].runtime`,
+        true
       );
     });
   }
@@ -834,6 +835,7 @@ function validateExecution(execution, errors) {
       model: execution.model,
       effort: execution.reasoning,
       profileWasExplicit: true,
+      legacyRead: true,
     });
   } catch (error) {
     errors.push(issue("$.execution", error.message));
@@ -1757,13 +1759,14 @@ function validateScopedGateEvidence(session, result, errors, memo = null) {
   }
 }
 
-function validateAstraRuntimeBinding(execution, runtime, errors, runtimePath) {
+function validateAstraRuntimeBinding(execution, runtime, errors, runtimePath, legacyRead = false) {
   if (!isObject(execution) || !isObject(runtime)) return;
   try {
     assertRuntimeMatchesAstraProfile({
       data: devModelProfiles,
       execution,
       runtime,
+      legacyRead,
     });
   } catch (error) {
     errors.push(issue(runtimePath, error.message));
