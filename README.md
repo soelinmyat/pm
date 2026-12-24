@@ -284,7 +284,9 @@ installation guide for migration and rollback commands.
 
 Opt into [Astra 6.3 medium for formal Review](references/execution-policy.md#native-astra-63-formal-review)
 with `codex-astra-63`. Each reviewer requires a matching completed Codex turn.
-The launcher allows 30 minutes total for the independent review and carry follow-up;
+The launcher allows 2 minutes for startup and a separate 30 minutes for each
+independent review and carry follow-up. Progress does not extend these limits.
+Failures identify the stage, elapsed time, and timeout or process failure;
 incomplete reviews still fail.
 
 For a consistent model choice across Dev, Groom, RFC, and Review, save an

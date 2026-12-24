@@ -165,20 +165,29 @@ test("protocol budget includes outgoing and incoming bytes across turns", () => 
   assert.throws(() => charge(Buffer.alloc(1)), /transport budget/);
 });
 
-test("launch gives both review turns one bounded 30-minute child budget", async () => {
+// Deterministic clock and process: no sleeps and no real Codex child.
+function launchHarness(carry) {
   const { readFileSync } = require("node:fs");
   const { createRequire } = require("node:module");
   const { EventEmitter } = require("node:events");
-  const { PassThrough, Readable } = require("node:stream");
+  const { PassThrough } = require("node:stream");
   const { runInNewContext } = require("node:vm");
   const filename = require.resolve("../scripts/review-codex");
   const localRequire = createRequire(filename);
-  const calls = [];
-  const killed = [];
+  const timers = new Map();
+  let now = 0,
+    serial = 0;
+  const calls = [],
+    killed = [],
+    sent = [];
   const child = new EventEmitter();
   child.stdin = new PassThrough();
-  child.stdout = Readable.from([]);
-  child.kill = (signal) => killed.push(signal);
+  child.stdout = new PassThrough();
+  child.stdin.on("data", (chunk) => sent.push(JSON.parse(chunk)));
+  child.kill = (signal) => {
+    killed.push(signal);
+    return true;
+  };
   const module = { exports: {} };
   runInNewContext(readFileSync(filename, "utf8"), {
     module,
@@ -190,22 +199,138 @@ test("launch gives both review turns one bounded 30-minute child budget", async 
               return child;
             },
           }
-        : localRequire(name),
+        : name === "node:perf_hooks"
+          ? { performance: { now: () => now } }
+          : localRequire(name),
+    setTimeout: (fn, delay) => {
+      const id = ++serial;
+      timers.set(id, { fn, at: now + delay });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
     TextDecoder,
     Buffer,
     process,
   });
-  await assert.rejects(
-    module.exports.launch("independent", "carry", ["bug"]),
-    /before review completed/
-  );
-  assert.equal(calls.length, 1);
-  const [command, args, options] = calls[0];
-  assert.equal(command, "codex");
-  assert.deepEqual(Array.from(args), ["app-server", "--listen", "stdio://"]);
-  assert.equal(options.timeout, 30 * 60 * 1000);
-  assert.equal(options.killSignal, "SIGKILL");
-  assert.deepEqual(Array.from(options.stdio), ["pipe", "pipe", "inherit"]);
-  assert.deepEqual(killed, ["SIGKILL"]);
-  assert.equal(child.stdin.writableEnded, true);
+  const promise = module.exports.launch("independent", carry, ["bug"]);
+  // Observe failures immediately while the test advances the fake clock.
+  promise.catch(() => {});
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  async function emit(value) {
+    child.stdout.write(JSON.stringify(value) + "\n");
+    await flush();
+  }
+  async function tick(ms) {
+    now += ms;
+    for (const [id, timer] of timers)
+      if (timer.at <= now) {
+        timers.delete(id);
+        timer.fn();
+      }
+    await flush();
+  }
+  async function start() {
+    await emit({ id: 0, result: {} });
+    await emit({ id: 1, result: thread });
+    await emit({ id: 2, result: { turn: { id: "a", status: "inProgress" } } });
+  }
+  async function complete(id) {
+    await emit({
+      method: "turn/completed",
+      params: {
+        threadId: "t",
+        turn: {
+          id,
+          status: "completed",
+          error: null,
+          items: [
+            {
+              type: "agentMessage",
+              phase: "final_answer",
+              text: '{"verdicts":[{"lens":"bug","outcome":"clean","summary":"Checked source"}],"findings":[]}',
+            },
+          ],
+        },
+      },
+    });
+  }
+  return { promise, child, calls, killed, sent, timers, tick, emit, start, complete, flush };
+}
+
+test("independent and carry receive separate fixed 30-minute budgets", async () => {
+  const h = launchHarness("carry");
+  await h.tick(60_000);
+  await h.start();
+  await h.tick(29 * 60_000);
+  await h.complete("a");
+  assert.equal(h.sent.at(-1).id, 3);
+  await h.emit({ id: 3, result: { turn: { id: "b", status: "inProgress" } } });
+  await h.tick(29 * 60_000);
+  await h.complete("b");
+  const result = await h.promise;
+  assert.equal(result.launcher.turnId, "b");
+  assert.equal(result.independent.launcher.turnId, "a");
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0][2].timeout, undefined);
+  assert.deepEqual(Array.from(h.calls[0][1]), ["app-server", "--listen", "stdio://"]);
+  assert.deepEqual(h.killed, ["SIGKILL"]);
+  assert.equal(h.timers.size, 0);
+});
+
+for (const stage of ["startup", "independent", "carry"]) {
+  test(`${stage} timeout is bounded, sanitized, and cleans up even if kill never closes`, async () => {
+    const h = launchHarness("carry");
+    if (stage !== "startup") await h.start();
+    if (stage === "carry") {
+      await h.complete("a");
+      // No turn/start acknowledgement: the requested turn is already bounded.
+    }
+    const limit = stage === "startup" ? 120_000 : 1_800_000;
+    await h.tick(limit - 1);
+    await h.emit({ method: "progress", params: { message: "secret prompt" } });
+    assert.equal(h.killed.length, 0);
+    await h.tick(1);
+    await assert.rejects(h.promise, (error) => {
+      assert.match(error.message, new RegExp(`timeout.*stage=${stage}.*stage_elapsed_ms=${limit}`));
+      assert.match(error.message, /total_elapsed_ms=/);
+      assert.doesNotMatch(error.message, /secret prompt/);
+      return true;
+    });
+    assert.deepEqual(h.killed, ["SIGKILL"]);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.child.stdout.destroyed, true);
+  });
+}
+
+test("no-carry review succeeds without a follow-up timer", async () => {
+  const h = launchHarness();
+  await h.start();
+  await h.complete("a");
+  assert.equal((await h.promise).launcher.turnId, "a");
+  assert.equal(h.sent.filter((m) => m.method === "turn/start").length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test("process exit, stream close, and spawn/write errors cannot look like timeout", async () => {
+  for (const failure of ["exit", "signal", "stdout", "spawn", "stdin", "protocol"]) {
+    const h = launchHarness();
+    await h.start();
+    await h.tick(25);
+    if (failure === "exit") h.child.emit("exit", 7, null);
+    if (failure === "signal") h.child.emit("exit", null, "SIGTERM");
+    if (failure === "stdout") h.child.stdout.end();
+    if (failure === "spawn") h.child.emit("error", new Error("secret"));
+    if (failure === "stdin") h.child.stdin.emit("error", new Error("secret"));
+    if (failure === "protocol")
+      await h.emit({ method: "error", params: { error: { message: "secret" } } });
+    await assert.rejects(h.promise, (error) => {
+      assert.match(error.message, /failure.*stage=independent.*stage_elapsed_ms=25/);
+      if (failure === "exit") assert.match(error.message, /exit_code=7/);
+      if (failure === "signal") assert.match(error.message, /signal=SIGTERM/);
+      assert.doesNotMatch(error.message, /timeout|secret/);
+      return true;
+    });
+    assert.equal(h.timers.size, 0);
+    assert.deepEqual(h.killed, ["SIGKILL"]);
+  }
 });
