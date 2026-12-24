@@ -7218,6 +7218,8 @@ for (const scenario of [
   "legacy",
   "decision-loss",
   "group-loss",
+  "digest-loss",
+  "digest-repair",
 ])
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({
@@ -7371,6 +7373,21 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(JSON.stringify(generate(f).issues), /retain/);
       return;
     }
+    if (scenario.startsWith("digest-")) {
+      const valid = validFinding("quality");
+      valid.evidence.push({ kind: "source", ref: "skills/dev/references/model-profiles.json:1" });
+      valid.id = findingId(valid);
+      const broken = structuredClone(valid);
+      broken.evidence[1].sha256 = "a".repeat(64);
+      originalQualityId = attempt(1, [broken]).findings[0].id;
+      const repaired = run([scenario === "digest-loss" ? validFinding("quality") : valid], true);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      fs.writeFileSync(path.join(f.root, f.resultPaths[0]), repaired.stdout);
+      const report = generate(f, { reportPath: f.roundReportPath, htmlPath: f.roundHtmlPath });
+      if (scenario === "digest-loss") assert.match(JSON.stringify(report.issues), /retain/);
+      else assert.ok(report.ok, JSON.stringify(report.issues));
+      return;
+    }
     if (scenario === "malformed") {
       const valid = validFinding("quality");
       const invalid = attempt(1, [{ ...valid, confidence: 101 }]);
@@ -7415,6 +7432,34 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       });
       peerResult.launcher = binding(f.root, peerReceipt);
       write(f.root, dir + "/retry/" + peer.worker_id + "/1.json", peerResult);
+      if (scenario === "overflow") {
+        const base = dir + "/retry/" + peer.worker_id + "/";
+        const previous = structuredClone(peerResult);
+        previous.findings[0].confidence = 101;
+        const prevReceipt = dir + "/launcher/peer-before.json";
+        const raw = JSON.parse(fs.readFileSync(path.join(f.root, peerReceipt)));
+        write(f.root, prevReceipt, {
+          ...raw,
+          launcher: { ...raw.launcher, turnId: "peer-before", threadId: "before" },
+          text: JSON.stringify({ findings: previous.findings, verdicts: previous.verdicts }),
+        });
+        previous.launcher = binding(f.root, prevReceipt);
+        write(f.root, base + "1.json", previous);
+        const first = binding(f.root, base + "1.json");
+        write(f.root, base + "redispatch.json", {
+          targetHash: target.sha256,
+          workerId: peer.worker_id,
+          bindings: [first],
+          errors: ["malformed"],
+        });
+        write(f.root, peerReceipt, {
+          ...raw,
+          redispatch: first,
+          independent: { launcher: { ...raw.launcher, turnId: "peer-first" }, text: raw.text },
+        });
+        peerResult.launcher = binding(f.root, peerReceipt);
+        write(f.root, base + "2.json", peerResult);
+      }
       write(f.root, f.resultPaths[1], peerResult);
       const grouped = run(
         scenario === "overflow" ? [...findings.slice(0, 11), findings[12]] : findings.slice(0, 12),
@@ -7429,6 +7474,23 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         reportPath: f.roundReportPath,
         writeReport: true,
       });
+      if (scenario === "overflow") {
+        fs.copyFileSync(
+          path.join(f.root, dir, "retry", worker.worker_id, "1.json"),
+          path.join(f.root, f.resultPaths[0])
+        );
+        assert.match(
+          JSON.stringify(
+            checkReview({
+              root: f.root,
+              targetPath: f.targetPath,
+              resultPaths: f.resultPaths,
+              validateOnly: true,
+            }).issues
+          ),
+          /superseded/
+        );
+      }
       if (scenario === "group-loss") assert.match(JSON.stringify(report.issues), /retain/);
       else assert.ok(report.ok, JSON.stringify(report.issues));
       return;

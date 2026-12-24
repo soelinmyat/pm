@@ -2983,10 +2983,21 @@ function unmatchedSignals(
         MAX_EVIDENCE_PER_FINDING
       );
     if (!Array.isArray(signal.evidence)) return invalid?.has("evidence");
-    return signal.evidence.every(
-      (old, i) =>
-        invalid?.has("evidence[" + i + "]") || candidate.evidence.some((item) => same(item, old))
-    );
+    return signal.evidence.every((old, i) => {
+      const key = "evidence[" + i + "]";
+      if (invalid?.has(key)) return true;
+      return candidate.evidence.some((item) => {
+        if (!invalid || !object(old)) return same(item, old);
+        const expected = { ...old };
+        for (const field of invalid) {
+          if (!field.startsWith(key + ".")) continue;
+          const prop = field.slice(key.length + 1);
+          if (Object.hasOwn(item, prop)) expected[prop] = item[prop];
+          else delete expected[prop];
+        }
+        return same(item, expected);
+      });
+    });
   }
   if (grouping)
     return prior.filter((signal) => !corrected.some((candidate) => compatible(signal, candidate)));
@@ -3008,11 +3019,26 @@ function requireRetention(prior, corrected) {
   if (missing) throw new Error("Must retain prior finding and evidence " + missing.id);
 }
 
-function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues) {
+function checkCorrection(
+  root,
+  targetFile,
+  resultFile,
+  receipt,
+  threads,
+  turns,
+  charge,
+  issues,
+  peer = false
+) {
   const result = resultFile.value;
   const dir = retryDirectory(targetFile.relative, result.worker_id);
   const correction = Object.hasOwn(receipt, "correction");
   if (!correction && !Object.hasOwn(receipt, "redispatch")) {
+    if (
+      exhausted(root, dir) ||
+      fs.lstatSync(path.join(root, dir, "redispatch.json"), { throwIfNoEntry: false })
+    )
+      throw new Error("Initial result superseded by reserved correction or redispatch");
     const first = dir + "1.json";
     if (fs.lstatSync(path.join(root, first), { throwIfNoEntry: false }) && charge(first)) {
       const saved = readJson(root, first, "correction", issues);
@@ -3036,7 +3062,8 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
     correction,
     threads,
     turns,
-    charge
+    charge,
+    !peer
   );
   if (correction) {
     const reservation = history.archive("reserved");
@@ -3070,6 +3097,18 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
   }
 }
 
+function retryCharge(root) {
+  const seen = new Set();
+  let remaining = MAX_REVIEW_HISTORY_BYTES;
+  return (name) => {
+    if (!seen.has(name)) {
+      remaining -= readProjectInput(root, name, MAX_JSON_BYTES).bytes.length;
+      seen.add(name);
+    }
+    if (remaining < 0) throw new Error("Retry history exceeds budget");
+    return true;
+  };
+}
 function retryHistory(
   root,
   file,
@@ -3077,7 +3116,8 @@ function retryHistory(
   retry,
   threads = new Set(),
   turns = new Set(),
-  charge = () => true
+  charge = retryCharge(root),
+  allowGrouping = true
 ) {
   const target = file.value,
     targetHash = file.sha256,
@@ -3158,18 +3198,46 @@ function retryHistory(
   for (const n of retry ? [1, 2] : [1]) {
     const findings = inspect(n);
     if (!issues.length) {
-      if (retry) throw new Error("Expected failed evidence validation");
+      if (retry || !allowGrouping) throw new Error("Expected failed evidence validation");
       // Step 8 allows one largest-result grouping, never an evidence correction.
       let count = findings.length;
       const seenThreads = new Set(),
         seenTurns = new Set();
       for (const peer of target.allocation) {
         if (peer.worker_id === workerId) continue;
-        const name = retryDirectory(file.relative, peer.worker_id) + "1.json";
+        const peerDir = retryDirectory(file.relative, peer.worker_id);
+        const exists = (name) =>
+          fs.lstatSync(path.join(root, peerDir, name + ".json"), { throwIfNoEntry: false });
+        const latest = exists("reserved") ? 3 : exists("redispatch") ? 2 : 1;
+        const name = peerDir + latest + ".json";
         if (!charge(name)) throw new Error("Overflow history exceeds budget");
         const saved = readJson(root, name, "peer", issues);
         requireValid();
-        checkLauncher(root, saved.value, file, seenThreads, seenTurns, charge, issues);
+        const observed = checkLauncher(
+          root,
+          saved.value,
+          file,
+          seenThreads,
+          seenTurns,
+          charge,
+          issues
+        );
+        requireValid();
+        if (latest === 2 || latest === 3) {
+          if ((latest === 2 && !observed.redispatch) || (latest === 3 && !observed.correction))
+            throw new Error("Missing peer retry receipt");
+          checkCorrection(
+            root,
+            file,
+            saved,
+            observed,
+            seenThreads,
+            seenTurns,
+            charge,
+            issues,
+            true
+          );
+        }
         validateResult(
           root,
           saved.value,
@@ -3198,13 +3266,14 @@ function retryHistory(
       if (!failure) {
         if (!retry && /^result\.(findings\[|verdicts(?:\[|$))/.test(issue.path)) {
           const index = issue.path.match(
-            /^result\.findings\[(\d+)\](?:\.(evidence\[\d+\]|[^.[]+))?/
+            /^result\.findings\[(\d+)\](?:\.(evidence\[\d+\](?:\.[^.]*)?|[^.[]+))?/
           );
           if (index) {
             const signal = findings[Number(index[1])];
             if (!malformed.has(signal)) malformed.set(signal, new Set());
             const fields = malformed.get(signal);
             if (index[2]) fields.add(index[2]);
+            else if (issue.message.includes("decision fixes")) fields.add("decision_required");
             else if (issue.message.includes("line range")) {
               fields.add("line_start");
               fields.add("line_end");
@@ -3215,7 +3284,7 @@ function retryHistory(
         }
         requireValid();
       }
-      if (failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
+      if (retry && failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
         throw new Error("Insufficient evidence capacity");
       for (const key of failure.keys) {
         if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
