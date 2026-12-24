@@ -213,7 +213,8 @@ async function launch(prompt, carry, lenses) {
     lines,
     input,
     deadline,
-    failureError;
+    failureError,
+    exited = false;
   let rejectFailure;
   const failure = new Promise((_, reject) => {
     rejectFailure = reject;
@@ -251,6 +252,7 @@ async function launch(prompt, carry, lenses) {
     });
     child.on("error", () => fail("process failure"));
     child.on("exit", (code, signal) => {
+      exited = true;
       // A clean exit may precede draining its final stdout bytes. The stage
       // deadline still bounds an inherited pipe that never closes.
       if (code !== 0 || signal) fail("process failure", code, signal);
@@ -272,6 +274,8 @@ async function launch(prompt, carry, lenses) {
     const receive = observe(
       prompt,
       (message) => {
+        if (exited || child.stdin.destroyed || child.stdin.writableEnded)
+          throw fail("process failure", child.exitCode, child.signalCode);
         const wire = JSON.stringify(message) + "\n";
         charge(wire);
         // Only observe's validated transitions can reset the wall-clock budget.

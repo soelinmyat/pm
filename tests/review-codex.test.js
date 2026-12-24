@@ -409,3 +409,13 @@ test("timeout releases the child handle even when termination fails", async () =
   await assert.rejects(h.promise, /timeout.*stage=startup/);
   assert.equal(h.isUnreferenced(), true);
 });
+
+test("clean exit cannot start a carry turn or reset its deadline", async () => {
+  const h = launchHarness("carry");
+  await h.start();
+  await h.tick(1_799_999);
+  h.child.stdout.write(JSON.stringify(completedTurn("a")) + "\n");
+  h.child.emit("exit", 0, null);
+  await assert.rejects(h.promise, /process failure.*stage=independent/);
+  assert.equal(h.sent.filter((m) => m.method === "turn/start").length, 1);
+});
