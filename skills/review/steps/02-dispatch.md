@@ -42,10 +42,10 @@ checks both turns on the same thread and records the consolidated result.
 Startup is bounded to 2 minutes; independent and carry turns each have a fixed
 30-minute budget starting at their turn request. Progress does not reset it.
 Preserve the stage/elapsed diagnostic on timeout or process failure. A failed
-launch supplies no passing result; retry with a fresh thread after diagnosing it.
+launch supplies no passing result. For an unreserved launch retry with a fresh thread after diagnosis. For either reserved evidence attempt below, never replay.
 Allow 64 MiB of protocol traffic per worker and 4 MiB less 8 KiB of overhead for
 the escaped final response, split equally between turns when carrying groups.
-If interrupted after receipt publication, preserve the orphan receipt and run a
+For unreserved launches interrupted after receipt publication, preserve the orphan receipt and run a
 fresh thread for missing output. Never reconstruct a result from a receipt.
 
 For every profile, verify actual provider, model and effort against the frozen
@@ -56,7 +56,7 @@ copy a target identity into a mismatched worker response.
 
 Keep the frozen target, Dev lineage, run, round, worker and runtime unchanged. Preserve every launch diagnostic, result and launcher receipt, including unsuccessful attempts. A transport failure without a result cannot count as evidence. Never resume an expired thread.
 
-For a missing lens evidence requirement, archive the original result bytes at `round-{N}/retry/{worker-id}/1.json`. For the ordinary single redispatch run the normal native command with the original brief and a carry file containing checker errors and original sweep hypotheses. The launcher detects the archive, reserves the redispatch, binds the original bytes and supplies previous findings only after a fresh independent pass. Keep prior answers out of the independent prompt. Require the reviewer to substantiate each prior signal, preserving every field and citation except for adding verified evidence and recomputing the deterministic ID. Never invent or relabel citations. Accept a valid redispatch only after comparing all signals for loss or downgrade.
+For a missing lens evidence requirement, archive the original result bytes at `round-{N}/retry/{worker-id}/1.json`. For the ordinary single redispatch run the normal native command with the original brief and a carry file containing checker errors and original sweep hypotheses. The launcher detects the archive, reserves the redispatch, binds the original bytes and supplies previous findings only after a fresh independent pass. Keep prior answers out of the independent prompt. Require the reviewer to substantiate each prior signal, preserving every field and citation except for adding verified evidence and recomputing the deterministic ID. Never invent or relabel citations. If interrupted, use the identical archived `redispatch-result.json` when present. Without it stop blocked. Accept a valid redispatch only after comparing all signals for loss or downgrade.
 
 If the redispatch also fails evidence validation, preserve its exact bytes as `2.json` beside `1.json`. Neither failed output supersedes the other. Existing unfinished targets with two preserved failures may enter here, even if the failed redispatch missed earlier signals. A pre-1.16.23 second receipt may have only the original independent pass when no carry was required. The correction always requires both turns and must retain the union. Keep the original receipts in place. Before any accepted draft or final report, supply the original independent brief and a project-relative carry file with checker errors and original sweep hypotheses:
 

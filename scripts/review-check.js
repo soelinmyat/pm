@@ -2881,81 +2881,9 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     }
   }
   beforeSynthesis();
-  const threads = new Set(),
-    turns = new Set(),
-    errors = new Set(),
-    prior = [],
-    bindings = [];
-  function inspect(n) {
-    const attempt = readJson(root, dir + n + ".json", "attempt", issues);
-    requireValid();
-    const result = attempt.value;
-    if (result?.worker_id !== workerId) throw new Error("Wrong retry worker");
-    const receipt = checkLauncher(root, result, file, threads, turns, () => true, issues);
-    requireValid();
-    if (
-      (n === 3 || (n === 2 && boundTargetGeneratorVersion(target.generator?.version, "1.16.23"))) &&
-      !receipt.independent
-    )
-      throw new Error("Expected independent and carry turns");
-    if (n < 3) {
-      if (Object.hasOwn(receipt, "correction")) throw new Error("Cannot retry a correction");
-      if (n === 2 && Object.hasOwn(receipt, "redispatch"))
-        validateBinding(
-          receipt.redispatch,
-          { relative: bindings[0].path, sha256: bindings[0].sha256 },
-          "redispatch",
-          issues
-        );
-      bindings.push(binding(attempt));
-    }
-    validateResult(
-      root,
-      result,
-      attempt,
-      target,
-      file,
-      new Map([[workerId, worker]]),
-      new Set(),
-      [],
-      "result",
-      issues
-    );
-    return result.findings;
-  }
-  for (const n of retry ? [1, 2] : [1]) {
-    const findings = inspect(n);
-    if (!issues.length) throw new Error("Expected failed evidence validation");
-    const current = new Set();
-    for (const issue of issues) {
-      const failure = evidenceFailures.get(issue);
-      if (!failure) requireValid();
-      if (failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
-        throw new Error("Insufficient evidence capacity");
-      for (const key of failure.keys) {
-        if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
-        current.add(key);
-      }
-    }
-    for (const key of current) errors.add(key);
-    issues.length = 0;
-    prior.push(findings);
-  }
-  const unmatched = [...prior[0]];
-  for (const signal of prior[1] || []) {
-    const i = unmatched.findIndex((other) => sameSignal(signal, other));
-    if (i >= 0) unmatched.splice(i, 1);
-  }
-  if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
-    throw new Error("Prior signals exceed reviewer capacity");
-  if (
-    !retry &&
-    ["2", "reserved", "3", "checked"].some((name) =>
-      fs.lstatSync(dir + name + ".json", { throwIfNoEntry: false })
-    )
-  )
-    throw new Error("Ordinary redispatch exhausted");
-  const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
+  file.value = target;
+  if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
+  const { prior, bindings, reservation } = retryHistory(root, file, workerId, retry);
   publish(retry ? "reserved.json" : "redispatch.json", reservation);
   return {
     prior,
@@ -2970,10 +2898,17 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       );
     },
     finish(encoded) {
+      if (!retry) return publish("redispatch-result.json", encoded);
       publish("3.json", encoded);
-      beforeSynthesis();
-      const corrected = inspect(3);
+      const fresh = readJson(root, targetPath, "target", issues);
       requireValid();
+      if (fresh.sha256 !== targetHash) throw new Error("Target changed during correction");
+      target = fresh.value;
+      beforeSynthesis();
+      const history = retryHistory(root, fresh, workerId, true);
+      if (history.reservation !== reservation) throw new Error("Changed retry history");
+      const corrected = history.inspect(3);
+      history.requireValid();
       for (const findings of prior) requireRetention(findings, corrected);
       publish(
         "checked.json",
@@ -3031,65 +2966,161 @@ function checkCorrection(root, targetFile, resultFile, receipt, threads, turns, 
     !fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false })
   )
     return;
-  function archive(name) {
-    const file = dir + name + ".json";
-    if (!charge(file)) throw new Error("Correction archive exceeds history budget");
-    const archived = readJson(root, file, "correction", issues);
-    if (!archived) throw new Error("Missing correction archive");
-    return archived;
-  }
   if (!receipt.independent) throw new Error("Expected independent and carry turns for correction");
-  let bindings;
-  if (correction) {
-    const reservation = archive("reserved");
-    validateBinding(receipt.correction, reservation, "correction", issues);
-    bindings = reservation.value.bindings;
-    if (!Array.isArray(bindings) || bindings.length !== 2)
-      throw new Error("Invalid correction history");
-    const third = archive(3);
-    validateBinding(archive("checked").value, third, "correction", issues);
-    if (third.sha256 !== resultFile.sha256) throw new Error("Expected exact checked correction");
-  } else if (
-    ["2", "reserved", "3", "checked"].some((name) =>
-      fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
-    )
-  ) {
+  if (!correction && exhausted(root, dir))
     throw new Error("Exhausted redispatch requires checked correction");
-  }
-  for (let n = 1; n <= (correction ? 2 : 1); n++) {
-    const previous = archive(n);
+  const history = retryHistory(
+    root,
+    targetFile,
+    result.worker_id,
+    correction,
+    threads,
+    turns,
+    charge
+  );
+  if (correction) {
+    const reservation = history.archive("reserved");
+    validateBinding(receipt.correction, reservation, "correction", issues);
+    if (reservation.bytes.toString() !== history.reservation)
+      throw new Error("Changed correction history");
+    const third = history.archive(3);
+    validateBinding(history.archive("checked").value, third, "correction", issues);
+    if (third.sha256 !== resultFile.sha256) throw new Error("Expected exact checked correction");
+  } else {
+    history.verifyOrdinary(resultFile);
+    const first = history.bindings[0];
     validateBinding(
-      correction ? bindings[n - 1] : receipt.redispatch,
-      previous,
+      receipt.redispatch,
+      { relative: first.path, sha256: first.sha256 },
       "correction",
       issues
     );
-    const prior = previous.value;
-    const worker = targetFile.value.allocation.find((w) => w.worker_id === result.worker_id);
-    if (!worker || prior.worker_id !== worker.worker_id)
-      throw new Error("Invalid correction worker");
-    const failures = [];
-    validateResult(
-      root,
-      prior,
-      previous,
-      targetFile.value,
-      targetFile,
-      new Map([[worker.worker_id, worker]]),
-      new Set(),
-      [],
-      "prior",
-      failures
-    );
-    if (!failures.length || failures.some((issue) => !evidenceFailures.has(issue)))
-      throw new Error("Invalid archived correction result");
-    const observed = checkLauncher(root, prior, targetFile, threads, turns, charge, issues);
-    if (!observed || Object.hasOwn(observed, "correction"))
-      throw new Error("Invalid correction history");
-    requireRetention(prior.findings, result.findings);
   }
+  for (const prior of history.prior) requireRetention(prior, result.findings);
 }
 
+function retryHistory(
+  root,
+  file,
+  workerId,
+  retry,
+  threads = new Set(),
+  turns = new Set(),
+  charge = () => true
+) {
+  const target = file.value,
+    targetHash = file.sha256,
+    dir = retryDirectory(file.relative, workerId);
+  const worker = target.allocation.find((w) => w.worker_id === workerId);
+  const issues = [];
+  function requireValid() {
+    if (issues.length) throw new Error(JSON.stringify(issues));
+  }
+  function archive(name) {
+    const namePath = dir + name + ".json";
+    if (!charge(namePath)) throw new Error("Correction archive exceeds history budget");
+    const saved = readJson(root, namePath, "correction", issues);
+    requireValid();
+    return saved;
+  }
+  function verifyOrdinary(attempt) {
+    const reserved = archive("redispatch");
+    const expected = { targetHash, workerId, bindings, errors: [...errors] };
+    if (
+      !require("node:util").isDeepStrictEqual(reserved.value, expected) ||
+      archive("redispatch-result").sha256 !== attempt.sha256
+    )
+      throw new Error("Invalid redispatch history");
+  }
+  const errors = new Set(),
+    prior = [],
+    bindings = [];
+  function inspect(n) {
+    const attempt = archive(n);
+    requireValid();
+    const result = attempt.value;
+    if (result?.worker_id !== workerId) throw new Error("Wrong retry worker");
+    const receipt = checkLauncher(root, result, file, threads, turns, charge, issues);
+    requireValid();
+    if (
+      (n === 3 || (n === 2 && boundTargetGeneratorVersion(target.generator?.version, "1.16.23"))) &&
+      !receipt.independent
+    )
+      throw new Error("Expected independent and carry turns");
+    if (n < 3) {
+      if (Object.hasOwn(receipt, "correction")) throw new Error("Cannot retry a correction");
+      if (n === 1 && Object.hasOwn(receipt, "redispatch"))
+        throw new Error("Cannot start with redispatch");
+      if (
+        n === 2 &&
+        (boundTargetGeneratorVersion(target.generator?.version, "1.16.23") ||
+          Object.hasOwn(receipt, "redispatch"))
+      ) {
+        if (!receipt.redispatch) throw new Error("Missing redispatch binding");
+        verifyOrdinary(attempt);
+
+        validateBinding(
+          receipt.redispatch,
+          { relative: bindings[0].path, sha256: bindings[0].sha256 },
+          "redispatch",
+          issues
+        );
+      }
+      bindings.push(binding(attempt));
+    }
+    validateResult(
+      root,
+      result,
+      attempt,
+      target,
+      file,
+      new Map([[workerId, worker]]),
+      new Set(),
+      [],
+      "result",
+      issues
+    );
+    return result.findings;
+  }
+  for (const n of retry ? [1, 2] : [1]) {
+    const findings = inspect(n);
+    if (!issues.length) throw new Error("Expected failed evidence validation");
+    const current = new Set();
+    for (const issue of issues) {
+      const failure = evidenceFailures.get(issue);
+      if (!failure) requireValid();
+      if (failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
+        throw new Error("Insufficient evidence capacity");
+      for (const key of failure.keys) {
+        if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
+        current.add(key);
+      }
+    }
+    for (const key of current) errors.add(key);
+    issues.length = 0;
+    prior.push(findings);
+  }
+  const unmatched = [...prior[0]];
+  for (const signal of prior[1] || []) {
+    const i = unmatched.findIndex(
+      (other) =>
+        sameSignal(signal, other) &&
+        new Set([...other.evidence, ...signal.evidence].map(evidenceIdentityKey)).size <=
+          MAX_EVIDENCE_PER_FINDING
+    );
+    if (i >= 0) unmatched.splice(i, 1);
+  }
+  if (unmatched.length + (prior[1]?.length || 0) > MAX_FINDINGS_PER_REVIEWER)
+    throw new Error("Prior signals exceed reviewer capacity");
+  const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
+  return { prior, bindings, reservation, archive, verifyOrdinary, inspect, requireValid };
+}
+
+function exhausted(root, dir) {
+  return ["2", "reserved", "3", "checked"].some((name) =>
+    fs.lstatSync(path.join(root, dir, name + ".json"), { throwIfNoEntry: false })
+  );
+}
 module.exports = {
   reserveEvidenceRetry,
   adjudicationInputEnvelope,

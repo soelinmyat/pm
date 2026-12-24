@@ -443,7 +443,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     directoryMode: 0o700,
     replace: false,
   });
-  if (retry) correction.finish(encoded + "\n");
+  if (correction) correction.finish(encoded + "\n");
   console.log(encoded);
 }
 module.exports = { observe, launch, protocolBudget };

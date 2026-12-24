@@ -7203,7 +7203,14 @@ test("Astra 6.3 allocations require distinct launcher threads even with differen
   assert.match(JSON.stringify(generate(f).issues), /Reused launcher thread/);
 });
 
-for (const scenario of ["preserved", "dropped", "downgraded", "ordinary", "consolidation"])
+for (const scenario of [
+  "preserved",
+  "dropped",
+  "downgraded",
+  "ordinary",
+  "consolidation",
+  "current",
+])
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({ maxWorkers: 1 });
     t.after(() => {
@@ -7213,7 +7220,7 @@ for (const scenario of ["preserved", "dropped", "downgraded", "ordinary", "conso
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
-    f.target.generator.version = "1.16.22";
+    if (!["ordinary", "current"].includes(scenario)) f.target.generator.version = "1.16.22";
     write(f.root, f.targetPath, f.target);
     const target = binding(f.root, f.targetPath);
     const original = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[0])));
@@ -7271,19 +7278,19 @@ const send=v=>console.log(JSON.stringify(v));
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,params}=JSON.parse(line);
  if(id===0)send({id,result:{}});
- if(id===1)send({id,result:{thread:{id:"fresh"},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
+ if(id===1)send({id,result:{thread:{id:process.env.THREAD},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
  if(id===2||id===3){
- const turnId="fresh-"+id;
+ const turnId=process.env.THREAD+"-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
  if(["prior signals",process.env.QUALITY,process.env.BUG].some(key=>params.input[0].text.includes(key)!==(id===3)))process.exit(2);
  const text=id===2?process.env.FIRST:process.env.FINAL;
- send({method:"turn/completed",params:{threadId:"fresh",turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
+ send({method:"turn/completed",params:{threadId:process.env.THREAD,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
  }
 });
 `,
       { mode: 0o755 }
     );
-    const run = (findings = []) =>
+    const run = (findings = [], ordinary = scenario === "ordinary") =>
       spawnSync(
         process.execPath,
         [
@@ -7291,7 +7298,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
           f.targetPath,
           worker.worker_id,
           ".pm/carry.json",
-          ...(scenario === "ordinary" ? [] : ["--evidence-retry"]),
+          ...(ordinary ? [] : ["--evidence-retry"]),
         ],
         {
           cwd: f.root,
@@ -7302,7 +7309,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
             QUALITY: originalQualityId,
-            BUG: scenario === "ordinary" ? originalQualityId : bug.id,
+            THREAD: ordinary ? "ordinary" : "fresh",
+            BUG: ordinary ? originalQualityId : bug.id,
             FIRST: JSON.stringify(
               scenario === "consolidation"
                 ? {
@@ -7344,26 +7352,42 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.match(JSON.stringify(generate(f, options).issues), /correction/);
       return;
     }
-    attempt(2, [{ ...quality, rule: "different-rule" }]);
-    assert.match(run().stderr, /repeated/);
-    const full = {
-      ...bug,
-      evidence: Array.from({ length: 12 }, (_, i) => ({
-        kind: "source",
-        ref: "src/example.js:" + "0".repeat(i) + "1",
-      })),
-    };
-    attempt(2, [full]);
-    assert.match(run().stderr, /capacity/);
-    attempt(2, [bug], "thread-1");
-    assert.match(run().stderr, /Reused/);
+    if (scenario === "preserved") {
+      attempt(2, [{ ...quality, rule: "different-rule" }]);
+      assert.match(run().stderr, /repeated/);
+      const full = {
+        ...bug,
+        evidence: Array.from({ length: 12 }, (_, i) => ({
+          kind: "source",
+          ref: "src/example.js:" + "0".repeat(i) + "1",
+        })),
+      };
+      attempt(2, [full]);
+      assert.match(run().stderr, /capacity/);
+      attempt(2, [bug], "thread-1");
+      assert.match(run().stderr, /Reused/);
+    }
     quality.evidence.push({ kind: "source", ref: "src/example.js:1" });
-    attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
+    if (scenario === "current") {
+      attempt(2, [quality, bug]);
+      assert.match(run().stderr, /redispatch/);
+      const second = path.join(f.root, dir, "retry", worker.worker_id, "2.json");
+      fs.unlinkSync(second);
+      const ordinary = run([quality, bug], true);
+      assert.equal(ordinary.status, 0, ordinary.stderr);
+      assert.equal(
+        fs.readFileSync(path.join(path.dirname(second), "redispatch-result.json"), "utf8"),
+        ordinary.stdout
+      );
+      fs.writeFileSync(second, ordinary.stdout);
+    } else attempt(2, scenario === "dropped" ? [bug] : [quality, bug]);
     const fixed = validFinding("bug");
-    const draft = dir + "/draft-report.json";
-    write(f.root, draft, {});
-    assert.match(run().stderr, /synthesis/);
-    fs.unlinkSync(path.join(f.root, draft));
+    if (scenario === "preserved") {
+      const draft = dir + "/draft-report.json";
+      write(f.root, draft, {});
+      assert.match(run().stderr, /synthesis/);
+      fs.unlinkSync(path.join(f.root, draft));
+    }
     if (scenario === "consolidation") {
       const failed = run([quality]);
       assert.notEqual(failed.status, 0);
@@ -7379,7 +7403,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.equal(fs.existsSync(path.join(archive, "checked.json")), false);
       return;
     }
-    if (scenario !== "preserved") {
+    if (!["preserved", "current"].includes(scenario)) {
       const failed = run(
         scenario === "dropped" ? [fixed] : [quality, { ...fixed, severity: "low" }]
       );
