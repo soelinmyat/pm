@@ -3315,8 +3315,11 @@ function retryHistory(
           issues
         );
         requireValid();
-        if (saved.value.findings.length > findings.length)
-          throw new Error("Group the largest result");
+        if (
+          saved.value.findings.length > findings.length ||
+          (saved.value.findings.length === findings.length && peer.worker_id < workerId)
+        )
+          throw new Error("Group the largest result, breaking ties by lowest worker ID");
         count += saved.value.findings.length;
         bindings.push(binding(saved));
       }

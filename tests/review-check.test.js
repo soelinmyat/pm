@@ -7224,6 +7224,7 @@ for (const scenario of [
   "legacy",
   "decision-loss",
   "group-loss",
+  "group-tie",
   "digest-loss",
   "digest-repair",
   "legacy-lost",
@@ -7235,7 +7236,7 @@ for (const scenario of [
   test("native evidence correction reserves once: " + scenario, (t) => {
     const f = makeFixture({
       deleteFile: scenario === "double-delete",
-      maxWorkers: scenario === "overflow" || scenario === "group-loss" ? 2 : 1,
+      maxWorkers: ["overflow", "group-loss", "group-tie"].includes(scenario) ? 2 : 1,
     });
     t.after(() => {
       for (const dir of [f.root, f.root + "-origin.git"])
@@ -7258,7 +7259,7 @@ for (const scenario of [
     const worker = f.target.allocation[0];
     worker.profile = "codex-astra-floor";
     Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
-    if (scenario === "overflow" || scenario === "group-loss")
+    if (["overflow", "group-loss", "group-tie"].includes(scenario))
       Object.assign(f.target.allocation[1], { runtime: worker.runtime, profile: worker.profile });
     if (
       !["ordinary", "current", "mixed", "accepted", "lost", "malformed", "overflow"].includes(
@@ -7372,13 +7373,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 `,
       { mode: 0o755 }
     );
-    const run = (findings = [], ordinary = scenario === "ordinary") =>
+    const run = (findings = [], ordinary = scenario === "ordinary", selected = worker) =>
       spawnSync(
         process.execPath,
         [
           require.resolve("../scripts/review-codex"),
           f.targetPath,
-          worker.worker_id,
+          selected.worker_id,
           ".pm/carry.json",
           ...(ordinary ? [] : ["--evidence-retry"]),
         ],
@@ -7554,7 +7555,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       assert.ok(checked.ok, JSON.stringify(checked.issues));
       return;
     }
-    if (scenario === "overflow" || scenario === "group-loss") {
+    if (["overflow", "group-loss", "group-tie"].includes(scenario)) {
       const findings = uniqueFindings(worker.lenses[0], 13, "siblings");
       if (scenario === "overflow") {
         findings[12].rule = findings[11].rule;
@@ -7567,7 +7568,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       originalQualityId = findings[0].id;
       const peer = f.target.allocation[1];
       const peerResult = JSON.parse(fs.readFileSync(path.join(f.root, f.resultPaths[1])));
-      const peers = uniqueFindings(peer.lenses[0], 12, "other");
+      const peers = uniqueFindings(peer.lenses[0], scenario === "group-tie" ? 13 : 12, "other");
       peerResult.findings = peers;
       peerResult.verdicts[0].outcome = "findings";
       Object.assign(peerResult, { target, profile: peer.profile, runtime: peer.runtime });
@@ -7616,6 +7617,16 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         write(f.root, base + "2.json", peerResult);
       }
       write(f.root, f.resultPaths[1], peerResult);
+      if (scenario === "group-tie") {
+        originalQualityId = peers[0].id;
+        const second = run([], true, peer);
+        assert.match(second.stderr, /Group the largest result/);
+        assert.equal(
+          fs.existsSync(path.join(f.root, dir, "retry", peer.worker_id, "redispatch.json")),
+          false
+        );
+        return;
+      }
       const grouped = run(
         scenario === "overflow" ? [...findings.slice(0, 11), findings[12]] : findings.slice(0, 12),
         true
