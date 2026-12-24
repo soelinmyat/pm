@@ -221,6 +221,8 @@ function checkReview(options) {
         const expected = expectedReviewPath(reviewRoot, target.review_round, "result", {
           workerId: resultFile.value.worker_id,
         });
+        if (isNativeProfile(resultFile.value.profile))
+          checkCorrection(root, targetFile, resultFile, charge, issues);
         if (resultFile.relative === expected.replace("/results/", "/clarifications/")) {
           const original = readJson(root, expected, `results[${index}].original`, issues);
           const clarified = structuredClone(resultFile.value);
@@ -1109,6 +1111,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       })
     )
       throw new Error("Launcher output mismatch");
+    return file.value;
   } catch (error) {
     add(issues, "launcher", error.message);
   }
@@ -1255,6 +1258,8 @@ function validateVerdicts(verdicts, assignedLenses, findings, label, issues) {
     add(issues, label, "must exactly cover assigned lenses");
 }
 
+// Preserve public diagnostics while distinguishing missing support from malformed evidence.
+const evidenceFailures = new WeakMap();
 function validateSignal(root, finding, reviewerId, assignedLenses, target, label, issues) {
   if (!object(finding)) {
     add(issues, label, "must be an object");
@@ -1427,31 +1432,31 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
           evidenceAnchorSide(finding, evidence, at, issues)
         );
       }
-    if (!categoryEvidence) add(issues, `${label}.evidence`, `does not support ${finding.category}`);
-    if (finding.category === "bug") {
-      const kinds = new Set(
-        finding.evidence.filter((item) => object(item)).map((item) => item.kind)
-      );
-      if (!kinds.has("source") || !["test", "trace", "contract"].some((kind) => kinds.has(kind)))
-        add(
-          issues,
-          `${label}.evidence`,
-          "bug requires source plus test, trace, or contract corroboration"
-        );
+    function missing(message, keys) {
+      const issue = { path: label + ".evidence", message };
+      evidenceFailures.set(issue, { count: finding.evidence.length, keys });
+      issues.push(issue);
     }
-    if (
-      finding.category === "reuse" &&
-      new Set(
+    const kinds = new Set(finding.evidence.filter(object).map((item) => item.kind));
+    const needed = [];
+    if (finding.category === "bug") {
+      if (!kinds.has("source")) needed.push("bug-source");
+      if (!["test", "trace", "contract"].some((kind) => kinds.has(kind)))
+        needed.push("bug-corroboration");
+    } else if (finding.category === "reuse") {
+      const sources = new Set(
         finding.evidence
           .filter((item) => object(item) && item.kind === "source" && text(item.ref))
           .map((item) => item.ref)
-      ).size < 2
-    )
-      add(
-        issues,
-        `${label}.evidence`,
-        "reuse requires distinct changed-source and reusable-source locators"
       );
+      if (sources.size < 2) needed.push("reuse");
+      if (!sources.size) needed.push("reuse-source");
+    } else if (!categoryEvidence) needed.push(finding.category);
+    if (!categoryEvidence) missing(`does not support ${finding.category}`, needed);
+    if (needed.length && finding.category === "bug")
+      missing("bug requires source plus test, trace, or contract corroboration", needed);
+    if (needed.length && finding.category === "reuse")
+      missing("reuse requires distinct changed-source and reusable-source locators", needed);
   }
   if (identityReady) {
     const expectedId = findingId(finding);
@@ -2826,37 +2831,64 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
-// Diagnostic only. Archived attempts never enter the report or satisfy a gate.
-function evidenceRetry(targetPath, workerId, check) {
-  const root = process.cwd();
-  const issues = [];
+// A reservation survives launcher failure. Only this call can publish the checked digest.
+function reserveEvidenceRetry(targetPath, workerId, target, targetHash) {
+  const root = process.cwd(),
+    issues = [];
+  const file = { relative: targetPath, sha256: targetHash };
   function requireValid() {
     if (issues.length) throw new Error(JSON.stringify(issues));
   }
-  const file = readJson(root, targetPath, "target", issues);
-  requireValid();
-  const target = file.value;
   validateTarget(target, issues);
   requireValid();
-  const { evidenceRoot } = reviewPathContext(targetPath, target.review_round, target.run_id);
-  validateLiveTarget(root, target, issues);
-  validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
-  requireValid();
+  const { evidenceRoot, canonicalRoot } = reviewPathContext(
+    targetPath,
+    target.review_round,
+    target.run_id
+  );
   const worker = target.allocation.find((w) => w.worker_id === workerId);
   if (!isNativeProfile(worker?.profile)) throw new Error("Expected native allocation");
-  const dir = targetPath.replace(/target\.json$/, "retry/" + workerId + "/");
+  const dir = retryDirectory(targetPath, workerId);
+  const publish = (name, data) =>
+    projectFile.writeProjectTextAtomic(root, dir + name, data, {
+      replace: false,
+      fileMode: 0o600,
+      directoryMode: 0o700,
+    });
+  function beforeSynthesis() {
+    validateLiveTarget(root, target, issues);
+    validateTargetBindings(root, target, evidenceRoot, { targetPath }, issues);
+    requireValid();
+    const canonical = canonicalRoot + "/report.json";
+    if (fs.lstatSync(canonical, { throwIfNoEntry: false })) {
+      const retained = readJson(root, canonical, "canonical", issues);
+      requireValid();
+      if (retained.value.target.path === targetPath)
+        throw new Error("Correction only before synthesis");
+    }
+    for (const report of [
+      targetPath.replace(/target\.json$/, "draft-report.json"),
+      targetPath.replace(/target\.json$/, "report.json"),
+    ]) {
+      if (fs.lstatSync(report, { throwIfNoEntry: false }))
+        throw new Error("Correction only before synthesis");
+    }
+  }
+  beforeSynthesis();
   const threads = new Set(),
     turns = new Set(),
     errors = new Set(),
     prior = [],
-    hashes = [];
-  for (let n = 1; n <= (check ? 3 : 2); n++) {
+    bindings = [];
+  function inspect(n) {
     const attempt = readJson(root, dir + n + ".json", "attempt", issues);
     requireValid();
     const result = attempt.value;
     if (result?.worker_id !== workerId) throw new Error("Wrong retry worker");
-    checkLauncher(root, result, file, threads, turns, () => true, issues);
+    const receipt = checkLauncher(root, result, file, threads, turns, () => true, issues);
     requireValid();
+    if (n > 1 && !receipt.independent) throw new Error("Expected independent and carry turns");
+    bindings.push(binding(attempt), result.launcher);
     validateResult(
       root,
       result,
@@ -2869,66 +2901,103 @@ function evidenceRetry(targetPath, workerId, check) {
       "result",
       issues
     );
-    if (n === 3) {
-      requireValid();
-      const receipt = readJson(root, result.launcher.path, "launcher", issues);
-      requireValid();
-      if (!receipt.value.independent)
-        throw new Error("Correction requires independent and carry turns");
-      for (const findings of prior) {
-        const remaining = [...result.findings];
-        for (const { id, evidence, ...signal } of findings) {
-          const same = require("node:util").isDeepStrictEqual;
-          const index = remaining.findIndex(
-            (candidate) =>
-              same(candidate, { ...signal, id: candidate.id, evidence: candidate.evidence }) &&
-              evidence.every((old) => candidate.evidence.some((item) => same(item, old)))
-          );
-          if (index < 0) throw new Error("Must retain prior finding and evidence " + id);
-          remaining.splice(index, 1);
-        }
-      }
-      break;
-    }
+    return result.findings;
+  }
+  for (const n of [1, 2]) {
+    const findings = inspect(n);
     if (!issues.length) throw new Error("Expected failed evidence validation");
     const current = new Set();
-    for (const { path: field, message } of issues) {
-      if (
-        !/^result\.findings\[\d+\]\.evidence$/.test(field) ||
-        !/^(does not support [a-z]+|bug requires source plus test, trace, or contract corroboration|reuse requires distinct changed-source and reusable-source locators)$/.test(
-          message
-        )
-      )
-        requireValid();
-      const key = result.findings[Number(field.match(/\d+/)[0])].category;
-      if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
-      current.add(key);
+    for (const issue of issues) {
+      const failure = evidenceFailures.get(issue);
+      if (!failure) requireValid();
+      if (failure.count + failure.keys.length > MAX_EVIDENCE_PER_FINDING)
+        throw new Error("Insufficient evidence capacity");
+      for (const key of failure.keys) {
+        if (errors.has(key)) throw new Error("Blocked repeated evidence requirement: " + key);
+        current.add(key);
+      }
     }
     for (const key of current) errors.add(key);
     issues.length = 0;
-    prior.push(result.findings);
-    hashes.push(attempt.sha256);
+    prior.push(findings);
   }
-  const reservation = dir + "reserved.json";
-  const record = { target: file.sha256, workerId, hashes, errors: [...errors] };
-  if (check) {
-    const saved = readJson(root, reservation, "reservation", issues);
-    requireValid();
-    if (!require("node:util").isDeepStrictEqual(saved.value, record))
-      throw new Error("Changed retry history");
-  } else {
-    require("./lib/project-file").writeProjectTextAtomic(
-      root,
-      reservation,
-      JSON.stringify(record),
-      { replace: false, fileMode: 0o600, directoryMode: 0o700 }
-    );
+  const reservation = JSON.stringify({ targetHash, workerId, bindings, errors: [...errors] });
+  publish("reserved.json", reservation);
+  bindings.push({ path: dir + "reserved.json", sha256: digest(Buffer.from(reservation)) });
+  return {
+    prior,
+    finish(encoded) {
+      publish("3.json", encoded);
+      beforeSynthesis();
+      const corrected = inspect(3);
+      requireValid();
+      for (const findings of prior) requireRetention(findings, corrected);
+      publish("checked.json", JSON.stringify(bindings));
+    },
+  };
+}
+
+function retryDirectory(targetPath, workerId) {
+  if (!slug(workerId)) throw new Error("Invalid retry worker");
+  return targetPath.replace(/target\.json$/, "retry/" + workerId + "/");
+}
+
+// Match distinct signals even when several corrections extend the same subset.
+function requireRetention(prior, corrected) {
+  const same = require("node:util").isDeepStrictEqual;
+  const matches = new Map();
+  function assign(signal, seen) {
+    for (const candidate of corrected) {
+      if (
+        seen.has(candidate) ||
+        !same(candidate, { ...signal, id: candidate.id, evidence: candidate.evidence }) ||
+        !signal.evidence.every((old) => candidate.evidence.some((item) => same(item, old)))
+      )
+        continue;
+      seen.add(candidate);
+      if (!matches.has(candidate) || assign(matches.get(candidate), seen)) {
+        matches.set(candidate, signal);
+        return true;
+      }
+    }
+    return false;
   }
-  return record;
+  for (const signal of prior)
+    if (!assign(signal, new Set()))
+      throw new Error("Must retain prior finding and evidence " + signal.id);
+}
+
+function checkCorrection(root, targetFile, resultFile, charge, issues) {
+  const dir = retryDirectory(targetFile.relative, resultFile.value.worker_id);
+  if (
+    !["reserved.json", "3.json", "checked.json"].some((name) =>
+      fs.lstatSync(path.join(root, dir, name), { throwIfNoEntry: false })
+    )
+  )
+    return;
+  const checked = dir + "checked.json";
+  if (!charge(checked)) return;
+  const bindings = readJson(root, checked, "correction", issues)?.value;
+  if (
+    !Array.isArray(bindings) ||
+    bindings.length !== 7 ||
+    bindings[0]?.path !== dir + "1.json" ||
+    bindings[2]?.path !== dir + "2.json" ||
+    bindings[4]?.path !== dir + "reserved.json" ||
+    bindings[5]?.path !== dir + "3.json" ||
+    bindings[5]?.sha256 !== resultFile.sha256
+  )
+    throw new Error("Expected exact checked correction");
+  for (const item of bindings) {
+    if (!projectPath(item?.path) || !charge(item.path))
+      throw new Error("Invalid correction binding");
+    const bound = readJson(root, item.path, "correction", issues);
+    if (bound) validateBinding(item, bound, "correction", issues);
+  }
 }
 
 module.exports = {
-  evidenceRetry,
+  reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,
   buildCanonicalReport,

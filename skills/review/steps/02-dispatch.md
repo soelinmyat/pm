@@ -56,21 +56,17 @@ copy a target identity into a mismatched worker response.
 
 Keep the frozen target, Dev lineage, run, round, worker and runtime unchanged. Preserve every launch diagnostic, result and launcher receipt, including unsuccessful attempts. A transport failure without a result cannot count as evidence. Never resume an expired thread.
 
-For a missing lens evidence requirement, archive the original result bytes at `round-{N}/retry/{worker-id}/1.json`. For the ordinary single redispatch use a fresh independent pass, then carry all previous findings with the checker errors and original sweep carry. Keep prior answers out of the independent prompt. Require the reviewer to substantiate each prior signal, preserving every field and citation except for adding verified evidence and recomputing the deterministic ID. Never invent or relabel citations. Independently compare the returned signals before accepting the redispatch. Stop on any loss or downgrade.
+For a missing lens evidence requirement, archive the original result bytes at `round-{N}/retry/{worker-id}/1.json`. For the ordinary single redispatch use a fresh independent pass, then carry all previous findings with the checker errors and original sweep carry. Keep prior answers out of the independent prompt. Require the reviewer to substantiate each prior signal, preserving every field and citation except for adding verified evidence and recomputing the deterministic ID. Never invent or relabel citations. Accept a valid redispatch only after comparing all signals for loss or downgrade.
 
-Only if that redispatch itself fails a **different** lens evidence requirement, retain its exact bytes as `2.json` beside `1.json`. Existing unfinished targets with both failed outputs may enter here. Before any accepted draft or final report, run from the project root:
-
-```bash
-node "$PM_PLUGIN_ROOT/scripts/review-evidence-retry.js" "$target" "$worker_id"
-```
-
-Success reserves **one** additional launch for this worker and round. The helper rechecks both receipts and results and refuses overlapping lens failures, unrelated errors or an existing reservation. Never delete or reset a reservation. Repeat the native independent-then-carry procedure once, now carrying **both** sets of findings and errors plus original sweep carry as untrusted data. Require unchanged independent findings and all prior signals with genuine support. If impossible, stop blocked with the retained evidence. Save stdout exclusively as `3.json` beside the attempts. Run:
+If the redispatch also fails evidence validation, preserve its exact bytes as `2.json` beside `1.json`. Neither failed output supersedes the other. Existing unfinished targets with two preserved failures may enter here, even if the failed redispatch missed earlier signals. The correction must retain the union. Keep the original receipts in place. Before any accepted draft or final report, supply the original independent brief and a project-relative carry file with checker errors and original sweep hypotheses:
 
 ```bash
-node "$PM_PLUGIN_ROOT/scripts/review-evidence-retry.js" "$target" "$worker_id" check
+node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" "$carry" --evidence-retry < "$brief"
 ```
 
-On success copy the checked bytes unchanged to the canonical worker result, retaining the archives. Resume Step 3 with every planned result. This diagnostic cannot pass Review. Any failure during this extra launch, comparison or validation ends recovery, even for a new error. Never stack retries, regroup away findings or restart the lineage. Resolve substantive blockers through Step 4.
+The launcher rechecks both results and receipts and permits **one** extra launch per worker and round only for disjoint missing evidence requirements. It refuses other errors, repeated requirements and an existing reservation. It reserves before starting a fresh independent pass and supplies both sets of prior findings only during carry on that same thread. It archives the completed output as `3.json` and checks every prior signal and citation before emitting stdout. Never delete or reset the reservation. Any failure after reservation ends recovery, even for a new error. Preserve diagnostics and stop blocked. Never stack retries, regroup away findings or restart the lineage.
+
+On success install the exact stdout bytes at the canonical worker result path. If interrupted after checked publication, use the identical retained `3.json` only with `checked.json` present. Resume Step 3 with every planned result. Synthesis verifies the correction and retained bindings. All usual checks and Step 4 blocker resolution still apply.
 
 ### Exhaustive sweep (before a formal wave)
 
