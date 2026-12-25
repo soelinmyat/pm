@@ -499,3 +499,12 @@ test("oversized completed turn remains diagnostic only", () => {
     else assert.equal(observations[0].oversized, true);
   }
 });
+
+test("successor transport rejects impossible JSON-escaped native diffs", () => {
+  const { checkSuccessorTransport } = require("../scripts/review-codex");
+  const record = { allocation: [{ worker_id: "a" }], observations: [] };
+  assert.throws(
+    () => checkSuccessorTransport(Buffer.alloc(11 * 1024 * 1024, 1), record),
+    /transport budget/
+  );
+});

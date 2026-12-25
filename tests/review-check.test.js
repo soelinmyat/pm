@@ -1127,6 +1127,25 @@ test("rename anchors cannot swap current and old path sides", () => {
   assert.match(JSON.stringify(issues), /head anchors must use the frozen current path/);
 });
 
+test("inter-hunk configuration cannot turn unchanged context into cited changes", (t) => {
+  const { root } = makeFixture({ maxWorkers: 2, multiline: true });
+  t.after(() => {
+    for (const p of [root, root + "-origin.git"]) fs.rmSync(p, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(root, "src/example.js"), "start();\nconst stable = true;\nend();\n");
+  git(root, ["commit", "-am", "Changes around stable declaration"]);
+  git(root, ["config", "diff.interHunkContext", "100"]);
+  const target = buildReviewTarget({ root, maxWorkers: 2 });
+  const finding = validFinding("bug");
+  const anchor = finding.change_anchors[0];
+  anchor.line_start = anchor.line_end = 2;
+  finding.evidence.push({ kind: "source", ref: "src/example.js:2" });
+  finding.id = findingId(finding);
+  const issues = [];
+  validateSignal(root, finding, "reviewer-1", ["bug"], target, "finding", issues);
+  assert.match(JSON.stringify(issues), /does not intersect a head changed hunk/);
+});
+
 test("changed-hunk policy accepts a stable primary line only with a causal hunk anchor", () => {
   const fixture = makeFixture({ maxWorkers: 2, multiline: true });
   const target = fixture.target;
@@ -7855,3 +7874,345 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
     assert.match(JSON.stringify(generate(f, options).issues), /correction/);
   });
+
+test("incomplete native predecessor refuses ambiguous multiline corrections", (t) =>
+  exerciseIncomplete(t, true));
+test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) =>
+  exerciseIncomplete(t, false));
+test("incomplete native predecessor refuses computed key rewrites", (t) =>
+  exerciseIncomplete(t, false, true));
+function exerciseIncomplete(t, multiline, computed = false) {
+  const f = makeFixture({ maxWorkers: 2, additionalPaths: ["src/other.js"] });
+  const { root, targetPath } = f;
+  t.after(() => {
+    for (const p of [root, root + "-origin.git"]) fs.rmSync(p, { recursive: true, force: true });
+  });
+  const devSessionPath = ".pm/dev-sessions/example/session.json";
+  write(root, devSessionPath, createSession({ slug: "example", sourceDir: root }));
+  const opts = {
+    root,
+    devSessionPath,
+    outPath: targetPath,
+    runId: "review-test",
+    maxWorkers: 2,
+    profile: "codex-astra-63",
+  };
+  const source = path.join(root, "src/example.js");
+  const baseline = computed
+    ? 'obj[-1] = obj["foo"];\nb();\nc();\n\n'
+    : multiline
+      ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
+      : 'module.exports = { value: 2, text: "// text", re: /abc/gi }; b();\nb();\nc();\n\n';
+  fs.writeFileSync(source, baseline);
+  git(root, ["commit", "-am", "Multiline source"]);
+  const first = buildReviewTarget(opts);
+  const peer = validFinding("quality");
+  peer.file = peer.change_anchors[0].path = "src/other.js";
+  peer.change_anchors[0].affected_ref = peer.evidence[0].ref = "src/other.js:1";
+  peer.id = findingId(peer);
+  const signal = validFinding("bug");
+  signal.change_anchors[0].line_end = 4;
+  signal.evidence.push({ kind: "test", ref: "src/other.js:1" });
+  signal.change_anchors.push({ ...peer.change_anchors[0], affected_ref: "src/example.js:1" });
+  signal.id = findingId(signal);
+  write(root, targetPath, first);
+  const dir = path.dirname(targetPath);
+  const bin = path.join(root, ".pm/bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node
+const send=x=>console.log(JSON.stringify(x));
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,params}=JSON.parse(line), threadId=process.env.THREAD;
+ if(id===0)send({id,result:{}});
+ if(id===1)send({id,result:{thread:{id:threadId},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
+ if(id===2||id===3){
+ if(threadId.startsWith("next") && params.input[0].text.includes("retained observations")!==(id===3))process.exit(2);
+ if(threadId.startsWith("next") && process.env.BUG==="yes"){
+ for(const phrase of ["Changed wording.","Callers receive the wrong value."])if(params.input[0].text.includes(phrase)!==(id===3))process.exit(3);
+ }
+ const turnId=threadId+"-"+id;
+ send({id,result:{turn:{id:turnId,status:"inProgress"}}});
+ send({method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text:id===2?process.env.FIRST:process.env.FINAL}]}}});
+ }
+});
+`,
+    { mode: 0o755 }
+  );
+  write(root, ".pm/carry", ["review"]);
+  const run = (args, env = {}) =>
+    spawnSync(process.execPath, args, {
+      cwd: root,
+      input: "review",
+      encoding: "utf8",
+      env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, ...env },
+    });
+  const launch = (target, prefix) =>
+    target.allocation.map((w) => {
+      const id = w.worker_id,
+        initial = prefix === "first",
+        p = initial ? targetPath : targetPath.replace("round-1", "round-2");
+      const failed = initial && w.lenses.includes("bug");
+      const answer = (carry) =>
+        JSON.stringify({
+          verdicts: w.lenses.map((lens) => ({
+            lens,
+            outcome: initial && lens === (failed ? "bug" : "quality") ? "findings" : "clean",
+            summary: "Checked source",
+          })),
+          findings: failed
+            ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }]
+            : initial
+              ? [peer]
+              : [],
+        });
+      const res = run(
+        [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
+        {
+          THREAD: prefix + id,
+          BUG: w.lenses.includes("bug") ? "yes" : "no",
+          FIRST: answer(false),
+          FINAL: answer(true),
+        }
+      );
+      const result = path.dirname(p) + "/results/" + id + ".json";
+      fs.mkdirSync(path.dirname(path.join(root, result)), { recursive: true });
+      fs.writeFileSync(path.join(root, result), res.stdout);
+      fs.writeFileSync(path.join(root, path.dirname(p), id + ".err"), res.stderr);
+      if (failed) assert.match(res.stderr, /stage=carry/);
+      else assert.equal(res.status, 0, res.stderr);
+      return result;
+    });
+  launch(first, "first");
+  const pins = ".pm/first.sha256";
+  const names = fs
+    .readdirSync(path.join(root, dir), { recursive: true })
+    .map((n) => dir + "/" + n)
+    .filter((n) => fs.statSync(path.join(root, n)).isFile());
+  fs.writeFileSync(
+    path.join(root, pins),
+    names.map((n) => binding(root, n).sha256 + "  " + n).join("\n")
+  );
+  const checker = require.resolve("../scripts/review-check");
+  const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
+  assert.match(seal().stderr, /new correction/);
+  if (computed) {
+    for (const edit of [baseline.replace("-1", '"-1"'), baseline.replace('"foo"', '"f" + "oo"')]) {
+      fs.writeFileSync(source, edit);
+      git(root, ["commit", "-am", "Equivalent computed key"]);
+      assert.match(seal().stderr, /cited source range/);
+    }
+    return;
+  }
+  if (multiline) {
+    fs.writeFileSync(
+      source,
+      baseline.replace("value:", "value: /* unchanged */").replace("two", "three")
+    );
+    git(root, ["commit", "-am", "Uncited template edit"]);
+    assert.match(seal().stderr, /cited source range/);
+    return;
+  }
+  fs.writeFileSync(path.join(root, "src/other.js"), "module.exports = { value: 4 };\n");
+  git(root, ["commit", "-am", "Only peer source"]);
+  assert.match(seal().stderr, /cited source range/);
+  fs.writeFileSync(source, baseline.replace("c();", "d();"));
+  git(root, ["commit", "-am", "Uncited edit inside broad anchor"]);
+  assert.match(seal().stderr, /cited source range/);
+  fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
+  git(root, ["commit", "-am", "Adjacent insertion"]);
+  assert.match(seal().stderr, /cited source range/);
+  for (const text of [
+    'module.exports = { value: 2, text: "// text", re: /abc/gi };\nb();\nb(); c();\n',
+    'module.exports = { value: 2, text: "// text", re: /abc/gi }; b(); b(); c();\n// adjacent\n',
+    baseline.replace('"// text"', "`// text`"),
+    baseline.replace("module.exports", 'module["exports"]'),
+    baseline.replace("module.exports", "module[`exports`]"),
+    baseline.replace("/abc/gi", "/abc/ig"),
+    baseline.replace("value:", '"value":'),
+    baseline.replace("value: 2", "value: /* unchanged */ 2"),
+    baseline.replace(" };", ", };"),
+    baseline.replace("value: 2", "value: 2.0"),
+    baseline.replace("b();", "b()"),
+    baseline.replace("; b();", "; // adjacent\nb();"),
+  ]) {
+    fs.writeFileSync(source, text);
+    git(root, ["commit", "-am", "Reflow without substantive correction"]);
+    assert.match(seal().stderr, /cited source range/);
+  }
+  fs.writeFileSync(source, baseline.slice(0, -1));
+  git(root, ["commit", "-am", "Remove blank line"]);
+  assert.match(seal().stderr, /cited source range/);
+  fs.appendFileSync(source, "\n");
+  git(root, ["mv", "src/example.js", "src/moved.js"]);
+  git(root, ["commit", "-am", "Move unchanged source"]);
+  assert.match(seal().stderr, /cited source range/);
+  git(root, ["mv", "src/moved.js", "src/example.js"]);
+  fs.writeFileSync(source, baseline.replace("value: 2", 'value: "/* literal */ // text"'));
+  fs.writeFileSync(path.join(root, "src/app.css"), "body {}");
+  git(root, ["add", "src/app.css"]);
+  git(root, ["commit", "-am", "Adds design lens"]);
+  assert.match(seal().stderr, /allocation/);
+  git(root, ["rm", "src/app.css"]);
+  git(root, ["commit", "-am", "Correct export"]);
+  const receipt = path.join(
+    root,
+    names.find((n) => n.includes("/launcher/"))
+  );
+  const bytes = fs.readFileSync(receipt);
+  fs.unlinkSync(receipt);
+  assert.notEqual(seal().status, 0);
+  fs.writeFileSync(receipt, bytes);
+  const pending = path.join(
+    root,
+    dir,
+    "retry",
+    first.allocation.find((w) => w.lenses.includes("bug")).worker_id,
+    "reserved.json"
+  );
+  fs.writeFileSync(pending, "{}");
+  assert.match(seal().stderr, /Unexpected review artifact/);
+  fs.unlinkSync(pending);
+  const carry = path.join(
+    root,
+    names.find((n) => n.endsWith("/initial-carry.json"))
+  );
+  const saved = fs.readFileSync(carry);
+  const original = JSON.parse(saved);
+  const invalid = JSON.parse(original.text);
+  const clean = {
+    verdicts: invalid.verdicts.map((row) => ({ ...row, outcome: "clean" })),
+    findings: [],
+  };
+  fs.writeFileSync(carry, JSON.stringify({ ...original, text: JSON.stringify(clean) }));
+  assert.match(seal().stderr, /Missing independent finding/);
+  invalid.findings[0].decision_required = true;
+  fs.writeFileSync(carry, JSON.stringify({ ...original, text: JSON.stringify(invalid) }));
+  assert.match(seal().stderr, /decision/);
+  fs.writeFileSync(
+    carry,
+    JSON.stringify({ ...original, text: original.text + " ".repeat(2 * 1024 * 1024) })
+  );
+  assert.match(seal().stderr, /budget/);
+  fs.writeFileSync(carry, saved);
+  const session = JSON.parse(fs.readFileSync(path.join(root, devSessionPath)));
+  const prior = structuredClone(session);
+  prior.evidence.review = {
+    commit: first.source.commit,
+    records: [],
+    recorded_at: first.created_at,
+    recovery_history: [
+      {
+        attempt: 1,
+        round: 1,
+        run_id: "previous",
+        commit: first.source.commit,
+        outcome: "passed",
+        report: {
+          path: ".pm/dev-sessions/example/review/runs/previous/round-1/report.json",
+          sha256: "a".repeat(64),
+        },
+      },
+    ],
+  };
+  write(root, devSessionPath, prior);
+  assert.match(seal().stderr, /prior Dev Review/);
+  write(root, devSessionPath, session);
+  const canonical = ".pm/dev-sessions/example/review/report.json";
+  write(root, canonical, { outcome: "passed", run_id: "previous" });
+  assert.match(seal().stderr, /prior Dev Review/);
+  fs.unlinkSync(path.join(root, canonical));
+  const list = path.join(root, pins),
+    savedList = fs.readFileSync(list);
+  fs.appendFileSync(list, "\n" + binding(root, targetPath).sha256 + "  " + targetPath);
+  assert.match(seal().stderr, /evidence pins/);
+  fs.writeFileSync(list, savedList);
+  const priorReportPath = dir + "/report.json";
+  const report = path.join(root, priorReportPath);
+  const branch = git(root, ["branch", "--show-current"]).trim();
+  git(root, ["switch", "-c", "other-correction"]);
+  assert.match(seal().stderr, /branch/);
+  assert.equal(fs.existsSync(report), false);
+  git(root, ["switch", branch]);
+  const fixture = path.join(root, "src/fixture.txt");
+  fs.writeFileSync(fixture, Buffer.from([255, 10]));
+  git(root, ["add", "src/fixture.txt"]);
+  git(root, ["commit", "-m", "Non-UTF8 text"]);
+  assert.match(seal().stderr, /utf-8/i);
+  assert.equal(fs.existsSync(report), false);
+  git(root, ["rm", "src/fixture.txt"]);
+  git(root, ["commit", "-m", "Remove unsupported text"]);
+  const drift = path.join(root, ".pm/drift.cjs");
+  fs.writeFileSync(
+    drift,
+    `
+    const target = require(${JSON.stringify(require.resolve("../scripts/review-target"))});
+    const build = target.buildReviewTarget;
+    target.buildReviewTarget = (...args) => {
+      const result = build(...args);
+      if (process.env.DRIFT === "head")
+        require("node:child_process").execFileSync("git", ["commit","--allow-empty","-qm","Head drift"]);
+      else require("node:fs").appendFileSync(process.env.DRIFT, " ");
+      return result;
+    };
+  `
+  );
+  for (const change of [receipt, "head"]) {
+    const attempt = run(["--require", drift, checker, "--seal-incomplete", targetPath, pins], {
+      DRIFT: change,
+    });
+    assert.notEqual(attempt.status, 0, attempt.stdout);
+    assert.equal(fs.existsSync(report), false);
+    fs.writeFileSync(receipt, bytes);
+  }
+  const sealed = seal();
+  assert.equal(sealed.status, 0, sealed.stderr);
+  const tmp = path.join(root, dir, ".report.json.tmp-1234-0123456789ab");
+  const originalReport = fs.readFileSync(report);
+  fs.renameSync(report, tmp);
+  fs.appendFileSync(tmp, " ");
+  assert.notEqual(seal().status, 0);
+  assert.equal(fs.existsSync(report), false);
+  assert.equal(fs.statSync(tmp).size, originalReport.length + 1);
+  fs.writeFileSync(tmp, originalReport);
+  assert.equal(seal().status, 0);
+  assert.equal(fs.existsSync(tmp), false);
+  fs.writeFileSync(tmp, originalReport, { mode: 0o600 });
+  assert.notEqual(seal().status, 0);
+  assert.deepEqual(fs.readFileSync(tmp), originalReport);
+  fs.unlinkSync(tmp);
+  fs.linkSync(report, tmp);
+  const inode = fs.statSync(report).ino;
+  assert.equal(seal().status, 0);
+  assert.equal(fs.existsSync(tmp), false);
+  assert.equal(fs.statSync(report).ino, inode);
+  assert.deepEqual(fs.readFileSync(report), originalReport);
+  const record = JSON.parse(fs.readFileSync(path.join(root, priorReportPath)));
+  assert.equal(record.outcome, "blocked");
+  assert.equal(record.observations.length, 3);
+  assert.notEqual(seal().status, 0);
+  assert.notEqual(run([checker, "--from-report", "--report", priorReportPath]).status, 0);
+  const outPath = targetPath.replace("round-1", "round-2");
+  const build = () => buildReviewTarget({ ...opts, outPath, round: 2, priorReportPath });
+  fs.appendFileSync(receipt, " ");
+  assert.throws(build);
+  fs.writeFileSync(receipt, bytes);
+  const next = build();
+  write(root, outPath, next);
+  const resultPaths = launch(next, "next");
+  const check = () =>
+    checkReview({
+      root,
+      targetPath: outPath,
+      resultPaths,
+      reportPath: ".pm/dev-sessions/example/review/report.json",
+      writeReport: true,
+      verifyBrowser: false,
+    });
+  const checked = check();
+  assert.ok(checked.ok, JSON.stringify(checked.issues));
+  assert.equal(checked.report.outcome, "passed");
+  fs.appendFileSync(receipt, " ");
+  assert.equal(check().ok, false);
+}
