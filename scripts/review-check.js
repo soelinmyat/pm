@@ -3247,6 +3247,31 @@ function checkCorrection(
   }
 }
 
+// Parse the entire committed source to give regexes, templates and comments
+// their actual lexical context. Git counts LF, not JS line terminators.
+function correctionTokens(bytes, filename) {
+  if (bytes.length > MAX_JSON_BYTES || !require("node:buffer").isUtf8(bytes))
+    throw new Error("Correction requires bounded UTF-8 JavaScript");
+  const source = bytes.toString();
+  const acorn = require("acorn");
+  if (acorn.version !== "8.16.0") throw new Error("Install PM's locked Acorn dependency");
+  const lines = new Map();
+  let cursor = 0,
+    line = 1;
+  acorn.parse(source, {
+    ecmaVersion: "latest",
+    sourceType: filename.endsWith(".mjs") ? "module" : "script",
+    onToken(token) {
+      if (token.type === acorn.tokTypes.eof) return;
+      while (cursor < token.start) if (source[cursor++] === "\n") line++;
+      // JSON escapes embedded NULs. Delimit both ends for exact token boundaries.
+      const raw = JSON.stringify(source.slice(token.start, token.end));
+      lines.set(line, (lines.get(line) || "") + raw + "\0");
+    },
+  });
+  return lines;
+}
+
 // This record is only a predecessor. It cannot enter the result/report writer.
 function incompleteRecord(root, targetPath, correction, ledger) {
   const same = require("node:util").isDeepStrictEqual;
@@ -3439,10 +3464,9 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   if (
     !changedIndependent.some((finding) =>
       finding.change_anchors.some((anchor) => {
-        if (anchor.side !== "head") return false;
+        if (anchor.side !== "head" || !/\.[cm]?js$/.test(anchor.path)) return false;
         if (!changed.has(anchor.path)) {
           const args = trustedDiffArgs(
-            "-w",
             "--diff-filter=M",
             "--inter-hunk-context=0",
             "--ignore-blank-lines",
@@ -3454,17 +3478,15 @@ function incompleteRecord(root, targetPath, correction, ledger) {
             anchor.path
           );
           const hunks = parseHunks(git(root, ["--literal-pathspecs", ...args]));
-          // Git can split a whitespace reflow into separate replacement hunks.
-          // Compare the cited old lines against the whole corrected blob, so an
-          // adjacent addition cannot disguise retained text as a correction.
-          const content = (commit) => readFrozenBlob(root, t, commit, anchor.path).toString();
+          const content = (commit) =>
+            correctionTokens(readFrozenBlob(root, t, commit, anchor.path), anchor.path);
           changed.set(
             anchor.path,
             hunks.length
               ? {
                   hunks,
-                  before: content(old).split("\n"),
-                  after: content(correction).replace(/\s/g, ""),
+                  before: content(old),
+                  after: "\0" + [...content(correction).values()].join(""),
                 }
               : null
           );
@@ -3488,11 +3510,11 @@ function incompleteRecord(root, targetPath, correction, ledger) {
               !overlapsHunk(original.hunks, { side: "head", line_start: n, line_end: n })
             )
               continue;
-            const text = change.before[n - 1].replace(/\s/g, "");
+            const text = change.before.get(n);
             if (!text) continue;
             scanBudget -= change.after.length + text.length;
             if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
-            if (!change.after.includes(text)) return true;
+            if (!change.after.includes("\0" + text)) return true;
           }
           return false;
         });

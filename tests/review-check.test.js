@@ -7977,6 +7977,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   for (const text of [
     "module.exports = { value: 2 };\nb();\nb(); c();\n",
     "module.exports = { value: 2 }; b(); b(); c();\n// adjacent\n",
+    baseline.replace("value: 2", "value: /* unchanged */ 2"),
+    baseline.replace("; b();", "; // adjacent\nb();"),
   ]) {
     fs.writeFileSync(source, text);
     git(root, ["commit", "-am", "Reflow without substantive correction"]);
@@ -7990,7 +7992,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   git(root, ["commit", "-am", "Move unchanged source"]);
   assert.match(seal().stderr, /cited source range/);
   git(root, ["mv", "src/moved.js", "src/example.js"]);
-  fs.writeFileSync(source, "module.exports = { value: 3 };\n");
+  fs.writeFileSync(source, baseline.replace("value: 2", 'value: "/* literal */ // text"'));
   fs.writeFileSync(path.join(root, "src/app.css"), "body {}");
   git(root, ["add", "src/app.css"]);
   git(root, ["commit", "-am", "Adds design lens"]);
