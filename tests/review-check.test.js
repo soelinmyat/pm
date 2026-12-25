@@ -1127,8 +1127,11 @@ test("rename anchors cannot swap current and old path sides", () => {
   assert.match(JSON.stringify(issues), /head anchors must use the frozen current path/);
 });
 
-test("inter-hunk configuration cannot turn unchanged context into cited changes", () => {
+test("inter-hunk configuration cannot turn unchanged context into cited changes", (t) => {
   const { root } = makeFixture({ maxWorkers: 2, multiline: true });
+  t.after(() => {
+    for (const p of [root, root + "-origin.git"]) fs.rmSync(p, { recursive: true, force: true });
+  });
   fs.writeFileSync(path.join(root, "src/example.js"), "start();\nconst stable = true;\nend();\n");
   git(root, ["commit", "-am", "Changes around stable declaration"]);
   git(root, ["config", "diff.interHunkContext", "100"]);
@@ -8132,6 +8135,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   assert.match(seal().stderr, /branch/);
   assert.equal(fs.existsSync(report), false);
   git(root, ["switch", branch]);
+  const fixture = path.join(root, "src/fixture.txt");
+  fs.writeFileSync(fixture, Buffer.from([255, 10]));
+  git(root, ["add", "src/fixture.txt"]);
+  git(root, ["commit", "-m", "Non-UTF8 text"]);
+  assert.match(seal().stderr, /utf-8/i);
+  assert.equal(fs.existsSync(report), false);
+  git(root, ["rm", "src/fixture.txt"]);
+  git(root, ["commit", "-m", "Remove unsupported text"]);
   const drift = path.join(root, ".pm/drift.cjs");
   fs.writeFileSync(
     drift,

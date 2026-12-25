@@ -3673,6 +3673,12 @@ function sealIncomplete(root, targetPath, pins) {
   });
   if (!require("node:util").isDeepStrictEqual(preview.allocation, record.allocation))
     throw new Error("Changed successor allocation");
+  const diff = require("./lib/review-diff-identity").reviewDiffBytes(
+    root,
+    preview.source.base_commit + "..." + record.correction
+  );
+  if (digest(diff) !== preview.source.diff_sha256) throw new Error("Changed successor diff");
+  require("./review-codex").checkSuccessorTransport(diff, record);
   const body = JSON.stringify(record) + "\n";
   if (Buffer.byteLength(body) > MAX_JSON_BYTES)
     throw new Error("Predecessor exceeds report budget");

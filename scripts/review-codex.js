@@ -350,6 +350,19 @@ function decode(bytes) {
   if (!require("node:buffer").isUtf8(bytes)) throw new Error("Review input must be UTF-8");
   return bytes.toString();
 }
+// Reject known-impossible dispatches before committing an irreversible
+// predecessor. The real launcher still meters all traffic in both directions.
+function checkSuccessorTransport(diff, record) {
+  const encoded = JSON.stringify(decode(diff));
+  for (const worker of record.allocation) {
+    const charge = protocolBudget();
+    charge(encoded);
+    const observations = record.observations.filter((row) => row.worker_id === worker.worker_id);
+    if (observations.length) charge(JSON.stringify(JSON.stringify(observations)));
+    // Reserve framing, instructions and a minimal response.
+    charge(Buffer.alloc(8192));
+  }
+}
 async function main([targetPath, workerId, carryPath, ...extra]) {
   const { bytes } = readProjectInput(process.cwd(), targetPath, MAX_JSON_BYTES);
   const target = JSON.parse(decode(bytes));
@@ -482,7 +495,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     release();
   }
 }
-module.exports = { observe, launch, protocolBudget, RESPONSE_BYTES };
+module.exports = { observe, launch, protocolBudget, RESPONSE_BYTES, checkSuccessorTransport };
 if (require.main === module)
   main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
