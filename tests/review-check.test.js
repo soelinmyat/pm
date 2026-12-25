@@ -7856,7 +7856,11 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     assert.match(JSON.stringify(generate(f, options).issues), /correction/);
   });
 
-test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) => {
+test("incomplete native predecessor refuses ambiguous multiline corrections", (t) =>
+  exerciseIncomplete(t, true));
+test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) =>
+  exerciseIncomplete(t, false));
+function exerciseIncomplete(t, multiline) {
   const f = makeFixture({ maxWorkers: 2, additionalPaths: ["src/other.js"] });
   const { root, targetPath } = f;
   t.after(() => {
@@ -7873,7 +7877,9 @@ test("incomplete native predecessor requires authentic carry failure and a corre
     profile: "codex-astra-63",
   };
   const source = path.join(root, "src/example.js");
-  const baseline = "module.exports = { value: 2 }; b();\nb();\nc();\n\n";
+  const baseline = multiline
+    ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
+    : "module.exports = { value: 2 }; b();\nb();\nc();\n\n";
   fs.writeFileSync(source, baseline);
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
@@ -7965,6 +7971,15 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const checker = require.resolve("../scripts/review-check");
   const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
   assert.match(seal().stderr, /new correction/);
+  if (multiline) {
+    fs.writeFileSync(
+      source,
+      baseline.replace("value:", "value: /* unchanged */").replace("two", "three")
+    );
+    git(root, ["commit", "-am", "Uncited template edit"]);
+    assert.match(seal().stderr, /cited source range/);
+    return;
+  }
   fs.writeFileSync(path.join(root, "src/other.js"), "module.exports = { value: 4 };\n");
   git(root, ["commit", "-am", "Only peer source"]);
   assert.match(seal().stderr, /cited source range/);
@@ -7978,6 +7993,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     "module.exports = { value: 2 };\nb();\nb(); c();\n",
     "module.exports = { value: 2 }; b(); b(); c();\n// adjacent\n",
     baseline.replace("value: 2", "value: /* unchanged */ 2"),
+    baseline.replace("value: 2", "value: 2,"),
+    baseline.replace("value: 2", "value: 2.0"),
+    baseline.replace("b();", "b()"),
     baseline.replace("; b();", "; // adjacent\nb();"),
   ]) {
     fs.writeFileSync(source, text);
@@ -8097,4 +8115,4 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   assert.equal(checked.report.outcome, "passed");
   fs.appendFileSync(receipt, " ");
   assert.equal(check().ok, false);
-});
+}

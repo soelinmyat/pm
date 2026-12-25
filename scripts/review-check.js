@@ -3255,7 +3255,8 @@ function correctionTokens(bytes, filename) {
   const source = bytes.toString();
   const acorn = require("acorn");
   if (acorn.version !== "8.16.0") throw new Error("Install PM's locked Acorn dependency");
-  const lines = new Map();
+  const lines = new Map(),
+    ambiguous = new Set();
   let cursor = 0,
     line = 1;
   acorn.parse(source, {
@@ -3265,11 +3266,24 @@ function correctionTokens(bytes, filename) {
       if (token.type === acorn.tokTypes.eof) return;
       while (cursor < token.start) if (source[cursor++] === "\n") line++;
       // JSON escapes embedded NULs. Delimit both ends for exact token boundaries.
-      const raw = JSON.stringify(source.slice(token.start, token.end));
-      lines.set(line, (lines.get(line) || "") + raw + "\0");
+      const raw = source.slice(token.start, token.end);
+      const entry = lines.get(line) || { exact: "", significant: "" };
+      entry.exact += JSON.stringify(raw) + "\0";
+      // Require a second difference after discarding optional punctuation
+      // and normalizing equivalent spellings of identifiers and literals.
+      const label = token.type.label;
+      if (!(label.length === 1 && ",;(){}[]`".includes(label))) {
+        const atom = token.type === acorn.tokTypes.regexp ? raw : String(token.value ?? raw);
+        entry.significant += JSON.stringify([label, typeof token.value, atom]) + "\0";
+      }
+      lines.set(line, entry);
+      if (raw.includes("\n")) {
+        ambiguous.add(line);
+        while (cursor < token.end) if (source[cursor++] === "\n") ambiguous.add(++line);
+      }
     },
   });
-  return lines;
+  return { lines, ambiguous };
 }
 
 // This record is only a predecessor. It cannot enter the result/report writer.
@@ -3480,16 +3494,19 @@ function incompleteRecord(root, targetPath, correction, ledger) {
           const hunks = parseHunks(git(root, ["--literal-pathspecs", ...args]));
           const content = (commit) =>
             correctionTokens(readFrozenBlob(root, t, commit, anchor.path), anchor.path);
-          changed.set(
-            anchor.path,
-            hunks.length
-              ? {
-                  hunks,
-                  before: content(old),
-                  after: "\0" + [...content(correction).values()].join(""),
-                }
-              : null
-          );
+          if (!hunks.length) changed.set(anchor.path, null);
+          else {
+            const after = content(correction);
+            const stream = (key) =>
+              "\0" + [...after.lines.values()].map((row) => row[key]).join("");
+            changed.set(anchor.path, {
+              hunks,
+              before: content(old),
+              exact: stream("exact"),
+              significant: stream("significant"),
+              ambiguous: after.ambiguous,
+            });
+          }
         }
         const change = changed.get(anchor.path);
         if (!change) return false;
@@ -3503,6 +3520,9 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         );
         return change.hunks.some((hunk) => {
           if (!overlapsHunk([hunk], { ...anchor, side: "base" })) return false;
+          for (let line = hunk.new_start; line < hunk.new_start + hunk.new_count; line++) {
+            if (change.ambiguous.has(line)) return false;
+          }
           const end = Math.min(hunk.old_start + hunk.old_count - 1, anchor.line_end);
           for (let n = Math.max(hunk.old_start, anchor.line_start); n <= end; n++) {
             if (
@@ -3510,11 +3530,19 @@ function incompleteRecord(root, targetPath, correction, ledger) {
               !overlapsHunk(original.hunks, { side: "head", line_start: n, line_end: n })
             )
               continue;
-            const text = change.before.get(n);
-            if (!text) continue;
-            scanBudget -= change.after.length + text.length;
+            const text = change.before.lines.get(n);
+            if (!text?.significant || change.before.ambiguous.has(n)) continue;
+            scanBudget -=
+              change.exact.length +
+              change.significant.length +
+              text.exact.length +
+              text.significant.length;
             if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
-            if (!change.after.includes("\0" + text)) return true;
+            if (
+              !change.exact.includes("\0" + text.exact) &&
+              !change.significant.includes("\0" + text.significant)
+            )
+              return true;
           }
           return false;
         });
