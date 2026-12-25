@@ -417,6 +417,15 @@ for push_ref_line in "${push_ref_lines[@]}"; do
       exit 1
     fi
     rm -f "$checker_archive"
+    # Replay incomplete predecessors with the parser pinned by the pushed commit.
+    if git cat-file -e "$local_oid:package-lock.json" 2>/dev/null; then
+      if ! (git archive "$local_oid" package.json package-lock.json | tar -xf - -C "$checker_tmp") ||
+         ! (cd "$checker_tmp" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund); then
+        rm -rf "$checker_tmp"
+        echo "ERROR: locked gate dependency setup failed."
+        exit 1
+      fi
+    fi
     echo "Checking PM dev gates for $branch_name..."
     if ! node "$checker_tmp/scripts/dev-gate-check.js" \
       --manifest "$gate_manifest" \

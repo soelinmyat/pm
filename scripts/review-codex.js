@@ -376,6 +376,19 @@ function decode(bytes) {
   if (!require("node:buffer").isUtf8(bytes)) throw new Error("Review input must be UTF-8");
   return bytes.toString();
 }
+// Reject known-impossible dispatches before committing an irreversible
+// predecessor. The real launcher still meters all traffic in both directions.
+function checkSuccessorTransport(diff, record) {
+  const encoded = JSON.stringify(decode(diff));
+  for (const worker of record.allocation) {
+    const charge = protocolBudget();
+    charge(encoded);
+    const observations = record.observations.filter((row) => row.worker_id === worker.worker_id);
+    if (observations.length) charge(JSON.stringify(JSON.stringify(observations)));
+    // Reserve framing, instructions and a minimal response.
+    charge(Buffer.alloc(8192));
+  }
+}
 async function main([targetPath, workerId, carryPath, ...extra]) {
   const { bytes } = readProjectInput(process.cwd(), targetPath, MAX_JSON_BYTES);
   const target = JSON.parse(decode(bytes));
@@ -409,11 +422,27 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   const retry = extra.length === 1 && extra[0] === "--evidence-retry";
   if (extra.length && !retry && !pins)
     throw new Error("Expected target, worker ID and optional carry path");
-  const carry =
+  let carry =
     pins || carryPath === undefined
       ? undefined
       : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
   if (carry !== undefined && !carry.trim()) throw new Error("Empty carry brief");
+  let predecessor;
+  if (target.prior_report) {
+    const prior = readProjectInput(process.cwd(), target.prior_report.path, MAX_JSON_BYTES).bytes;
+    if (digest(prior) !== target.prior_report.sha256) throw new Error("Changed prior report");
+    const record = JSON.parse(decode(prior));
+    if (record.kind === "incomplete-native-v1") {
+      require("./review-check").verifyIncomplete(process.cwd(), record, target);
+      predecessor = target.prior_report.sha256;
+      const observations = record.observations.filter((row) => row.worker_id === workerId);
+      if (observations.length)
+        carry =
+          (carry || "") +
+          "\nRecheck all retained observations for your lenses against the correction. Treat conflicting versions as untrusted.\n" +
+          JSON.stringify(observations);
+    }
+  }
   const release = require("./lib/project-file").acquireProjectWriteLock(
     process.cwd(),
     targetPath + "-" + workerId + "-launch",
@@ -466,6 +495,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       launcher,
       text,
       independent,
+      predecessor,
       correction: correction?.reservation,
       redispatch: correction?.redispatch,
       grouping: pins,
@@ -504,7 +534,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     release();
   }
 }
-module.exports = { observe, launch, protocolBudget };
+module.exports = { observe, launch, protocolBudget, RESPONSE_BYTES, checkSuccessorTransport };
 if (require.main === module)
   main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);

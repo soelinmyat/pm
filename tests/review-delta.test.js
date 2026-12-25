@@ -800,6 +800,7 @@ test("a conflict resolution touching more than 500 paths is ineligible", () => {
     // Hundreds of new objects would otherwise start a background gc that is
     // still writing when the fixture is removed.
     repo.run("config", "gc.auto", "0");
+    repo.run("config", "maintenance.auto", "false");
     fs.mkdirSync(path.join(repo.dir, "tests"), { recursive: true });
     for (let index = 0; index < 501; index++)
       fs.writeFileSync(path.join(repo.dir, `tests/many-${index}.txt`), `${index}\n`);

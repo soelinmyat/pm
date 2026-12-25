@@ -181,8 +181,7 @@ function nativeFileLabelProbe(variant = "working", mutation = null, internalResu
   ${variant === "no-ring" ? "#upload-zone:focus-within{outline:none}" : ""}
   ${variant === "transparent-shadow" ? "#upload-zone:focus-within{outline:none;box-shadow:0 0 0 3px transparent}" : ""}
   ${variant === "shifted-label" ? "#upload-zone:focus-within{margin-left:1px}" : ""}
-  /* Only the pixel-drift probe needs a media-dependent shadow. The white-on-white control must have a white background in either OS theme. */
-  ${mutation === "pixels" ? "@media(prefers-color-scheme:dark){#upload-zone{box-shadow:0 0 0 4px #a028a0}}" : ""}
+  @media(prefers-color-scheme:dark){#upload-zone{box-shadow:0 0 0 4px ${variant === "background-ring" ? "white" : "#a028a0"}}}
   ${variant === "tiny-label" ? "#upload-zone{width:20px;height:10px}" : ""}
   ${variant === "offscreen" ? "#upload-zone{position:absolute;left:-2000px}" : ""}
   #upload-input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}

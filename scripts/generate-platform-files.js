@@ -314,6 +314,7 @@ The instructions below install PM for your user account. If you prefer a repo-lo
 Structured subprocess workers require PM's locked Node dependencies, including
 AJV for canonical result validation. In a source/vendor checkout, install them
 before dispatch with \`npm ci --include=dev --ignore-scripts --no-audit --no-fund\`.
+The same install supplies the locked Acorn parser for incomplete native Review recovery.
 Missing dependencies stop before worker execution. Codex dispatch retains a
 provider-compatible transport schema and the complete canonical schema; local
 validation still checks the decoded result, conditional rules, evidence and

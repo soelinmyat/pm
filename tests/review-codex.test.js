@@ -521,3 +521,12 @@ test("initial carry can only append distinct findings to the exact independent a
     /only verdicts/
   );
 });
+
+test("successor transport rejects impossible JSON-escaped native diffs", () => {
+  const { checkSuccessorTransport } = require("../scripts/review-codex");
+  const record = { allocation: [{ worker_id: "a" }], observations: [] };
+  assert.throws(
+    () => checkSuccessorTransport(Buffer.alloc(11 * 1024 * 1024, 1), record),
+    /transport budget/
+  );
+});

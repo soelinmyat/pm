@@ -144,16 +144,7 @@ function checkReview(options) {
     try {
       const input = readProjectInput(root, relative, MAX_JSON_BYTES);
       if (keep) loadedInputs.set(relative, input);
-      ledger.paths.add(relative);
-      ledger.bytes += input.bytes.length;
-      if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) {
-        add(
-          issues,
-          "history",
-          `retained Review package exceeds the ${MAX_REVIEW_HISTORY_BYTES}-byte aggregate resource budget`
-        );
-        return false;
-      }
+      chargeHistory(ledger, relative, input.bytes.length);
     } catch (error) {
       if (error.code !== "ENOENT") {
         add(issues, "history", error.message);
@@ -737,7 +728,8 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
       root,
       target.prior_report,
       "target.prior_report",
-      issues
+      issues,
+      options[REVIEW_HISTORY_LEDGER]
     );
     if (value) {
       let previousRecovery = null;
@@ -805,6 +797,15 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
     }
     if (value && object(value)) {
       try {
+        if (value.kind === "incomplete-native-v1") {
+          target[INCOMPLETE] = verifyIncomplete(
+            root,
+            value,
+            target,
+            options[REVIEW_HISTORY_LEDGER]
+          );
+          return;
+        }
         const prior = checkReview(
           expandFromReport({
             root,
@@ -843,7 +844,7 @@ function validateExactBinding(root, value, label, issues) {
   return file;
 }
 
-function validateExactJsonBinding(root, value, label, issues) {
+function validateExactJsonBinding(root, value, label, issues, ledger) {
   const file = validateExactBinding(root, value, label, issues);
   if (!file) return null;
   if (file.bytes.length > MAX_JSON_BYTES) {
@@ -851,6 +852,7 @@ function validateExactJsonBinding(root, value, label, issues) {
     return null;
   }
   try {
+    if (ledger) chargeHistory(ledger, file.relative, file.bytes.length);
     return JSON.parse(file.bytes.toString("utf8"));
   } catch (error) {
     add(issues, label, `invalid JSON: ${error.message}`);
@@ -1087,6 +1089,7 @@ function validateFrozenTarget(root, target, issues) {
   }
 }
 
+const INCOMPLETE = Symbol("incomplete");
 function checkLauncher(root, result, targetFile, threads, turns, charge, issues) {
   const receipt = result.launcher;
   const prefix = targetFile.relative.replace(/target\.json$/, "launcher/");
@@ -1099,6 +1102,16 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!charge(receipt.path)) return;
     const file = readJson(root, receipt.path, "launcher", issues);
     if (!file) throw new Error("Missing launcher evidence");
+    const retained = targetFile.value[INCOMPLETE];
+    if (
+      retained &&
+      ((retained.workers.has(result.worker_id) && !file.value.independent) ||
+        file.value.predecessor !== targetFile.value.prior_report.sha256 ||
+        retained.threads.has(file.value.launcher?.threadId) ||
+        retained.turns.has(file.value.launcher?.turnId) ||
+        retained.turns.has(file.value.independent?.launcher?.turnId))
+    )
+      throw new Error("Expected fresh independent predecessor check");
     closed(
       file.value,
       [
@@ -1110,6 +1123,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         "correction",
         "redispatch",
         "grouping",
+        ...(retained ? ["predecessor"] : []),
       ],
       "launcher observation",
       issues
@@ -1287,7 +1301,10 @@ function validateIndependentReview(
         require("node:util").isDeepStrictEqual(candidate, finding)
       );
       if (index === -1)
-        throw new Error("Consolidated answer must retain each independent finding unchanged");
+        throw Object.assign(
+          new Error("Consolidated answer must retain each independent finding unchanged"),
+          { code: "INDEPENDENT_RETENTION" }
+        );
       remaining.splice(index, 1);
     }
   }
@@ -1725,11 +1742,8 @@ function validateChangedLineRange(root, target, changed, end, label, issues) {
   }
 }
 
-function validateChangeAnchors(root, finding, target, label, issues) {
-  const anchors = finding.change_anchors;
-  if (!Array.isArray(anchors) || anchors.length < 1 || anchors.length > MAX_CHANGE_ANCHORS)
-    return add(issues, label, `must contain 1 through ${MAX_CHANGE_ANCHORS} causal anchors`);
-  const gitEvidence = (finding.evidence || [])
+function gitLocators(finding) {
+  return (finding.evidence || [])
     .filter(
       (item) =>
         object(item) &&
@@ -1738,6 +1752,13 @@ function validateChangeAnchors(root, finding, target, label, issues) {
     )
     .map((item) => ({ ref: item.ref, locator: parseGitLocator(item.ref) }))
     .filter((item) => item.locator);
+}
+
+function validateChangeAnchors(root, finding, target, label, issues) {
+  const anchors = finding.change_anchors;
+  if (!Array.isArray(anchors) || anchors.length < 1 || anchors.length > MAX_CHANGE_ANCHORS)
+    return add(issues, label, `must contain 1 through ${MAX_CHANGE_ANCHORS} causal anchors`);
+  const gitEvidence = gitLocators(finding);
   const primaryRefs = new Set([
     `${finding.file}:${finding.line_start}`,
     `${finding.file}:${finding.line_start}-${finding.line_end}`,
@@ -1814,11 +1835,7 @@ function validateChangeAnchors(root, finding, target, label, issues) {
       add(issues, at, "head and base anchors require a valid positive line range");
       continue;
     }
-    const intersects = change.hunks.some((hunk) => {
-      const start = anchor.side === "head" ? hunk.new_start : hunk.old_start;
-      const count = anchor.side === "head" ? hunk.new_count : hunk.old_count;
-      return count > 0 && anchor.line_start <= start + count - 1 && start <= anchor.line_end;
-    });
+    const intersects = overlapsHunk(change.hunks, anchor);
     if (!intersects)
       add(issues, at, `does not intersect a ${anchor.side} changed hunk in the frozen diff`);
     const evidenceOverlap = gitEvidence.some(
@@ -1845,6 +1862,25 @@ function parseGitLocator(value) {
   return { path: match[1], start, end };
 }
 
+function parseHunks(patch) {
+  const hunks = [];
+  const pattern = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
+  for (const match of patch.matchAll(pattern))
+    hunks.push({
+      old_start: Number(match[1]),
+      old_count: match[2] === undefined ? 1 : Number(match[2]),
+      new_start: Number(match[3]),
+      new_count: match[4] === undefined ? 1 : Number(match[4]),
+    });
+  return hunks;
+}
+function overlapsHunk(hunks, anchor) {
+  return hunks.some((hunk) => {
+    const start = anchor.side === "head" ? hunk.new_start : hunk.old_start;
+    const count = anchor.side === "head" ? hunk.new_count : hunk.old_count;
+    return count > 0 && anchor.line_start <= start + count - 1 && start <= anchor.line_end;
+  });
+}
 function frozenPathChange(root, target, changed) {
   let cache = target[CHANGE_HUNK_CACHE];
   if (!cache) {
@@ -1869,16 +1905,12 @@ function frozenPathChange(root, target, changed) {
   // anchor intersects a real changed hunk, so a driver or config that reshapes
   // it decides which claims a reviewer is allowed to make. `--unified=0` still
   // wins over the pinned diff.context.
-  const patch = git(root, trustedDiffArgs("--unified=0", "--no-color", ...common), "utf8");
-  const hunks = [];
-  const pattern = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
-  for (const match of patch.matchAll(pattern))
-    hunks.push({
-      old_start: Number(match[1]),
-      old_count: match[2] === undefined ? 1 : Number(match[2]),
-      new_start: Number(match[3]),
-      new_count: match[4] === undefined ? 1 : Number(match[4]),
-    });
+  const patch = git(
+    root,
+    trustedDiffArgs("--inter-hunk-context=0", "--unified=0", "--no-color", ...common),
+    "utf8"
+  );
+  const hunks = parseHunks(patch);
   const summary = git(root, trustedDiffArgs("--summary", ...common), "utf8").trim();
   const numstat = git(root, trustedDiffArgs("--numstat", ...common), "utf8").trim();
   const value = {
@@ -2767,6 +2799,12 @@ function expandFromReport(options) {
 
 function main(argv = process.argv.slice(2)) {
   try {
+    if (argv[0] === "--seal-incomplete") {
+      if (argv.length !== 3) throw new Error("Expected target and checksum list");
+      sealIncomplete(process.cwd(), argv[1], argv[2]);
+      process.stdout.write("Blocked predecessor sealed. No Review gate granted.\n");
+      return 0;
+    }
     const options = expandFromReport(parseArgs(argv));
     const result = checkReview(options);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -3168,7 +3206,17 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
   if (!carry) throw new Error("Evidence recovery requires carry");
   file.value = target;
   const { prior, bindings, reservation, errors } = retryHistory(root, file, workerId, retry);
-  publish(retry ? "reserved.json" : "redispatch.json", reservation);
+  const report = expectedReviewPath(evidenceRoot, target.review_round, "report", {
+    canonicalRoot,
+    outcome: "failed",
+  });
+  const release = projectFile.acquireProjectWriteLock(root, report);
+  try {
+    if (fs.existsSync(report)) throw new Error("Correction only before synthesis");
+    publish(retry ? "reserved.json" : "redispatch.json", reservation);
+  } finally {
+    release();
+  }
   return {
     prior,
     mode: [...errors],
@@ -3388,6 +3436,477 @@ function checkCorrection(
   return grouped;
 }
 
+// Parse the entire committed source to give regexes, templates and comments
+// their actual lexical context. Git counts LF, not JS line terminators.
+function correctionTokens(bytes, filename) {
+  if (bytes.length > MAX_JSON_BYTES || !require("node:buffer").isUtf8(bytes))
+    throw new Error("Correction requires bounded UTF-8 JavaScript");
+  const source = bytes.toString();
+  const acorn = require("acorn");
+  if (acorn.version !== "8.16.0") throw new Error("Install PM's locked Acorn dependency");
+  const lines = new Map(),
+    ambiguous = new Set();
+  let cursor = 0,
+    brackets = 0,
+    line = 1;
+  acorn.parse(source, {
+    ecmaVersion: "latest",
+    sourceType: filename.endsWith(".mjs") ? "module" : "script",
+    onToken(token) {
+      if (token.type === acorn.tokTypes.eof) return;
+      while (cursor < token.start) if (source[cursor++] === "\n") line++;
+      // Refuse bracketed expressions rather than evaluating computed keys.
+      if (token.type === acorn.tokTypes.bracketL) brackets++;
+      if (brackets) ambiguous.add(line);
+      if (token.type === acorn.tokTypes.bracketR) brackets--;
+      // JSON escapes embedded NULs. Delimit both ends for exact token boundaries.
+      const raw = source.slice(token.start, token.end);
+      const entry = lines.get(line) || { exact: "", values: [] };
+      entry.exact += JSON.stringify(raw) + "\0";
+      // Require loss of a decoded value, never just punctuation or order.
+      // Conflate equivalent spellings across identifiers and literal kinds.
+      if (
+        token.type.keyword ||
+        ["name", "string", "template", "num", "regexp"].includes(token.type.label)
+      ) {
+        const value =
+          token.type === acorn.tokTypes.regexp
+            ? "/" + token.value.pattern + "/" + [...token.value.flags].sort().join("")
+            : token.value;
+        if (value !== null && value !== undefined && value !== "") entry.values.push(String(value));
+      }
+      lines.set(line, entry);
+      if (raw.includes("\n")) {
+        ambiguous.add(line);
+        while (cursor < token.end) if (source[cursor++] === "\n") ambiguous.add(++line);
+      }
+    },
+  });
+  return { lines, ambiguous };
+}
+
+// This record is only a predecessor. It cannot enter the result/report writer.
+function incompleteRecord(root, targetPath, correction, ledger, sealing = false) {
+  const same = require("node:util").isDeepStrictEqual;
+  const issues = [];
+  function requireValid() {
+    if (issues.length) throw new Error(issues.map((x) => x.path + " " + x.message).join("; "));
+  }
+  const file = readJson(root, targetPath, "target", issues);
+  requireValid();
+  const t = file.value;
+  validateTarget(t, issues);
+  requireValid();
+  const { evidenceRoot } = reviewPathContext(targetPath, t.review_round, t.run_id);
+  const dir = evidenceRoot + "/round-1/";
+  if (
+    !t.dev_context ||
+    t.mode !== "full" ||
+    t.review_round !== 1 ||
+    targetPath !== dir + "target.json" ||
+    t.source.diff_format !== DIFF_FORMAT ||
+    t.recovery_policy !== RECOVERY_POLICY ||
+    !t.allocation.every((w) => isNativeProfile(w.profile))
+  )
+    throw new Error("Expected initial full native Dev round");
+  validateFrozenTarget(root, t, issues);
+  validateTargetBindings(root, t, evidenceRoot, { targetPath }, issues);
+  requireValid();
+  const old = t.source.commit;
+  if (old === correction || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(correction))
+    throw new Error("Requires a new correction commit");
+  git(root, ["merge-base", "--is-ancestor", old, correction]);
+  const files = {},
+    findings = [],
+    turns = new Set(),
+    threads = new Set();
+  ledger ??= { paths: new Set(), bytes: 0 };
+  function read(name, data = readProjectInput(root, name, MAX_JSON_BYTES).bytes) {
+    chargeHistory(ledger, name, data.length);
+    files[name] = digest(data);
+    return data;
+  }
+  read(targetPath, file.bytes);
+  if (t.upstream?.design_critique) read(t.upstream.design_critique.path);
+  const planned = new Map(t.allocation.map((w) => [w.worker_id, w]));
+  const peerSignals = [],
+    changedIndependent = [];
+  let failure;
+  for (const [id, w] of planned) {
+    const retry = retryDirectory(targetPath, id);
+    const paired = !!fs.lstatSync(path.join(root, retry + "initial-carry.json"), {
+      throwIfNoEntry: false,
+    });
+    const [first, last] = (paired ? ["independent", "carry"] : ["independent"]).map((k) => {
+      const obs = JSON.parse(read(retry + "initial-" + k + ".json"));
+      if (
+        !same(obs.target, binding(file)) ||
+        obs.workerId !== id ||
+        !validLauncher(obs.launcher, w.runtime)
+      )
+        throw new Error("Invalid observation binding");
+      if (
+        typeof obs.text !== "string" ||
+        Buffer.byteLength(JSON.stringify(obs.text)) >
+          require("./review-codex").RESPONSE_BYTES / (paired ? 2 : 1)
+      )
+        throw new Error("Observation exceeds response budget");
+      return { launcher: obs.launcher, text: obs.text };
+    });
+    const a = parseReviewMessage(first.text),
+      b = last && parseReviewMessage(last.text, a);
+    if (
+      paired &&
+      (first.launcher.threadId !== last.launcher.threadId ||
+        first.launcher.turnId === last.launcher.turnId)
+    )
+      throw new Error("Expected distinct turns on one thread");
+    for (const answer of [a, b].filter(Boolean)) {
+      validateIndependentReview(answer, w.lenses);
+      const ids = new Set();
+      for (const row of answer.findings) {
+        if (row.decision_required)
+          throw new Error("Unresolved decision requires separate authority");
+        if (ids.has(row.id)) throw new Error("Duplicate finding");
+        ids.add(row.id);
+        validateSignal(root, row, id, w.lenses, t, id, issues);
+        findings.push({
+          worker_id: id,
+          turn: answer === a ? "independent" : "carry",
+          finding: row,
+        });
+      }
+    }
+    requireValid();
+    const resultPath = dir + "results/" + id + ".json";
+    const bytes = read(resultPath);
+    const diagnostic = read(dir + id + ".err").toString();
+    if (!bytes.length) {
+      if (
+        failure ||
+        !paired ||
+        !/^Codex review protocol or stream failure: stage=carry stage_elapsed_ms=\d+ total_elapsed_ms=\d+$/.test(
+          diagnostic.trim()
+        ) ||
+        threads.has(first.launcher.threadId) ||
+        turns.has(first.launcher.turnId) ||
+        turns.has(last.launcher.turnId)
+      )
+        throw new Error("Invalid failed worker");
+      threads.add(first.launcher.threadId);
+      turns.add(first.launcher.turnId);
+      turns.add(last.launcher.turnId);
+      try {
+        validateIndependentReview(a, w.lenses, b.findings);
+      } catch (error) {
+        if (error.code !== "INDEPENDENT_RETENTION") throw error;
+        for (const original of a.findings) {
+          const counterpart = b.findings.find((row) => row.id === original.id);
+          if (!counterpart) throw new Error("Missing independent finding in carry");
+          if (!same(original, counterpart)) changedIndependent.push(original);
+        }
+        failure = { worker_id: id, error: error.code, count: b.findings.length };
+      }
+      if (!failure) throw new Error("No reproducible carry failure");
+      continue;
+    }
+    const result = { relative: resultPath, sha256: files[resultPath], value: JSON.parse(bytes) };
+    requireValid();
+    validateResult(
+      root,
+      result.value,
+      result,
+      t,
+      file,
+      planned,
+      new Set(),
+      peerSignals,
+      id,
+      issues
+    );
+    const receipt = checkLauncher(
+      root,
+      result.value,
+      file,
+      threads,
+      turns,
+      (name) => {
+        read(name);
+        return true;
+      },
+      issues
+    );
+    requireValid();
+    if (
+      result.value.worker_id !== id ||
+      receipt.redispatch ||
+      receipt.correction ||
+      !same(paired ? first : undefined, receipt.independent) ||
+      !same(last ?? first, { launcher: receipt.launcher, text: receipt.text }) ||
+      !read(retry + "1.json").equals(bytes) ||
+      !read(retry + "1.pending.json").equals(bytes) ||
+      read(retry + "1.pending.json.sha256").toString() !== result.sha256
+    )
+      throw new Error("Changed initial archive");
+    if (files[result.value.launcher.path] !== result.value.launcher.sha256)
+      throw new Error("Changed receipt");
+  }
+  if (!failure) throw new Error("Missing incomplete observation");
+  if (failure.count + peerSignals.length > MAX_FINDINGS_PER_ROUND)
+    throw new Error("Round exceeds finding budget");
+  checkSealInventory(root, dir, files, t, sealing);
+  let scanBudget = MAX_REVIEW_HISTORY_BYTES;
+  const changed = new Map();
+  if (
+    !changedIndependent.some((finding) =>
+      finding.change_anchors.some((anchor) => {
+        if (anchor.side !== "head" || !/\.[cm]?js$/.test(anchor.path)) return false;
+        if (!changed.has(anchor.path)) {
+          const args = trustedDiffArgs(
+            "--diff-filter=M",
+            "--inter-hunk-context=0",
+            "--ignore-blank-lines",
+            "--unified=0",
+            "--no-color",
+            old,
+            correction,
+            "--",
+            anchor.path
+          );
+          const hunks = parseHunks(git(root, ["--literal-pathspecs", ...args]));
+          const content = (commit) =>
+            correctionTokens(readFrozenBlob(root, t, commit, anchor.path), anchor.path);
+          if (!hunks.length) changed.set(anchor.path, null);
+          else {
+            const after = content(correction);
+            const rows = [...after.lines.values()];
+            changed.set(anchor.path, {
+              hunks,
+              before: content(old),
+              exact: "\0" + rows.map((row) => row.exact).join(""),
+              values: new Set(rows.flatMap((row) => row.values)),
+              ambiguous: after.ambiguous,
+            });
+          }
+        }
+        const change = changed.get(anchor.path);
+        if (!change) return false;
+        const citations = finding.evidence
+          .filter((item) => item.kind === "source")
+          .map((item) => parseGitLocator(item.ref))
+          .filter((loc) => loc?.path === anchor.path);
+        const original = frozenPathChange(
+          root,
+          t,
+          t.changed_files.find((row) => row.path === anchor.path)
+        );
+        return change.hunks.some((hunk) => {
+          if (!overlapsHunk([hunk], { ...anchor, side: "base" })) return false;
+          for (let line = hunk.old_start; line < hunk.old_start + hunk.old_count; line++) {
+            if (change.before.ambiguous.has(line)) return false;
+          }
+          for (let line = hunk.new_start; line < hunk.new_start + hunk.new_count; line++) {
+            if (change.ambiguous.has(line)) return false;
+          }
+          const end = Math.min(hunk.old_start + hunk.old_count - 1, anchor.line_end);
+          for (let n = Math.max(hunk.old_start, anchor.line_start); n <= end; n++) {
+            if (
+              !citations.some((loc) => loc.start <= n && n <= loc.end) ||
+              !overlapsHunk(original.hunks, { side: "head", line_start: n, line_end: n })
+            )
+              continue;
+            const text = change.before.lines.get(n);
+            if (!text?.values.length) continue;
+            scanBudget -= change.exact.length + text.exact.length;
+            if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
+            if (
+              !change.exact.includes("\0" + text.exact) &&
+              text.values.some((value) => !change.values.has(value))
+            )
+              return true;
+          }
+          return false;
+        });
+      })
+    )
+  )
+    throw new Error("Correction must change a cited source range");
+  return {
+    threads: [...threads],
+    turns: [...turns],
+    kind: "incomplete-native-v1",
+    outcome: "blocked",
+    run_id: t.run_id,
+    review_round: 1,
+    target: binding(file),
+    source: t.source,
+    dev_context: t.dev_context,
+    allocation: t.allocation,
+    correction,
+    failure,
+    files,
+    observations: findings,
+  };
+}
+
+function verifyIncomplete(root, record, next, ledger) {
+  const same = require("node:util").isDeepStrictEqual;
+  if (
+    next.review_round !== 2 ||
+    next.run_id !== record.run_id ||
+    next.mode !== "full" ||
+    !same(record.dev_context, next.dev_context) ||
+    !same(record.allocation, next.allocation) ||
+    next.prior_report.path !== record.target.path.replace(/target\.json$/, "report.json") ||
+    !same(record, incompleteRecord(root, record.target.path, next.source.commit, ledger))
+  )
+    throw new Error("Changed incomplete predecessor or successor");
+  return {
+    threads: new Set(record.threads),
+    turns: new Set(record.turns),
+    workers: new Set(record.observations.map((row) => row.worker_id)),
+  };
+}
+
+function checkSealInventory(root, dir, files, t, temporary) {
+  // Fail closed on any other attempt, reservation, pending output or synthesis.
+  function inventory(prefix, depth) {
+    for (const entry of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
+      const name = prefix + entry.name;
+      if (entry.isDirectory() && depth && Object.keys(files).some((k) => k.startsWith(name + "/")))
+        inventory(name + "/", depth - 1);
+      else if (
+        !entry.isFile() ||
+        !(
+          Object.hasOwn(files, name) ||
+          name === dir + "report.json" ||
+          (prefix === dir &&
+            (entry.name === temporary ||
+              (temporary === true &&
+                /^\.report\.json\.tmp-[1-9]\d*-[a-f0-9]{12}$/.test(entry.name)))) ||
+          t.allocation.some((w) => name === dir + w.worker_id + ".brief")
+        )
+      )
+        throw new Error("Unexpected review artifact " + name);
+    }
+  }
+  inventory(dir, 2);
+}
+
+function sealIncomplete(root, targetPath, pins) {
+  assertCleanWorktree(root);
+  const ledger = { paths: new Set(), bytes: 0 };
+  const record = incompleteRecord(
+    root,
+    targetPath,
+    git(root, ["rev-parse", "HEAD"]).trim(),
+    ledger,
+    true
+  );
+  const dir = path.posix.dirname(targetPath);
+  const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
+  const session = canonicalRoot.replace(/review$/, "session.json");
+  function checkDev() {
+    const review = path.join(root, canonicalRoot);
+    if (
+      fs.readdirSync(review).includes("report.json") ||
+      fs.readdirSync(path.join(review, "runs")).some((name) => name !== record.run_id) ||
+      fs
+        .readdirSync(path.dirname(path.join(root, dir)))
+        .some((name) => /^round-/.test(name) && name !== "round-1")
+    )
+      throw new Error("Cannot seal over prior Dev Review artifacts");
+    const live = require("./review-target").loadDevContext(root, session, {
+      firstReviewOnly: true,
+      expectedSlug: dir.split("/")[2],
+      expectedMode: "full",
+    });
+    if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
+      throw new Error("Changed Dev context");
+  }
+  checkDev();
+  const expected = Object.entries(record.files)
+    .map(([name, hash]) => hash + "  " + name)
+    .sort();
+  const pinBytes = readProjectInput(root, pins, MAX_JSON_BYTES).bytes;
+  const supplied = pinBytes.toString().trimEnd().split("\n").sort();
+  if (!require("node:util").isDeepStrictEqual(expected, supplied))
+    throw new Error("Missing or changed evidence pins");
+  // Check the corrected tree against the live base before irreversibly binding it.
+  const worker = record.allocation[0];
+  const preview = require("./review-target").buildReviewTarget({
+    root,
+    outPath: targetPath,
+    runId: record.run_id,
+    commit: record.correction,
+    devSessionPath: session,
+    maxWorkers: record.allocation.length,
+    remote: requireRemoteForBaseRef(root, record.source.base_ref),
+    profile: worker.profile,
+    model: worker.runtime.model,
+    effort: worker.runtime.effort,
+  });
+  if (!require("node:util").isDeepStrictEqual(preview.allocation, record.allocation))
+    throw new Error("Changed successor allocation");
+  const diff = require("./lib/review-diff-identity").reviewDiffBytes(
+    root,
+    preview.source.base_commit + "..." + record.correction
+  );
+  if (digest(diff) !== preview.source.diff_sha256) throw new Error("Changed successor diff");
+  require("./review-codex").checkSuccessorTransport(diff, record);
+  const body = JSON.stringify(record) + "\n";
+  if (Buffer.byteLength(body) > MAX_JSON_BYTES)
+    throw new Error("Predecessor exceeds report budget");
+  if (!require("node:util").isDeepStrictEqual(record, JSON.parse(body)))
+    throw new Error("Predecessor cannot round trip");
+  chargeHistory(ledger, dir + "/report.json", Buffer.byteLength(body));
+  chargeHistory(
+    ledger,
+    dir.replace(/round-1$/, "round-2") + "/target.json",
+    Buffer.byteLength(
+      JSON.stringify(
+        {
+          ...preview,
+          review_round: 2,
+          prior_report: { path: dir + "/report.json", sha256: digest(body) },
+        },
+        null,
+        2
+      ) + "\n"
+    )
+  );
+  require("./lib/project-atomic-write").publishExclusiveCli(
+    dir + "/report.json",
+    body,
+    (temporary) => {
+      // Repeat frozen validation after remote preview, including acceptance
+      // and external evidence bindings outside the worker inventory.
+      const fresh = incompleteRecord(root, targetPath, record.correction, undefined, temporary);
+      if (!require("node:util").isDeepStrictEqual(fresh, record))
+        throw new Error("Changed predecessor evidence");
+      checkDev();
+      assertCleanWorktree(root);
+      if (!readProjectInput(root, pins, MAX_JSON_BYTES).bytes.equals(pinBytes))
+        throw new Error("Changed evidence pins");
+      for (const [name, hash] of Object.entries(record.files))
+        if (digest(readProjectInput(root, name, MAX_JSON_BYTES).bytes) !== hash)
+          throw new Error("Changed seal evidence");
+      checkSealInventory(root, dir + "/", record.files, record, temporary);
+      if (git(root, ["rev-parse", "HEAD"]).trim() !== record.correction)
+        throw new Error("Changed correction HEAD");
+    }
+  );
+}
+
+function chargeHistory(ledger, name, length) {
+  if (ledger.paths.has(name)) return;
+  ledger.paths.add(name);
+  ledger.bytes += length;
+  if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES)
+    throw new Error(
+      `retained Review package exceeds the ${MAX_REVIEW_HISTORY_BYTES}-byte aggregate resource budget`
+    );
+}
 function retryCharge(root) {
   const seen = new Set();
   let remaining = MAX_REVIEW_HISTORY_BYTES;
@@ -3624,6 +4143,7 @@ function exhausted(root, dir) {
   );
 }
 module.exports = {
+  verifyIncomplete,
   reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,
