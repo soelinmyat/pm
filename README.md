@@ -108,6 +108,8 @@ A resolved web P0/P1 horizontal-overflow finding can be proven fixed when only a
 
 Controlled named popups can prove small open/closed or filtered-content changes through their native dialog bounds. The visibly asserted combobox must bind the dialog through its exact expanded controls ID; visible semantic content with exact counterpart absence for content transitions, keyboard focus where applicable, meaningful changed pixels and the existing pixel-support floor remain required. This checker-only comparison preserves native 1.14.46 and 1.14.47 evidence without accepting unknown producers.
 
+When a native round exceeds 24 findings, its one verified grouping may retain up to 48 signals in structured output. [Import completed grouping observations](skills/review/steps/02-dispatch.md#import-a-completed-grouping-after-count-rejection) to recover a count rejection without another reviewer launch. All findings still require normal resolution.
+
 Before synthesis, [Review dispatch](skills/review/steps/02-dispatch.md) permits one extra native correction when two completed attempts fail distinct lens evidence requirements. It preserves both attempts and requires a fresh independent review, verified carry of all findings and full validation.
 
 Review preserves finalized passing predecessors when a corrective full-review round was started before canonical projection. Every predecessor is revalidated with its frozen source and reviewer evidence; changed source still requires a complete fresh review. New Review and delta records hash full Git object IDs. Existing abbreviated hashes remain readable only when the complete trusted diff reproduces their exact original hash, without changing retained evidence.

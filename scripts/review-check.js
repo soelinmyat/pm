@@ -33,6 +33,7 @@ const {
   MAX_FINDING_RENDER_CHARS_PER_ROUND,
   MAX_FINDINGS_PER_REVIEWER,
   MAX_FINDINGS_PER_ROUND,
+  MAX_GROUPED_FINDINGS,
   MAX_HTML_BYTES,
   MAX_JSON_BYTES,
 } = require("./lib/review-limits");
@@ -196,6 +197,7 @@ function checkReview(options) {
     readJson(root, resultPath, `results[${index}]`, issues)
   );
   const signals = [];
+  let grouped = false;
   const seenWorkers = new Set();
   const turns = new Set(),
     threads = new Set();
@@ -215,7 +217,9 @@ function checkReview(options) {
       seenWorkers,
       signals,
       `results[${index}]`,
-      issues
+      issues,
+      receipt?.redispatch ? MAX_GROUPED_FINDINGS : MAX_FINDINGS_PER_REVIEWER,
+      MAX_GROUPED_FINDINGS
     );
     if (reviewRoot && object(resultFile.value) && slug(resultFile.value.worker_id)) {
       try {
@@ -223,7 +227,17 @@ function checkReview(options) {
           workerId: resultFile.value.worker_id,
         });
         if (receipt)
-          checkCorrection(root, targetFile, resultFile, receipt, threads, turns, charge, issues);
+          grouped =
+            checkCorrection(
+              root,
+              targetFile,
+              resultFile,
+              receipt,
+              threads,
+              turns,
+              charge,
+              issues
+            ) || grouped;
         if (resultFile.relative === expected.replace("/results/", "/clarifications/")) {
           const original = readJson(root, expected, `results[${index}].original`, issues);
           const clarified = structuredClone(resultFile.value);
@@ -248,6 +262,12 @@ function checkReview(options) {
       }
     }
   }
+  if (signals.length > MAX_FINDINGS_PER_ROUND && (!grouped || options.humanReportPath))
+    add(
+      issues,
+      "results",
+      `round must contain at most ${MAX_FINDINGS_PER_ROUND} findings without structured grouping`
+    );
   for (const workerId of planned.keys())
     if (!seenWorkers.has(workerId)) add(issues, "results", `missing planned reviewer ${workerId}`);
   if (resultFiles.filter(Boolean).length !== planned.size)
@@ -1075,7 +1095,16 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!file) throw new Error("Missing launcher evidence");
     closed(
       file.value,
-      ["target", "worker_id", "launcher", "text", "independent", "correction", "redispatch"],
+      [
+        "target",
+        "worker_id",
+        "launcher",
+        "text",
+        "independent",
+        "correction",
+        "redispatch",
+        "grouping",
+      ],
       "launcher observation",
       issues
     );
@@ -1101,8 +1130,32 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         turns.has(first.launcher.turnId)
       )
         throw new Error("Invalid independent launcher turn");
-      validateIndependentReview(parseReviewMessage(first.text), result.lenses, result.findings);
+      validateIndependentReview(
+        parseReviewMessage(first.text),
+        result.lenses,
+        result.findings,
+        Boolean(file.value.redispatch)
+      );
       turns.add(first.launcher.turnId);
+    }
+    if (Object.hasOwn(file.value, "grouping")) {
+      if (!file.value.redispatch || file.value.correction)
+        throw new Error("Expected grouping redispatch");
+      const recorded = groupingObservations(
+        root,
+        targetFile,
+        result.worker_id,
+        file.value.grouping,
+        charge
+      );
+      if (
+        !require("node:util").isDeepStrictEqual(recorded, {
+          independent: file.value.independent,
+          launcher,
+          text,
+        })
+      )
+        throw new Error("Changed grouping receipt");
     }
     const output = parseReviewMessage(text);
     if (
@@ -1128,7 +1181,9 @@ function validateResult(
   seenWorkers,
   signals,
   label,
-  issues
+  issues,
+  reviewerLimit = MAX_FINDINGS_PER_REVIEWER,
+  roundLimit = MAX_FINDINGS_PER_ROUND
 ) {
   if (!object(result)) return add(issues, label, "must be an object");
   closed(
@@ -1175,18 +1230,10 @@ function validateResult(
   validateRuntime(result.runtime, `${label}.runtime`, issues);
   if (!isRfc3339DateTime(result.checked_at)) add(issues, `${label}.checked_at`, "must be RFC 3339");
   if (!Array.isArray(result.findings)) return add(issues, `${label}.findings`, "must be an array");
-  if (result.findings.length > MAX_FINDINGS_PER_REVIEWER)
-    return add(
-      issues,
-      `${label}.findings`,
-      `must contain at most ${MAX_FINDINGS_PER_REVIEWER} findings`
-    );
-  if (signals.length + result.findings.length > MAX_FINDINGS_PER_ROUND)
-    return add(
-      issues,
-      `${label}.findings`,
-      `round must contain at most ${MAX_FINDINGS_PER_ROUND} findings`
-    );
+  if (result.findings.length > reviewerLimit)
+    return add(issues, `${label}.findings`, `must contain at most ${reviewerLimit} findings`);
+  if (signals.length + result.findings.length > roundLimit)
+    return add(issues, `${label}.findings`, `round must contain at most ${roundLimit} findings`);
   const ids = new Set();
   for (const [index, finding] of result.findings.entries()) {
     const at = `${label}.findings[${index}]`;
@@ -1209,11 +1256,19 @@ function validateResult(
   );
 }
 
-function validateIndependentReview({ verdicts, findings }, lenses, consolidated = null) {
+function validateIndependentReview(
+  { verdicts, findings },
+  lenses,
+  consolidated = null,
+  grouped = false
+) {
   if (findings.length > MAX_FINDINGS_PER_REVIEWER || verdicts.length !== lenses.length)
     throw new Error("Invalid independent review size");
   if (consolidated !== null) {
-    if (!Array.isArray(consolidated) || consolidated.length > MAX_FINDINGS_PER_REVIEWER)
+    if (
+      !Array.isArray(consolidated) ||
+      consolidated.length > (grouped ? MAX_GROUPED_FINDINGS : MAX_FINDINGS_PER_REVIEWER)
+    )
       throw new Error("Invalid consolidated findings");
     const remaining = [...consolidated];
     for (const finding of findings) {
@@ -1314,7 +1369,7 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
       if (
         !Array.isArray(agreement.finding_ids) ||
         !agreement.finding_ids.length ||
-        agreement.finding_ids.length > MAX_FINDINGS_PER_ROUND ||
+        agreement.finding_ids.length > MAX_GROUPED_FINDINGS ||
         !agreement.finding_ids.includes(finding.id) ||
         new Set(agreement.finding_ids).size !== agreement.finding_ids.length ||
         agreement.finding_ids.some((id) => typeof id !== "string" || !/^rv-[a-f0-9]{20}$/.test(id))
@@ -2100,7 +2155,7 @@ function validateAdjudication(
     return [];
   }
   const decisionCount = merged.findings.filter((finding) => finding.decision_required).length;
-  if (value.verdicts.length > Math.min(decisionCount, MAX_FINDINGS_PER_ROUND)) {
+  if (value.verdicts.length > Math.min(decisionCount, MAX_GROUPED_FINDINGS)) {
     add(
       issues,
       "adjudication.verdicts",
@@ -2839,8 +2894,38 @@ function normalizeText(value) {
   return String(value).replace(/\s+/g, " ").trim();
 }
 
+// Only completed turns from the already reserved grouping may be imported.
+// Reopen the same two hash-bound observations on every report recheck.
+function groupingObservations(root, file, workerId, pins, charge) {
+  if (!Array.isArray(pins) || pins.length !== 2)
+    throw new Error("Supply both original observation SHA-256 values");
+  const dir = retryDirectory(file.relative, workerId);
+  const [independent, carry] = ["independent", "carry"].map((turn, i) => {
+    const name = dir + "redispatch-" + turn + ".json";
+    if (!charge(name)) throw new Error("Grouping exceeds history budget");
+    const { bytes } = readProjectInput(root, name, MAX_JSON_BYTES);
+    if (digest(bytes) !== pins[i] || !require("node:buffer").isUtf8(bytes))
+      throw new Error("Changed grouping observation");
+    const record = JSON.parse(bytes);
+    const { launcher, text } = record;
+    if (
+      typeof text !== "string" ||
+      Buffer.byteLength(JSON.stringify(text)) > (MAX_JSON_BYTES - 8192) / 2 ||
+      !require("node:util").isDeepStrictEqual(record, {
+        target: binding(file),
+        workerId,
+        launcher,
+        text,
+      })
+    )
+      throw new Error("Invalid grouping observation");
+    return { launcher, text };
+  });
+  return { independent, ...carry };
+}
+
 // A reservation survives launcher failure. Only this call can publish the checked digest.
-function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, carry) {
+function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, carry, pins) {
   const dir = retryDirectory(targetPath, workerId);
   const initial = !retry && !fs.lstatSync(dir + "1.json", { throwIfNoEntry: false });
   const root = process.cwd(),
@@ -2981,6 +3066,80 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     return output;
   }
   if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
+  if (pins) {
+    if (initial || retry || fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
+      throw new Error("Expected unfinished grouping");
+    file.value = target;
+    const threads = new Set(),
+      turns = new Set(),
+      charge = retryCharge(root);
+    const history = retryHistory(root, file, workerId, false, threads, turns, charge, true, true);
+    if (
+      !history.errors.has("overflow") ||
+      history.archive("redispatch").bytes.toString() !== history.reservation
+    )
+      throw new Error("Expected unchanged grouping reservation");
+    for (const original of history.bindings) {
+      const path = original.path.replace(/retry\/([^/]+)\/[123]\.json$/, "results/$1.json");
+      if (!charge(path) || readJson(root, path, "original", issues)?.sha256 !== original.sha256)
+        throw new Error("Missing or changed original grouping result");
+    }
+    const observation = groupingObservations(root, file, workerId, pins, charge);
+    const { independent, launcher, text } = observation;
+    for (const turn of [independent.launcher, launcher]) {
+      if (
+        !validLauncher(turn, worker.runtime) ||
+        threads.has(turn.threadId) ||
+        turns.has(turn.turnId)
+      )
+        throw new Error("Invalid grouping launcher");
+      turns.add(turn.turnId);
+    }
+    if (independent.launcher.threadId !== launcher.threadId)
+      throw new Error("Grouping thread mismatch");
+    const answer = parseReviewMessage(text);
+    validateIndependentReview(
+      parseReviewMessage(independent.text),
+      worker.lenses,
+      answer.findings,
+      true
+    );
+    if (answer.findings.length + history.peerCount > MAX_GROUPED_FINDINGS)
+      throw new Error("Structured grouping exceeds round limit");
+    const validation = {
+      ...worker,
+      ...answer,
+      schema_version: 1,
+      run_id: target.run_id,
+      review_round: target.review_round,
+      target: binding(file),
+      source: target.source,
+      checked_at: new Date().toISOString(),
+    };
+    delete validation.independent;
+    validateResult(
+      root,
+      validation,
+      file,
+      target,
+      file,
+      new Map([[workerId, worker]]),
+      new Set(),
+      [],
+      "grouping",
+      issues,
+      MAX_GROUPED_FINDINGS,
+      MAX_GROUPED_FINDINGS
+    );
+    requireValid();
+    if (unmatchedSignals(history.prior[0], answer.findings, false, new Map(), true).length)
+      throw new Error("Grouping lost prior signals");
+    return {
+      observed: { ...observation, ...answer },
+      redispatch: history.bindings[0],
+      finish: finishOrdinary,
+    };
+  }
   if (!retry && fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
     return { retained: finishOrdinary() };
   if (!retry && fs.lstatSync(dir + "redispatch.json", { throwIfNoEntry: false }))
@@ -3191,6 +3350,9 @@ function checkCorrection(
       issues
     );
   }
+  const grouped = history.errors.has("overflow");
+  if (!grouped && (receipt.grouping || result.findings.length > MAX_FINDINGS_PER_REVIEWER))
+    throw new Error("Expected reserved overflow grouping");
   for (const prior of history.prior) {
     if (
       unmatchedSignals(
@@ -3203,6 +3365,7 @@ function checkCorrection(
     )
       throw new Error("Must retain all prior signals and valid evidence");
   }
+  return grouped;
 }
 
 function retryCharge(root) {
@@ -3225,7 +3388,8 @@ function retryHistory(
   threads = new Set(),
   turns = new Set(),
   charge = retryCharge(root),
-  allowGrouping = true
+  allowGrouping = true,
+  importing = false
 ) {
   const target = file.value,
     targetHash = file.sha256,
@@ -3258,6 +3422,7 @@ function retryHistory(
     )
       throw new Error("Invalid redispatch history");
   }
+  let peerCount = 0;
   const errors = new Set(),
     malformed = new Map(),
     prior = [],
@@ -3318,8 +3483,8 @@ function retryHistory(
       if (retry || !allowGrouping) throw new Error("Expected failed evidence validation");
       // Step 8 allows one largest-result grouping, never an evidence correction.
       let count = findings.length;
-      const seenThreads = new Set(),
-        seenTurns = new Set();
+      const seenThreads = importing ? threads : new Set(),
+        seenTurns = importing ? turns : new Set();
       for (const peer of target.allocation) {
         if (peer.worker_id === workerId) continue;
         const peerDir = retryDirectory(file.relative, peer.worker_id);
@@ -3378,6 +3543,7 @@ function retryHistory(
       }
       if (count <= MAX_FINDINGS_PER_ROUND)
         throw new Error("Expected failed evidence validation or round overflow");
+      if (importing) peerCount = count - findings.length;
       errors.add("overflow");
     }
     const current = new Set();
@@ -3420,6 +3586,7 @@ function retryHistory(
   const reservation = JSON.stringify(reservationData());
   return {
     prior,
+    peerCount,
     bindings,
     reservation,
     archive,
