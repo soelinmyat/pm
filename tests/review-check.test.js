@@ -7876,7 +7876,9 @@ test("incomplete native predecessor refuses ambiguous multiline corrections", (t
   exerciseIncomplete(t, true));
 test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) =>
   exerciseIncomplete(t, false));
-function exerciseIncomplete(t, multiline) {
+test("incomplete native predecessor refuses computed key rewrites", (t) =>
+  exerciseIncomplete(t, false, true));
+function exerciseIncomplete(t, multiline, computed = false) {
   const f = makeFixture({ maxWorkers: 2, additionalPaths: ["src/other.js"] });
   const { root, targetPath } = f;
   t.after(() => {
@@ -7893,9 +7895,11 @@ function exerciseIncomplete(t, multiline) {
     profile: "codex-astra-63",
   };
   const source = path.join(root, "src/example.js");
-  const baseline = multiline
-    ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
-    : 'module.exports = { value: 2, text: "// text", re: /abc/gi }; b();\nb();\nc();\n\n';
+  const baseline = computed
+    ? 'obj[-1] = obj["foo"];\nb();\nc();\n\n'
+    : multiline
+      ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
+      : 'module.exports = { value: 2, text: "// text", re: /abc/gi }; b();\nb();\nc();\n\n';
   fs.writeFileSync(source, baseline);
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
@@ -7987,6 +7991,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const checker = require.resolve("../scripts/review-check");
   const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
   assert.match(seal().stderr, /new correction/);
+  if (computed) {
+    for (const edit of [baseline.replace("-1", '"-1"'), baseline.replace('"foo"', '"f" + "oo"')]) {
+      fs.writeFileSync(source, edit);
+      git(root, ["commit", "-am", "Equivalent computed key"]);
+      assert.match(seal().stderr, /cited source range/);
+    }
+    return;
+  }
   if (multiline) {
     fs.writeFileSync(
       source,

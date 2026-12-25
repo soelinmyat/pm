@@ -3262,6 +3262,7 @@ function correctionTokens(bytes, filename) {
   const lines = new Map(),
     ambiguous = new Set();
   let cursor = 0,
+    brackets = 0,
     line = 1;
   acorn.parse(source, {
     ecmaVersion: "latest",
@@ -3269,6 +3270,10 @@ function correctionTokens(bytes, filename) {
     onToken(token) {
       if (token.type === acorn.tokTypes.eof) return;
       while (cursor < token.start) if (source[cursor++] === "\n") line++;
+      // Refuse bracketed expressions rather than evaluating computed keys.
+      if (token.type === acorn.tokTypes.bracketL) brackets++;
+      if (brackets) ambiguous.add(line);
+      if (token.type === acorn.tokTypes.bracketR) brackets--;
       // JSON escapes embedded NULs. Delimit both ends for exact token boundaries.
       const raw = source.slice(token.start, token.end);
       const entry = lines.get(line) || { exact: "", values: [] };
@@ -3528,6 +3533,9 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         );
         return change.hunks.some((hunk) => {
           if (!overlapsHunk([hunk], { ...anchor, side: "base" })) return false;
+          for (let line = hunk.old_start; line < hunk.old_start + hunk.old_count; line++) {
+            if (change.before.ambiguous.has(line)) return false;
+          }
           for (let line = hunk.new_start; line < hunk.new_start + hunk.new_count; line++) {
             if (change.ambiguous.has(line)) return false;
           }
@@ -3539,7 +3547,7 @@ function incompleteRecord(root, targetPath, correction, ledger) {
             )
               continue;
             const text = change.before.lines.get(n);
-            if (!text?.values.length || change.before.ambiguous.has(n)) continue;
+            if (!text?.values.length) continue;
             scanBudget -= change.exact.length + text.exact.length;
             if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
             if (
