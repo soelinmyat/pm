@@ -500,11 +500,54 @@ test("oversized completed turn remains diagnostic only", () => {
   }
 });
 
+test("initial carry can only append distinct findings to the exact independent answer", () => {
+  const { parseReviewMessage } = require("../scripts/lib/review-profiles");
+  const first = { findings: [{ id: "one", rule: "r", impact: "two words", severity: "high" }] };
+  const delta = (rows) => JSON.stringify({ verdicts: [], additional_findings: rows });
+  assert.deepEqual(parseReviewMessage(delta([]), first).findings, first.findings);
+  assert.throws(() => parseReviewMessage(delta([])), /only verdicts/);
+  for (const row of [
+    { ...first.findings[0], impact: "words" },
+    {
+      ...first.findings[0],
+      id: "two",
+      severity: "low",
+      evidence: [{ kind: "source", ref: "x:1" }],
+    },
+  ])
+    assert.throws(() => parseReviewMessage(delta([row]), first), /Conflicting/);
+  assert.throws(
+    () => parseReviewMessage('{"verdicts":[],"additional_findings":[],"findings":[]}', first),
+    /only verdicts/
+  );
+});
+
 test("successor transport rejects impossible JSON-escaped native diffs", () => {
   const { checkSuccessorTransport } = require("../scripts/review-codex");
   const record = { allocation: [{ worker_id: "a" }], observations: [] };
   assert.throws(
     () => checkSuccessorTransport(Buffer.alloc(11 * 1024 * 1024, 1), record),
     /transport budget/
+  );
+});
+
+test("duplicate JSON keys cannot hide independent findings or carry additions", () => {
+  const { parseReviewMessage } = require("../scripts/lib/review-profiles");
+  const independent = { findings: [] };
+  for (const key of ["findings", "additional_findings"]) {
+    const raw = JSON.stringify({ verdicts: [], [key]: [{ id: "signal" }] });
+    assert.throws(
+      () => parseReviewMessage(raw.slice(0, -1) + ',"' + key + '":[]}', independent),
+      /Duplicate/
+    );
+  }
+  assert.throws(
+    () => parseReviewMessage(String.raw`{"verdicts":[],"findings":[{"id":"a","\u0069d":"b"}]}`),
+    /Duplicate/
+  );
+  assert.doesNotThrow(() =>
+    parseReviewMessage(
+      JSON.stringify({ verdicts: [], findings: [{ issue: '":' }, { issue: ":\\" }] })
+    )
   );
 });

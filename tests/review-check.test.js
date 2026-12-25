@@ -7228,6 +7228,8 @@ for (const scenario of [
   "downgraded",
   "ordinary",
   "consolidation",
+  "unsupported-delta-consolidation",
+  "delta-consolidation",
   "initial-consolidation",
   "late-draft",
   "initial-lookup",
@@ -7365,6 +7367,8 @@ for (const scenario of [
         "current",
         "mixed",
         "accepted",
+        "unsupported-delta-consolidation",
+        "delta-consolidation",
         "initial-consolidation",
         "late-target",
         "initial-lookup",
@@ -7399,6 +7403,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 `,
       { mode: 0o755 }
     );
+    const delta = scenario.endsWith("delta-consolidation");
     const run = (findings = [], ordinary = scenario === "ordinary", selected = worker) =>
       spawnSync(
         process.execPath,
@@ -7438,14 +7443,44 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             FINAL: JSON.stringify({
               verdicts: original.verdicts.map((v) => ({
                 ...v,
-                outcome: findings.some((x) => x.category === v.lens) ? "findings" : "clean",
+                outcome:
+                  findings.some((x) => x.category === v.lens) || (delta && v.lens === "bug")
+                    ? "findings"
+                    : "clean",
               })),
-              findings,
+              [delta ? "additional_findings" : "findings"]: findings,
             }),
           },
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (delta) {
+      const extra = uniqueFindings("quality", 1)[0];
+      if (scenario === "unsupported-delta-consolidation") {
+        extra.evidence[0].ref = "src/missing.js:1";
+        extra.id = findingId(extra);
+      }
+      const launch = run([extra], "initial");
+      assert.equal(launch.status, 0, launch.stderr);
+      const result = JSON.parse(launch.stdout);
+      assert.deepEqual(result.findings, [validFinding("bug"), extra]);
+      const receipt = JSON.parse(fs.readFileSync(path.join(f.root, result.launcher.path)));
+      assert.deepEqual(JSON.parse(receipt.text).additional_findings, [extra]);
+      write(f.root, f.resultPaths[0], result);
+      const checked = generate(f, {
+        reportStage: "draft",
+        reportPath: dir + "/draft-report.json",
+        htmlPath: dir + "/draft-report.html",
+      });
+      if (scenario === "unsupported-delta-consolidation") {
+        assert.equal(checked.ok, false);
+        assert.match(JSON.stringify(checked.issues), /evidence/);
+        return;
+      }
+      assert.ok(checked.ok, JSON.stringify(checked.issues));
+      assert.equal(checked.report.blockers.length, 2);
+      return;
+    }
     if (scenario === "initial-consolidation") {
       const failed = run([quality], "initial");
       assert.notEqual(failed.status, 0);
@@ -7875,6 +7910,210 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     assert.match(JSON.stringify(generate(f, options).issues), /correction/);
   });
 
+test("reserved grouping imports 4+3+21 and four independent additions without another turn", (t) => {
+  const f = makeFixture({ maxWorkers: 3 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(f.root, name)));
+  const dir = path.dirname(f.targetPath);
+  for (const worker of f.target.allocation) {
+    worker.profile = "codex-astra-floor";
+    Object.assign(worker.runtime, { model: "gpt-6.3-astra", effort: "medium" });
+  }
+  write(f.root, f.targetPath, f.target);
+  const target = binding(f.root, f.targetPath);
+  const archives = [];
+  const launcher = (turnId, threadId = turnId) => ({
+    threadId,
+    turnId,
+    modelProvider: "openai",
+    model: "gpt-6.3-astra",
+    reasoningEffort: "medium",
+    status: "completed",
+  });
+  const make = (i, count, prefix) => {
+    const { lenses } = f.target.allocation[i];
+    const findings = uniqueFindings(lenses[0], count, prefix);
+    for (const [n, signal] of findings.entries()) {
+      if (lenses[0] === "reuse")
+        signal.evidence.push({
+          kind: "source",
+          ref: "skills/dev/references/model-profiles.json:1",
+        });
+      if (i === 2 || n >= 3) signal.severity = "medium";
+      signal.id = findingId(signal);
+    }
+    const verdicts = read(f.resultPaths[i]).verdicts.map((v, n) => ({
+      ...v,
+      outcome: n ? "clean" : "findings",
+    }));
+    return { findings, verdicts };
+  };
+  for (const [i, count] of [4, 3, 21].entries()) {
+    const worker = f.target.allocation[i],
+      name = f.resultPaths[i],
+      message = make(i, count, "original" + i);
+    const receipt = dir + "/launcher/first-" + i + ".json";
+    write(f.root, receipt, {
+      target,
+      worker_id: worker.worker_id,
+      launcher: launcher("first-" + i),
+      text: JSON.stringify(message),
+    });
+    const result = {
+      ...read(name),
+      ...worker,
+      target,
+      ...message,
+      launcher: binding(f.root, receipt),
+    };
+    delete result.independent;
+    write(f.root, name, result);
+    const archive = dir + "/retry/" + worker.worker_id + "/1.json";
+    write(f.root, archive, result);
+    archives.push(binding(f.root, archive));
+  }
+  const check = () =>
+    checkReview({
+      root: f.root,
+      targetPath: f.targetPath,
+      resultPaths: f.resultPaths,
+      writeReport: true,
+      reportStage: "draft",
+      reportPath: dir + "/draft-report.json",
+    });
+  assert.match(JSON.stringify(check().issues), /round must contain at most 24/);
+  const workerId = f.target.allocation[2].worker_id;
+  const base = dir + "/retry/" + workerId + "/";
+  const reservation = {
+    targetHash: target.sha256,
+    workerId,
+    bindings: [archives[2], archives[0], archives[1]],
+    errors: ["overflow"],
+  };
+  fs.writeFileSync(path.join(f.root, base, "redispatch.json"), JSON.stringify(reservation));
+  const independent = make(2, 4, "additional");
+  const carry = {
+    ...independent,
+    findings: [...independent.findings, ...read(f.resultPaths[2]).findings],
+  };
+  const paths = ["independent", "carry"].map((k) => base + "redispatch-" + k + ".json");
+  const save = (i, answer) =>
+    write(f.root, paths[i], {
+      target,
+      workerId,
+      launcher: launcher("retry-" + i, "same-thread"),
+      text: JSON.stringify(answer),
+    });
+  save(0, independent);
+  save(1, carry);
+  const hashes = () => paths.map((p) => binding(f.root, p).sha256);
+  const run = (pins = hashes()) =>
+    spawnSync(
+      process.execPath,
+      [
+        require.resolve("../scripts/review-codex"),
+        f.targetPath,
+        workerId,
+        "--import-grouping",
+        ...pins,
+      ],
+      { cwd: f.root, encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" } }
+    );
+  const pins = hashes();
+  fs.unlinkSync(path.join(f.root, paths[1]));
+  assert.notEqual(run(pins).status, 0);
+  save(1, { ...carry, findings: carry.findings.slice(1) });
+  assert.notEqual(run().status, 0);
+  save(1, { ...carry, findings: carry.findings.slice(0, -1) });
+  assert.notEqual(run().status, 0);
+  save(1, carry);
+  assert.notEqual(run(["0".repeat(64), pins[1]]).status, 0);
+  const raw = read(paths[1]);
+  for (const changes of [
+    { threadId: "other" },
+    { model: "other" },
+    { reasoningEffort: "low" },
+    { status: "inProgress" },
+    { turnId: "retry-0" },
+  ]) {
+    write(f.root, paths[1], { ...raw, launcher: { ...raw.launcher, ...changes } });
+    assert.notEqual(run().status, 0);
+  }
+  save(1, { ...carry, findings: [...carry.findings, ...make(2, 17, "over").findings] });
+  assert.notEqual(run().status, 0);
+  save(1, carry);
+  const recovered = run(pins);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(JSON.parse(recovered.stdout).findings, carry.findings);
+  assert.notEqual(run().status, 0);
+  // Reproduce interruption between sealing and exclusive archive publication.
+  const published = path.join(f.root, base, "2.json");
+  fs.unlinkSync(published);
+  assert.notEqual(run(["0".repeat(64), pins[1]]).status, 0);
+  const resumed = run(pins);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(resumed.stdout, recovered.stdout);
+  // Simulate the earlier interruption just after publishing the receipt.
+  fs.unlinkSync(published);
+  for (const name of ["2.pending.json", "2.pending.json.sha256"])
+    fs.unlinkSync(path.join(f.root, base, name));
+  const restored = run(pins);
+  assert.equal(restored.status, 0, restored.stderr);
+  fs.writeFileSync(path.join(f.root, f.resultPaths[2]), restored.stdout);
+  const checked = check();
+  assert.ok(checked.ok, JSON.stringify(checked.issues));
+  const html = checkReview({
+    root: f.root,
+    targetPath: f.targetPath,
+    resultPaths: f.resultPaths,
+    reportPath: f.roundReportPath,
+    humanReportPath: f.roundHtmlPath,
+    validateOnly: true,
+  });
+  assert.ok(
+    html.issues.some(
+      (x) => x.path === "report.human_report" && /HTML layout limit.*24 findings/.test(x.message)
+    )
+  );
+  assert.equal(checked.report.findings.length, 32);
+  assert.equal(checked.report.findings.filter((x) => x.severity === "high").length, 6);
+  assert.equal(checked.report.outcome, "failed");
+  const final = checkReview({
+    root: f.root,
+    targetPath: f.targetPath,
+    resultPaths: f.resultPaths,
+    reportPath: f.roundReportPath,
+    writeReport: true,
+  });
+  assert.ok(final.ok, JSON.stringify(final.issues));
+  assert.equal(final.report.blockers.length, 6);
+  const reservationPath = path.join(f.root, base, "redispatch.json");
+  fs.appendFileSync(reservationPath, " ");
+  assert.match(JSON.stringify(check().issues), /Changed grouping reservation/);
+  fs.writeFileSync(reservationPath, JSON.stringify(reservation));
+  fs.appendFileSync(path.join(f.root, paths[0]), " ");
+  assert.equal(check().ok, false);
+});
+
+test("ordinary remediation agreement retains the 24-ID limit", (t) => {
+  const f = makeFixture({ maxWorkers: 1 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const finding = validFinding("quality");
+  finding.remediation_agreement = {
+    remedy: "Apply the shared fix.",
+    finding_ids: [finding.id, ...uniqueFindings("quality", 24).map((x) => x.id)],
+  };
+  const issues = [];
+  validateSignal(f.root, finding, "reviewer-1", ["quality"], f.target, "finding", issues);
+  assert.ok(issues.some((x) => x.path.includes("remediation_agreement")));
+});
+
 test("incomplete native predecessor refuses ambiguous multiline corrections", (t) =>
   exerciseIncomplete(t, true));
 test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) =>
@@ -7961,14 +8200,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             outcome: initial && lens === (failed ? "bug" : "quality") ? "findings" : "clean",
             summary: "Checked source",
           })),
-          findings: failed
+          [initial && !failed && carry ? "additional_findings" : "findings"]: failed
             ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }]
-            : initial
+            : initial && !carry
               ? [peer]
               : [],
         });
       const res = run(
-        [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
+        [require.resolve("../scripts/review-codex"), p, id, ...(initial ? [".pm/carry"] : [])],
         {
           THREAD: prefix + id,
           BUG: w.lenses.includes("bug") ? "yes" : "no",

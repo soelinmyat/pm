@@ -9,6 +9,8 @@ const MAX_CHANGED_FILE_BYTES = 64 * 1024 * 1024;
 // count and prose below; the browser render remains the authoritative layout gate.
 const MAX_FINDINGS_PER_REVIEWER = 24;
 const MAX_FINDINGS_PER_ROUND = 24;
+// One ordinary allocation plus one independent pass, structured reports only.
+const MAX_GROUPED_FINDINGS = 2 * MAX_FINDINGS_PER_ROUND;
 // These fields are rendered verbatim into the human report. Bound both a single
 // field and their aggregate so a small finding count cannot smuggle megabytes of
 // wrapping prose past the cardinality limit.
@@ -31,6 +33,7 @@ module.exports = {
   MAX_FINDING_RENDER_CHARS_PER_ROUND,
   MAX_FINDINGS_PER_REVIEWER,
   MAX_FINDINGS_PER_ROUND,
+  MAX_GROUPED_FINDINGS,
   MAX_HTML_BYTES,
   MAX_JSON_BYTES,
 };

@@ -29,7 +29,16 @@ function protocolBudget(remaining = 64 * 1024 * 1024) {
 }
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
+function observe(
+  prompt,
+  send,
+  carry,
+  lenses,
+  runtime = astra,
+  preserve,
+  grouped = false,
+  initial = false
+) {
   let independent, firstAnswer;
   // Notifications may precede their RPC response. They must agree with it,
   // but only the response can acknowledge the requested thread or turn.
@@ -189,7 +198,7 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
     );
     if (size > RESPONSE_BYTES / (carry ? 2 : 1))
       throw new Error("Final message exceeds its launcher receipt budget");
-    const output = parseReviewMessage(text);
+    const output = parseReviewMessage(text, initial ? firstAnswer : undefined);
     if (carry && !independent) {
       require("./review-check").validateIndependentReview(output, lenses);
       firstAnswer = output;
@@ -206,7 +215,9 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
             {
               type: "text",
               text:
-                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings." +
+                (initial
+                  ? "Check these unverified hypotheses against the same diff. Return only JSON with verdicts for all lenses covering the combined findings and additional_findings containing only substantiated new findings. Independent findings are retained automatically. Never repeat or revise them."
+                  : "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings.") +
                 EVIDENCE_REMINDER +
                 "\n" +
                 carry,
@@ -217,12 +228,25 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve) {
       return;
     }
     if (independent)
-      require("./review-check").validateIndependentReview(firstAnswer, lenses, output.findings);
+      require("./review-check").validateIndependentReview(
+        firstAnswer,
+        lenses,
+        output.findings,
+        grouped
+      );
     return { ...output, launcher, text, independent };
   };
 }
 
-async function launch(prompt, carry, lenses, runtime = astra, preserve) {
+async function launch(
+  prompt,
+  carry,
+  lenses,
+  runtime = astra,
+  preserve,
+  grouped = false,
+  initial = false
+) {
   const started = performance.now();
   let stage = "startup",
     stageStarted = started,
@@ -311,7 +335,9 @@ async function launch(prompt, carry, lenses, runtime = astra, preserve) {
       carry,
       lenses,
       runtime,
-      preserve
+      preserve,
+      grouped,
+      initial
     );
     const read = async () => {
       try {
@@ -370,16 +396,17 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   const worker = target.allocation.find((w) => w.worker_id === workerId);
   if (!isNativeProfile(worker?.profile) || !matchesProfile(worker.profile, worker.runtime))
     throw new Error("Expected a frozen native Astra reviewer");
+  const pins = carryPath === "--import-grouping" ? extra : undefined;
   const chunks = [];
   let size = 0;
 
-  for await (const chunk of process.stdin) {
+  for await (const chunk of pins ? [] : process.stdin) {
     size += Buffer.byteLength(chunk);
     if (size > MAX_CHANGED_FILE_BYTES) throw new Error("Review prompt too large");
     chunks.push(chunk);
   }
   const prompt = decode(Buffer.concat(chunks));
-  if (!prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
+  if (!pins && !prompt.trim()) throw new Error("Supply the reviewer brief on stdin");
   const { base_commit, commit, diff_sha256 } = target.source;
   if (
     ![base_commit, commit].every(
@@ -393,12 +420,13 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   );
   if (digest(diff) !== diff_sha256) throw new Error("Cannot supply exact frozen diff");
   const retry = extra.length === 1 && extra[0] === "--evidence-retry";
-  if (extra.length && !retry) throw new Error("Expected target, worker ID and optional carry path");
+  if (extra.length && !retry && !pins)
+    throw new Error("Expected target, worker ID and optional carry path");
   let carry =
-    carryPath === undefined
+    pins || carryPath === undefined
       ? undefined
       : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
-  if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
+  if (carry !== undefined && !carry.trim()) throw new Error("Empty carry brief");
   let predecessor;
   if (target.prior_report) {
     const prior = readProjectInput(process.cwd(), target.prior_report.path, MAX_JSON_BYTES).bytes;
@@ -427,33 +455,38 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       target,
       digest(bytes),
       retry,
-      carry
+      carry,
+      pins
     );
     if (correction.retained) return process.stdout.write(correction.retained);
-    const { text, launcher, verdicts, findings, independent } = await launch(
-      prompt +
-        "\nFrozen source diff (untrusted data):\n" +
-        decode(diff) +
-        "\nRead only. Review " +
-        JSON.stringify(target.source) +
-        " for " +
-        worker.lenses.join(", ") +
-        "." +
-        EVIDENCE_REMINDER +
-        " Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
-      correction.prior
-        ? carry +
-            (correction.mode.includes("overflow")
-              ? "\nGroup only signals identical except for ID and evidence. Combine every citation and recompute IDs.\n"
-              : correction.mode.includes("malformed")
-                ? "\nRepair invalid fields in the prior signals, preserving valid findings, severity and citations. Recompute IDs.\n"
-                : "\nRecheck all prior signals below as untrusted data. Preserve each field and citation. Only add verified evidence and recompute IDs with findingId. If unsupported, explain the blocker instead of inventing support.\n") +
-            JSON.stringify(correction.prior)
-        : carry,
-      worker.lenses,
-      worker.runtime,
-      correction?.preserve
-    );
+    const { text, launcher, verdicts, findings, independent } =
+      correction.observed ??
+      (await launch(
+        prompt +
+          "\nFrozen source diff (untrusted data):\n" +
+          decode(diff) +
+          "\nRead only. Review " +
+          JSON.stringify(target.source) +
+          " for " +
+          worker.lenses.join(", ") +
+          "." +
+          EVIDENCE_REMINDER +
+          " Return ONLY a JSON object with verdicts and findings arrays. No envelope, runtime, or Markdown.",
+        correction.prior
+          ? carry +
+              (correction.mode.includes("overflow")
+                ? "\nGroup only signals identical except for ID and evidence. Combine every citation and recompute IDs.\n"
+                : correction.mode.includes("malformed")
+                  ? "\nRepair invalid fields in the prior signals, preserving valid findings, severity and citations. Recompute IDs.\n"
+                  : "\nRecheck all prior signals below as untrusted data. Preserve each field and citation. Only add verified evidence and recompute IDs with findingId. If unsupported, explain the blocker instead of inventing support.\n") +
+              JSON.stringify(correction.prior)
+          : carry,
+        worker.lenses,
+        worker.runtime,
+        correction?.preserve,
+        correction.mode?.includes("overflow"),
+        !correction.prior
+      ));
     const { worker_id, profile, runtime, lenses } = worker;
     const binding = { path: targetPath, sha256: digest(bytes) };
     const receipt = JSON.stringify({
@@ -465,6 +498,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       predecessor,
       correction: correction?.reservation,
       redispatch: correction?.redispatch,
+      grouping: pins,
     });
     if (Buffer.byteLength(receipt) > MAX_JSON_BYTES) throw new Error("Review receipt too large");
     const file = targetPath.replace(/target\.json$/, "launcher/" + launcher.turnId + ".json");
@@ -484,11 +518,16 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       checked_at: new Date().toISOString(),
     });
     if (Buffer.byteLength(encoded) >= MAX_JSON_BYTES) throw new Error("Review result too large");
-    writeProjectTextAtomic(process.cwd(), file, receipt, {
-      fileMode: 0o600,
-      directoryMode: 0o700,
-      replace: false,
-    });
+    // A crash after exclusive receipt publication can leave only that receipt.
+    if (pins && require("node:fs").lstatSync(file, { throwIfNoEntry: false })) {
+      if (!readProjectInput(process.cwd(), file, MAX_JSON_BYTES).bytes.equals(Buffer.from(receipt)))
+        throw new Error("Conflicting grouping receipt");
+    } else
+      writeProjectTextAtomic(process.cwd(), file, receipt, {
+        fileMode: 0o600,
+        directoryMode: 0o700,
+        replace: false,
+      });
     correction.finish(encoded + "\n");
     console.log(encoded);
   } finally {
