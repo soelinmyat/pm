@@ -8125,9 +8125,53 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.appendFileSync(list, "\n" + binding(root, targetPath).sha256 + "  " + targetPath);
   assert.match(seal().stderr, /evidence pins/);
   fs.writeFileSync(list, savedList);
+  const priorReportPath = dir + "/report.json";
+  const report = path.join(root, priorReportPath);
+  const drift = path.join(root, ".pm/drift.cjs");
+  fs.writeFileSync(
+    drift,
+    `
+    const target = require(${JSON.stringify(require.resolve("../scripts/review-target"))});
+    const build = target.buildReviewTarget;
+    target.buildReviewTarget = (...args) => {
+      const result = build(...args);
+      if (process.env.DRIFT === "head")
+        require("node:child_process").execFileSync("git", ["commit","--allow-empty","-qm","Head drift"]);
+      else require("node:fs").appendFileSync(process.env.DRIFT, " ");
+      return result;
+    };
+  `
+  );
+  for (const change of [receipt, "head"]) {
+    const attempt = run(["--require", drift, checker, "--seal-incomplete", targetPath, pins], {
+      DRIFT: change,
+    });
+    assert.notEqual(attempt.status, 0, attempt.stdout);
+    assert.equal(fs.existsSync(report), false);
+    fs.writeFileSync(receipt, bytes);
+  }
   const sealed = seal();
   assert.equal(sealed.status, 0, sealed.stderr);
-  const priorReportPath = dir + "/report.json";
+  const tmp = path.join(root, dir, ".report.json.tmp-1234-0123456789ab");
+  const originalReport = fs.readFileSync(report);
+  fs.renameSync(report, tmp);
+  fs.appendFileSync(tmp, " ");
+  assert.notEqual(seal().status, 0);
+  assert.equal(fs.existsSync(report), false);
+  assert.equal(fs.statSync(tmp).size, originalReport.length + 1);
+  fs.writeFileSync(tmp, originalReport);
+  assert.equal(seal().status, 0);
+  assert.equal(fs.existsSync(tmp), false);
+  fs.writeFileSync(tmp, originalReport, { mode: 0o600 });
+  assert.notEqual(seal().status, 0);
+  assert.deepEqual(fs.readFileSync(tmp), originalReport);
+  fs.unlinkSync(tmp);
+  fs.linkSync(report, tmp);
+  const inode = fs.statSync(report).ino;
+  assert.equal(seal().status, 0);
+  assert.equal(fs.existsSync(tmp), false);
+  assert.equal(fs.statSync(report).ino, inode);
+  assert.deepEqual(fs.readFileSync(report), originalReport);
   const record = JSON.parse(fs.readFileSync(path.join(root, priorReportPath)));
   assert.equal(record.outcome, "blocked");
   assert.equal(record.observations.length, 3);

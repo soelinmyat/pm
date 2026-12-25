@@ -3039,7 +3039,17 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
   if (!carry) throw new Error("Evidence recovery requires carry");
   file.value = target;
   const { prior, bindings, reservation, errors } = retryHistory(root, file, workerId, retry);
-  publish(retry ? "reserved.json" : "redispatch.json", reservation);
+  const report = expectedReviewPath(evidenceRoot, target.review_round, "report", {
+    canonicalRoot,
+    outcome: "failed",
+  });
+  const release = projectFile.acquireProjectWriteLock(root, report);
+  try {
+    if (fs.existsSync(report)) throw new Error("Correction only before synthesis");
+    publish(retry ? "reserved.json" : "redispatch.json", reservation);
+  } finally {
+    release();
+  }
   return {
     prior,
     mode: [...errors],
@@ -3301,7 +3311,7 @@ function correctionTokens(bytes, filename) {
 }
 
 // This record is only a predecessor. It cannot enter the result/report writer.
-function incompleteRecord(root, targetPath, correction, ledger) {
+function incompleteRecord(root, targetPath, correction, ledger, sealing = false) {
   const same = require("node:util").isDeepStrictEqual;
   const issues = [];
   function requireValid() {
@@ -3469,24 +3479,7 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   if (!failure) throw new Error("Missing incomplete observation");
   if (failure.count + peerSignals.length > MAX_FINDINGS_PER_ROUND)
     throw new Error("Round exceeds finding budget");
-  // Fail closed on any other attempt, reservation, pending output or synthesis.
-  function inventory(prefix, depth) {
-    for (const entry of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
-      const name = prefix + entry.name;
-      if (entry.isDirectory() && depth && Object.keys(files).some((k) => k.startsWith(name + "/")))
-        inventory(name + "/", depth - 1);
-      else if (
-        !entry.isFile() ||
-        !(
-          Object.hasOwn(files, name) ||
-          name === dir + "report.json" ||
-          t.allocation.some((w) => name === dir + w.worker_id + ".brief")
-        )
-      )
-        throw new Error("Unexpected review artifact " + name);
-    }
-  }
-  inventory(dir, 2);
+  checkSealInventory(root, dir, files, t, sealing);
   let scanBudget = MAX_REVIEW_HISTORY_BYTES;
   const changed = new Map();
   if (
@@ -3600,6 +3593,31 @@ function verifyIncomplete(root, record, next, ledger) {
   };
 }
 
+function checkSealInventory(root, dir, files, t, temporary) {
+  // Fail closed on any other attempt, reservation, pending output or synthesis.
+  function inventory(prefix, depth) {
+    for (const entry of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
+      const name = prefix + entry.name;
+      if (entry.isDirectory() && depth && Object.keys(files).some((k) => k.startsWith(name + "/")))
+        inventory(name + "/", depth - 1);
+      else if (
+        !entry.isFile() ||
+        !(
+          Object.hasOwn(files, name) ||
+          name === dir + "report.json" ||
+          (prefix === dir &&
+            (entry.name === temporary ||
+              (temporary === true &&
+                /^\.report\.json\.tmp-[1-9]\d*-[a-f0-9]{12}$/.test(entry.name)))) ||
+          t.allocation.some((w) => name === dir + w.worker_id + ".brief")
+        )
+      )
+        throw new Error("Unexpected review artifact " + name);
+    }
+  }
+  inventory(dir, 2);
+}
+
 function sealIncomplete(root, targetPath, pins) {
   assertCleanWorktree(root);
   const ledger = { paths: new Set(), bytes: 0 };
@@ -3607,35 +3625,36 @@ function sealIncomplete(root, targetPath, pins) {
     root,
     targetPath,
     git(root, ["rev-parse", "HEAD"]).trim(),
-    ledger
+    ledger,
+    true
   );
   const dir = path.posix.dirname(targetPath);
   const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
-  const review = path.join(root, canonicalRoot);
-  if (
-    fs.readdirSync(review).includes("report.json") ||
-    fs.readdirSync(path.join(review, "runs")).some((name) => name !== record.run_id) ||
-    fs
-      .readdirSync(path.dirname(path.join(root, dir)))
-      .some((name) => /^round-/.test(name) && name !== "round-1")
-  )
-    throw new Error("Cannot seal over prior Dev Review artifacts");
   const session = canonicalRoot.replace(/review$/, "session.json");
-  const live = require("./review-target").loadDevContext(root, session, {
-    firstReviewOnly: true,
-    expectedSlug: dir.split("/")[2],
-    expectedMode: "full",
-  });
-  if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
-    throw new Error("Changed Dev context");
+  function checkDev() {
+    const review = path.join(root, canonicalRoot);
+    if (
+      fs.readdirSync(review).includes("report.json") ||
+      fs.readdirSync(path.join(review, "runs")).some((name) => name !== record.run_id) ||
+      fs
+        .readdirSync(path.dirname(path.join(root, dir)))
+        .some((name) => /^round-/.test(name) && name !== "round-1")
+    )
+      throw new Error("Cannot seal over prior Dev Review artifacts");
+    const live = require("./review-target").loadDevContext(root, session, {
+      firstReviewOnly: true,
+      expectedSlug: dir.split("/")[2],
+      expectedMode: "full",
+    });
+    if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
+      throw new Error("Changed Dev context");
+  }
+  checkDev();
   const expected = Object.entries(record.files)
     .map(([name, hash]) => hash + "  " + name)
     .sort();
-  const supplied = readProjectInput(root, pins, MAX_JSON_BYTES)
-    .bytes.toString()
-    .trimEnd()
-    .split("\n")
-    .sort();
+  const pinBytes = readProjectInput(root, pins, MAX_JSON_BYTES).bytes;
+  const supplied = pinBytes.toString().trimEnd().split("\n").sort();
   if (!require("node:util").isDeepStrictEqual(expected, supplied))
     throw new Error("Missing or changed evidence pins");
   // Check the corrected tree against the live base before irreversibly binding it.
@@ -3675,10 +3694,22 @@ function sealIncomplete(root, targetPath, pins) {
       ) + "\n"
     )
   );
-  projectFile.writeProjectTextAtomic(root, dir + "/report.json", body, {
-    replace: false,
-    fileMode: 0o600,
-  });
+  require("./lib/project-atomic-write").publishExclusiveCli(
+    dir + "/report.json",
+    body,
+    (temporary) => {
+      checkDev();
+      assertCleanWorktree(root);
+      if (!readProjectInput(root, pins, MAX_JSON_BYTES).bytes.equals(pinBytes))
+        throw new Error("Changed evidence pins");
+      for (const [name, hash] of Object.entries(record.files))
+        if (digest(readProjectInput(root, name, MAX_JSON_BYTES).bytes) !== hash)
+          throw new Error("Changed seal evidence");
+      checkSealInventory(root, dir + "/", record.files, record, temporary);
+      if (git(root, ["rev-parse", "HEAD"]).trim() !== record.correction)
+        throw new Error("Changed correction HEAD");
+    }
+  );
 }
 
 function chargeHistory(ledger, name, length) {

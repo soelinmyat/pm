@@ -842,6 +842,7 @@ test("managed-pointer publication rejects a non-root ancestor replacement", (t) 
 test("project writer atomically replaces or exclusively creates inside anchored directories", (t) => {
   assert.deepEqual(Object.keys(projectWriter).sort(), [
     "acquireProjectWriteLock",
+    "publishExclusiveCli",
     "writeProjectDirectoryAtomic",
     "writeProjectFileAtomic",
     "writeProjectJsonAtomic",

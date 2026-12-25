@@ -966,6 +966,57 @@ function assertAnchoredDirectoryParent(
   }
 }
 
+// Only for a single-purpose CLI process: the anchored writer walks the
+// destination using chdir. Keep the normal output lock through reconciliation.
+function publishExclusiveCli(relativePath, content, beforeCommit) {
+  const root = fs.realpathSync(".");
+  const bytes = Buffer.from(content);
+  const release = acquireProjectWriteLock(root, relativePath);
+  try {
+    const state = writeFromAnchoredRoot(relativePath, bytes, {
+      fileMode: 0o600,
+      replace: false,
+      beforeCommit(name, opened) {
+        beforeCommit(name);
+        if (!sameInode(opened, readExactAtomicFile(name, bytes, 0o600)))
+          throw new Error("Replaced temporary publication");
+      },
+      recover(basename, checkParent) {
+        const prefix = "." + basename + ".tmp-";
+        const candidates = fs.readdirSync(".").filter((name) => name.startsWith(prefix));
+        if (!candidates.length) return false;
+        const [name] = candidates;
+        if (candidates.length !== 1 || !/^[1-9]\d*-[a-f0-9]{12}$/.test(name.slice(prefix.length)))
+          throw new Error("Unexpected temporary publication");
+        const published = fs.lstatSync(basename, { bigint: true, throwIfNoEntry: false });
+        beforeCommit(name);
+        const temp = readExactAtomicFile(name, bytes, 0o600, published ? 2n : 1n);
+        if (
+          published &&
+          (!published.isFile() ||
+            !sameOwnerFile(published, temp) ||
+            !sameOwnerFile(temp, fs.lstatSync(basename, { bigint: true })))
+        )
+          throw new Error("Competing publication");
+        if (!sameOwnerFile(temp, fs.lstatSync(name, { bigint: true })))
+          throw new Error("Changed temporary publication");
+        checkParent();
+        fs.unlinkSync(name);
+        return !!published;
+      },
+    });
+    assertSupportedDirectorySync(state, "Exclusive publication");
+    if (!readProjectInput(root, relativePath, bytes.length).bytes.equals(bytes))
+      throw new Error("Published output changed");
+  } finally {
+    try {
+      process.chdir(root);
+    } finally {
+      release();
+    }
+  }
+}
+
 function writeFromAnchoredRoot(relativePath, content, options = {}) {
   validateRelative(relativePath);
   const projectRoot = fs.realpathSync(".");
@@ -987,6 +1038,12 @@ function writeFromAnchoredRoot(relativePath, content, options = {}) {
   }
   const parentStat = fs.statSync(".", { bigint: true });
 
+  const checkParent = () =>
+    assertAnchoredDirectoryParent(projectRoot, relativePath, rootStat, parentStat);
+  if (options.recover?.(basename, checkParent)) {
+    const sync = fsyncDirectory();
+    return { committed: true, directory_synced: sync.synced, directory_sync_error: sync.errorCode };
+  }
   const temporary = `.${basename}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
   let descriptor;
   let opened = null;
@@ -1010,7 +1067,10 @@ function writeFromAnchoredRoot(relativePath, content, options = {}) {
     const recheckedRoot = fs.statSync(projectRoot, { bigint: true });
     if (recheckedRoot.dev !== rootStat.dev || recheckedRoot.ino !== rootStat.ino)
       throw new Error("project root changed during input attestation");
-    if (typeof options.beforeCommit === "function") options.beforeCommit();
+    if (typeof options.beforeCommit === "function") {
+      options.beforeCommit(temporary, opened);
+      checkParent();
+    }
     if (options.finalAttestation)
       attestProjectInputs(".", [{ ...options.finalAttestation, path: basename }]);
     const commitRoot = fs.statSync(projectRoot, { bigint: true });
@@ -1109,7 +1169,7 @@ function writeFromAnchoredRoot(relativePath, content, options = {}) {
   }
 }
 
-function readExactAtomicFile(file, expected, allowedMode) {
+function readExactAtomicFile(file, expected, allowedMode, links = 1n) {
   let descriptor;
   try {
     descriptor = fs.openSync(
@@ -1119,7 +1179,7 @@ function readExactAtomicFile(file, expected, allowedMode) {
     const before = fs.fstatSync(descriptor, { bigint: true });
     if (
       !before.isFile() ||
-      before.nlink !== 1n ||
+      before.nlink !== links ||
       before.size !== BigInt(expected.length) ||
       (Number(before.mode) & 0o777 & ~(allowedMode & 0o777)) !== 0
     ) {
@@ -1138,10 +1198,10 @@ function readExactAtomicFile(file, expected, allowedMode) {
     const linked = fs.lstatSync(file, { bigint: true });
     if (
       !after.isFile() ||
-      after.nlink !== 1n ||
+      after.nlink !== links ||
       linked.isSymbolicLink() ||
       !linked.isFile() ||
-      linked.nlink !== 1n ||
+      linked.nlink !== links ||
       (Number(after.mode) & 0o777 & ~(allowedMode & 0o777)) !== 0 ||
       (Number(linked.mode) & 0o777 & ~(allowedMode & 0o777)) !== 0 ||
       !sameOwnerFile(before, after) ||
@@ -1150,6 +1210,7 @@ function readExactAtomicFile(file, expected, allowedMode) {
     ) {
       throw staleDirectoryError("existing project output changed during reconciliation");
     }
+    return linked;
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
   }
@@ -1489,6 +1550,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  publishExclusiveCli,
   acquireProjectWriteLock,
   writeProjectDirectoryAtomic,
   writeProjectFileAtomic,
