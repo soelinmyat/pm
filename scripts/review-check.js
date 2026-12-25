@@ -3044,6 +3044,8 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       issues
     );
     requireValid();
+    if (!require("node:util").isDeepStrictEqual(receipt.grouping, pins))
+      throw new Error("Pending grouping pins differ");
     if (receipt.correction || Boolean(receipt.redispatch) === initial)
       throw new Error("Wrong pending receipt");
     if (!initial) {
@@ -3067,8 +3069,7 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
   }
   if (!retry && exhausted(root, dir)) throw new Error("Ordinary redispatch exhausted");
   if (pins) {
-    if (initial || retry || fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
-      throw new Error("Expected unfinished grouping");
+    if (initial || retry) throw new Error("Expected unfinished grouping");
     file.value = target;
     const threads = new Set(),
       turns = new Set(),
@@ -3104,6 +3105,8 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
       answer.findings,
       true
     );
+    if (answer.findings.length <= MAX_FINDINGS_PER_REVIEWER)
+      throw new Error("Expected legacy consolidation count overflow");
     if (answer.findings.length + history.peerCount > MAX_GROUPED_FINDINGS)
       throw new Error("Structured grouping exceeds round limit");
     const validation = {
@@ -3134,6 +3137,8 @@ function reserveEvidenceRetry(targetPath, workerId, target, targetHash, retry, c
     requireValid();
     if (unmatchedSignals(history.prior[0], answer.findings, false, new Map(), true).length)
       throw new Error("Grouping lost prior signals");
+    if (fs.lstatSync(dir + pending, { throwIfNoEntry: false }))
+      return { retained: finishOrdinary() };
     return {
       observed: { ...observation, ...answer },
       redispatch: history.bindings[0],

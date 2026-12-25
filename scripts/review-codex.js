@@ -467,11 +467,16 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       checked_at: new Date().toISOString(),
     });
     if (Buffer.byteLength(encoded) >= MAX_JSON_BYTES) throw new Error("Review result too large");
-    writeProjectTextAtomic(process.cwd(), file, receipt, {
-      fileMode: 0o600,
-      directoryMode: 0o700,
-      replace: false,
-    });
+    // A crash after exclusive receipt publication can leave only that receipt.
+    if (pins && require("node:fs").lstatSync(file, { throwIfNoEntry: false })) {
+      if (!readProjectInput(process.cwd(), file, MAX_JSON_BYTES).bytes.equals(Buffer.from(receipt)))
+        throw new Error("Conflicting grouping receipt");
+    } else
+      writeProjectTextAtomic(process.cwd(), file, receipt, {
+        fileMode: 0o600,
+        directoryMode: 0o700,
+        replace: false,
+      });
     correction.finish(encoded + "\n");
     console.log(encoded);
   } finally {

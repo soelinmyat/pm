@@ -7995,7 +7995,20 @@ test("reserved grouping imports 4+3+21 and four independent additions without an
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.deepEqual(JSON.parse(recovered.stdout).findings, carry.findings);
   assert.notEqual(run().status, 0);
-  fs.writeFileSync(path.join(f.root, f.resultPaths[2]), recovered.stdout);
+  // Reproduce interruption between sealing and exclusive archive publication.
+  const published = path.join(f.root, base, "2.json");
+  fs.unlinkSync(published);
+  assert.notEqual(run(["0".repeat(64), pins[1]]).status, 0);
+  const resumed = run(pins);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(resumed.stdout, recovered.stdout);
+  // Simulate the earlier interruption just after publishing the receipt.
+  fs.unlinkSync(published);
+  for (const name of ["2.pending.json", "2.pending.json.sha256"])
+    fs.unlinkSync(path.join(f.root, base, name));
+  const restored = run(pins);
+  assert.equal(restored.status, 0, restored.stderr);
+  fs.writeFileSync(path.join(f.root, f.resultPaths[2]), restored.stdout);
   const checked = check();
   assert.ok(checked.ok, JSON.stringify(checked.issues));
   assert.equal(checked.report.findings.length, 32);

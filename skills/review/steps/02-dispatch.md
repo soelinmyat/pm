@@ -33,7 +33,7 @@ Only for a reserved native grouping whose independent and carry turns both compl
 node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" --import-grouping "$independent_sha" "$carry_sha" > "$unused_output"
 ```
 
-Use a new output path outside the results directory. This validates existing observations without opening a thread or granting another attempt. Only after exit zero install the exact output as that worker's canonical result. Keep all retained files for replay. Resume Step 3 with every worker and structured output. The import cannot clear a blocker or replace independent adjudication. If evidence is missing, inconsistent, unsealed or changed, stop blocked. Do not reconstruct an answer, delete a reservation or start a new lineage.
+Use a new output path outside the results directory. This validates existing observations without opening a thread or granting another attempt. If interrupted after receipt publication, repeat the identical import with the same hashes and a fresh output path. A sealed pending output resumes validation only. If `2.json` already exists, use its exact bytes under the ordinary interrupted-output rule. Only after exit zero install the exact output as that worker's canonical result. Keep all retained files for replay. Resume Step 3 with every worker and structured output. The import cannot clear a blocker or replace independent adjudication. If evidence is missing, inconsistent, unsealed or changed, stop blocked. Do not reconstruct an answer, delete a reservation or start a new lineage.
 
 ### Native Codex allocation
 
