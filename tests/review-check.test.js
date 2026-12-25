@@ -7887,6 +7887,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  if(id===1)send({id,result:{thread:{id:threadId},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
  if(id===2||id===3){
  if(threadId.startsWith("next") && params.input[0].text.includes("retained observations")!==(id===3))process.exit(2);
+ if(threadId.startsWith("next") && process.env.BUG==="yes"){
+ for(const phrase of ["Changed wording.","Callers receive the wrong value."])if(params.input[0].text.includes(phrase)!==(id===3))process.exit(3);
+ }
  const turnId=threadId+"-"+id;
  send({id,result:{turn:{id:turnId,status:"inProgress"}}});
  send({method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text:id===2?process.env.FIRST:process.env.FINAL}]}}});
@@ -7921,8 +7924,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             : [],
         });
       const res = run(
-        [require.resolve("../scripts/review-codex"), p, id, ...(initial ? [".pm/carry"] : [])],
-        { THREAD: prefix + id, FIRST: answer(false), FINAL: answer(true) }
+        [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
+        {
+          THREAD: prefix + id,
+          BUG: w.lenses.includes("bug") ? "yes" : "no",
+          FIRST: answer(false),
+          FINAL: answer(true),
+        }
       );
       const result = path.dirname(p) + "/results/" + id + ".json";
       fs.mkdirSync(path.dirname(path.join(root, result)), { recursive: true });
@@ -7945,6 +7953,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const checker = require.resolve("../scripts/review-check");
   const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
   assert.match(seal().stderr, /new correction/);
+  fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
+  git(root, ["commit", "-am", "Adjacent insertion"]);
+  assert.match(seal().stderr, /cited source range/);
   fs.writeFileSync(path.join(root, "src/example.js"), "module.exports = { value: 3 };\n");
   git(root, ["commit", "-am", "Correct export"]);
   const receipt = path.join(
@@ -7965,6 +7976,22 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.writeFileSync(pending, "{}");
   assert.match(seal().stderr, /Unexpected review artifact/);
   fs.unlinkSync(pending);
+  const carry = path.join(
+    root,
+    names.find((n) => n.endsWith("/initial-carry.json"))
+  );
+  const saved = fs.readFileSync(carry);
+  const original = JSON.parse(saved);
+  const invalid = JSON.parse(original.text);
+  invalid.findings[0].decision_required = true;
+  fs.writeFileSync(carry, JSON.stringify({ ...original, text: JSON.stringify(invalid) }));
+  assert.match(seal().stderr, /decision/);
+  fs.writeFileSync(
+    carry,
+    JSON.stringify({ ...original, text: original.text + " ".repeat(2 * 1024 * 1024) })
+  );
+  assert.match(seal().stderr, /budget/);
+  fs.writeFileSync(carry, saved);
   const sealed = seal();
   assert.equal(sealed.status, 0, sealed.stderr);
   const priorReportPath = dir + "/report.json";

@@ -143,16 +143,7 @@ function checkReview(options) {
     try {
       const input = readProjectInput(root, relative, MAX_JSON_BYTES);
       if (keep) loadedInputs.set(relative, input);
-      ledger.paths.add(relative);
-      ledger.bytes += input.bytes.length;
-      if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) {
-        add(
-          issues,
-          "history",
-          `retained Review package exceeds the ${MAX_REVIEW_HISTORY_BYTES}-byte aggregate resource budget`
-        );
-        return false;
-      }
+      chargeHistory(ledger, relative, input.bytes.length);
     } catch (error) {
       if (error.code !== "ENOENT") {
         add(issues, "history", error.message);
@@ -1245,7 +1236,10 @@ function validateIndependentReview({ verdicts, findings }, lenses, consolidated 
         require("node:util").isDeepStrictEqual(candidate, finding)
       );
       if (index === -1)
-        throw new Error("Consolidated answer must retain each independent finding unchanged");
+        throw Object.assign(
+          new Error("Consolidated answer must retain each independent finding unchanged"),
+          { code: "INDEPENDENT_RETENTION" }
+        );
       remaining.splice(index, 1);
     }
   }
@@ -1772,11 +1766,7 @@ function validateChangeAnchors(root, finding, target, label, issues) {
       add(issues, at, "head and base anchors require a valid positive line range");
       continue;
     }
-    const intersects = change.hunks.some((hunk) => {
-      const start = anchor.side === "head" ? hunk.new_start : hunk.old_start;
-      const count = anchor.side === "head" ? hunk.new_count : hunk.old_count;
-      return count > 0 && anchor.line_start <= start + count - 1 && start <= anchor.line_end;
-    });
+    const intersects = overlapsHunk(change.hunks, anchor);
     if (!intersects)
       add(issues, at, `does not intersect a ${anchor.side} changed hunk in the frozen diff`);
     const evidenceOverlap = gitEvidence.some(
@@ -1803,6 +1793,25 @@ function parseGitLocator(value) {
   return { path: match[1], start, end };
 }
 
+function parseHunks(patch) {
+  const hunks = [];
+  const pattern = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
+  for (const match of patch.matchAll(pattern))
+    hunks.push({
+      old_start: Number(match[1]),
+      old_count: match[2] === undefined ? 1 : Number(match[2]),
+      new_start: Number(match[3]),
+      new_count: match[4] === undefined ? 1 : Number(match[4]),
+    });
+  return hunks;
+}
+function overlapsHunk(hunks, anchor) {
+  return hunks.some((hunk) => {
+    const start = anchor.side === "head" ? hunk.new_start : hunk.old_start;
+    const count = anchor.side === "head" ? hunk.new_count : hunk.old_count;
+    return count > 0 && anchor.line_start <= start + count - 1 && start <= anchor.line_end;
+  });
+}
 function frozenPathChange(root, target, changed) {
   let cache = target[CHANGE_HUNK_CACHE];
   if (!cache) {
@@ -1828,15 +1837,7 @@ function frozenPathChange(root, target, changed) {
   // it decides which claims a reviewer is allowed to make. `--unified=0` still
   // wins over the pinned diff.context.
   const patch = git(root, trustedDiffArgs("--unified=0", "--no-color", ...common), "utf8");
-  const hunks = [];
-  const pattern = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
-  for (const match of patch.matchAll(pattern))
-    hunks.push({
-      old_start: Number(match[1]),
-      old_count: match[2] === undefined ? 1 : Number(match[2]),
-      new_start: Number(match[3]),
-      new_count: match[4] === undefined ? 1 : Number(match[4]),
-    });
+  const hunks = parseHunks(patch);
   const summary = git(root, trustedDiffArgs("--summary", ...common), "utf8").trim();
   const numstat = git(root, trustedDiffArgs("--numstat", ...common), "utf8").trim();
   const value = {
@@ -3270,24 +3271,22 @@ function incompleteRecord(root, targetPath, correction, ledger) {
     findings = [],
     turns = new Set(),
     threads = new Set();
-  const charge = retryCharge(root);
-  function read(name) {
-    charge(name);
-    const data = readProjectInput(root, name, MAX_JSON_BYTES).bytes;
-    if (ledger && !ledger.paths.has(name)) {
-      ledger.paths.add(name);
-      ledger.bytes += data.length;
-      if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) throw new Error("Review history exceeds budget");
-    }
+  ledger ??= { paths: new Set(), bytes: 0 };
+  function read(name, data = readProjectInput(root, name, MAX_JSON_BYTES).bytes) {
+    chargeHistory(ledger, name, data.length);
     files[name] = digest(data);
     return data;
   }
-  read(targetPath);
+  read(targetPath, file.bytes);
+  if (t.upstream?.design_critique) read(t.upstream.design_critique.path);
   const planned = new Map(t.allocation.map((w) => [w.worker_id, w]));
   let failure;
   for (const [id, w] of planned) {
-    const retry = dir + "retry/" + id + "/";
-    const [first, last] = ["independent", "carry"].map((k) => {
+    const retry = retryDirectory(targetPath, id);
+    const paired = !!fs.lstatSync(path.join(root, retry + "initial-carry.json"), {
+      throwIfNoEntry: false,
+    });
+    const [first, last] = (paired ? ["independent", "carry"] : ["independent"]).map((k) => {
       const obs = JSON.parse(read(retry + "initial-" + k + ".json"));
       if (
         !same(obs.target, binding(file)) ||
@@ -3295,19 +3294,28 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         !validLauncher(obs.launcher, w.runtime)
       )
         throw new Error("Invalid observation binding");
+      if (
+        typeof obs.text !== "string" ||
+        Buffer.byteLength(JSON.stringify(obs.text)) >
+          require("./review-codex").RESPONSE_BYTES / (paired ? 2 : 1)
+      )
+        throw new Error("Observation exceeds response budget");
       return { launcher: obs.launcher, text: obs.text };
     });
     const a = parseReviewMessage(first.text),
-      b = parseReviewMessage(last.text);
+      b = last && parseReviewMessage(last.text);
     if (
-      first.launcher.threadId !== last.launcher.threadId ||
-      first.launcher.turnId === last.launcher.turnId
+      paired &&
+      (first.launcher.threadId !== last.launcher.threadId ||
+        first.launcher.turnId === last.launcher.turnId)
     )
       throw new Error("Expected distinct turns on one thread");
-    for (const answer of [a, b]) {
+    for (const answer of [a, b].filter(Boolean)) {
       validateIndependentReview(answer, w.lenses);
       const ids = new Set();
       for (const row of answer.findings) {
+        if (row.decision_required)
+          throw new Error("Unresolved decision requires separate authority");
         if (ids.has(row.id)) throw new Error("Duplicate finding");
         ids.add(row.id);
         validateSignal(root, row, id, w.lenses, t, id, issues);
@@ -3325,7 +3333,10 @@ function incompleteRecord(root, targetPath, correction, ledger) {
     if (!bytes.length) {
       if (
         failure ||
-        !/stage=carry\b/.test(diagnostic) ||
+        !paired ||
+        !/^Codex review protocol or stream failure: stage=carry stage_elapsed_ms=\d+ total_elapsed_ms=\d+$/.test(
+          diagnostic.trim()
+        ) ||
         threads.has(first.launcher.threadId) ||
         turns.has(first.launcher.turnId) ||
         turns.has(last.launcher.turnId)
@@ -3337,30 +3348,41 @@ function incompleteRecord(root, targetPath, correction, ledger) {
       try {
         validateIndependentReview(a, w.lenses, b.findings);
       } catch (error) {
-        if (error.message !== "Consolidated answer must retain each independent finding unchanged")
-          throw error;
-        failure = { worker_id: id, error: error.message };
+        if (error.code !== "INDEPENDENT_RETENTION") throw error;
+        failure = { worker_id: id, error: error.code };
       }
       if (!failure) throw new Error("No reproducible carry failure");
       continue;
     }
-    const result = readJson(root, resultPath, id, issues);
+    const result = { relative: resultPath, sha256: files[resultPath], value: JSON.parse(bytes) };
     requireValid();
     validateResult(root, result.value, result, t, file, planned, new Set(), [], id, issues);
-    const receipt = checkLauncher(root, result.value, file, threads, turns, charge, issues);
+    const receipt = checkLauncher(
+      root,
+      result.value,
+      file,
+      threads,
+      turns,
+      (name) => {
+        read(name);
+        return true;
+      },
+      issues
+    );
     requireValid();
     if (
       result.value.worker_id !== id ||
       receipt.redispatch ||
       receipt.correction ||
-      !same(first, receipt.independent) ||
-      !same(last, { launcher: receipt.launcher, text: receipt.text }) ||
+      !same(paired ? first : undefined, receipt.independent) ||
+      !same(last ?? first, { launcher: receipt.launcher, text: receipt.text }) ||
       !read(retry + "1.json").equals(bytes) ||
       !read(retry + "1.pending.json").equals(bytes) ||
       read(retry + "1.pending.json.sha256").toString() !== result.sha256
     )
       throw new Error("Changed initial archive");
-    read(result.value.launcher.path);
+    if (files[result.value.launcher.path] !== result.value.launcher.sha256)
+      throw new Error("Changed receipt");
   }
   if (!failure) throw new Error("Missing incomplete observation");
   // Fail closed on any other attempt, reservation, pending output or synthesis.
@@ -3383,28 +3405,24 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   inventory(dir, 2);
   const changed = new Map();
   if (
-    !findings.some(({ finding: f }) => {
-      if (!changed.has(f.file))
-        changed.set(
-          f.file,
-          git(root, [
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
+    !findings.some(({ finding }) =>
+      finding.change_anchors.some((anchor) => {
+        if (anchor.side !== "head") return false;
+        if (!changed.has(anchor.path)) {
+          const args = trustedDiffArgs(
             "-w",
-            "-U0",
+            "--unified=0",
+            "--no-color",
             old,
             correction,
             "--",
-            f.file,
-          ])
-        );
-      return [...changed.get(f.file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+/gm)].some(
-        ([, start, count]) =>
-          Number(start) <= f.line_end && Number(start) + Number(count ?? 1) >= f.line_start
-      );
-    })
+            anchor.path
+          );
+          changed.set(anchor.path, parseHunks(git(root, ["--literal-pathspecs", ...args])));
+        }
+        return overlapsHunk(changed.get(anchor.path), { ...anchor, side: "base" });
+      })
+    )
   )
     throw new Error("Correction must change a cited source range");
   return {
@@ -3444,7 +3462,8 @@ function sealIncomplete(root, targetPath, pins) {
   assertCleanWorktree(root);
   const record = incompleteRecord(root, targetPath, git(root, ["rev-parse", "HEAD"]).trim());
   const dir = path.posix.dirname(targetPath);
-  const session = dir.split("/review/")[0] + "/session.json";
+  const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
+  const session = canonicalRoot.replace(/review$/, "session.json");
   const live = require("./review-target").loadDevContext(root, session, {
     expectedSlug: dir.split("/")[2],
     expectedMode: "full",
@@ -3470,6 +3489,15 @@ function sealIncomplete(root, targetPath, pins) {
   });
 }
 
+function chargeHistory(ledger, name, length) {
+  if (ledger.paths.has(name)) return;
+  ledger.paths.add(name);
+  ledger.bytes += length;
+  if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES)
+    throw new Error(
+      `retained Review package exceeds the ${MAX_REVIEW_HISTORY_BYTES}-byte aggregate resource budget`
+    );
+}
 function retryCharge(root) {
   const seen = new Set();
   let remaining = MAX_REVIEW_HISTORY_BYTES;

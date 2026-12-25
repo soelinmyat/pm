@@ -480,7 +480,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     release();
   }
 }
-module.exports = { observe, launch, protocolBudget };
+module.exports = { observe, launch, protocolBudget, RESPONSE_BYTES };
 if (require.main === module)
   main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
