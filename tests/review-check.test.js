@@ -8166,9 +8166,28 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     assert.equal(fs.existsSync(report), false);
     fs.writeFileSync(receipt, bytes);
   }
+  const sidecar = names.find((n) => n.endsWith("/1.pending.json.sha256"));
+  const sidecarPath = path.join(root, sidecar);
+  const digest = fs.readFileSync(sidecarPath, "utf8");
+  const derived = savedList
+    .toString()
+    .split("\n")
+    .filter((line) => !line.endsWith("  " + sidecar));
+  fs.writeFileSync(list, derived.join("\n") + "\n" + "0".repeat(64) + "  " + sidecar);
+  assert.match(seal().stderr, /evidence pins/);
+  fs.writeFileSync(list, derived.filter((line) => !line.endsWith("/1.pending.json")).join("\n"));
+  assert.match(seal().stderr, /evidence pins/);
+  fs.writeFileSync(list, derived.join("\n"));
+  fs.renameSync(sidecarPath, sidecarPath + ".other");
+  assert.notEqual(seal().status, 0);
+  fs.renameSync(sidecarPath + ".other", sidecarPath);
+  fs.appendFileSync(sidecarPath, "\n");
+  assert.match(seal().stderr, /Changed initial archive/);
+  fs.writeFileSync(sidecarPath, digest);
   const sealed = seal();
   assert.equal(sealed.status, 0, sealed.stderr);
   const tmp = path.join(root, dir, ".report.json.tmp-1234-0123456789ab");
+  fs.writeFileSync(list, savedList);
   const originalReport = fs.readFileSync(report);
   fs.renameSync(report, tmp);
   fs.appendFileSync(tmp, " ");
