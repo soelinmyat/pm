@@ -3,6 +3,7 @@
 
 const {
   parseReviewMessage,
+  parseObservation,
   isNativeProfile,
   matchesProfile,
   validLauncher,
@@ -2955,7 +2956,7 @@ function groupingObservations(root, file, workerId, pins, charge) {
     const { bytes } = readProjectInput(root, name, MAX_JSON_BYTES);
     if (digest(bytes) !== pins[i] || !require("node:buffer").isUtf8(bytes))
       throw new Error("Changed grouping observation");
-    const record = JSON.parse(bytes);
+    const record = parseObservation(bytes.toString());
     const { launcher, text } = record;
     if (
       typeof text !== "string" ||
@@ -3538,7 +3539,7 @@ function incompleteRecord(root, targetPath, correction, ledger, sealing = false)
       throwIfNoEntry: false,
     });
     const [first, last] = (paired ? ["independent", "carry"] : ["independent"]).map((k) => {
-      const obs = JSON.parse(read(retry + "initial-" + k + ".json"));
+      const obs = parseObservation(read(retry + "initial-" + k + ".json").toString());
       if (
         !same(obs.target, binding(file)) ||
         obs.workerId !== id ||
@@ -3564,7 +3565,13 @@ function incompleteRecord(root, targetPath, correction, ledger, sealing = false)
     for (const answer of [a, b].filter(Boolean)) {
       validateIndependentReview(answer, w.lenses);
       const ids = new Set();
-      for (const row of answer.findings) {
+      // The combined verdict covers both turns. Attribute only newly
+      // emitted records to a delta carry, never its inherited prefix.
+      const observed =
+        answer === b && Object.hasOwn(JSON.parse(last.text), "additional_findings")
+          ? answer.findings.slice(a.findings.length)
+          : answer.findings;
+      for (const row of observed) {
         if (row.decision_required)
           throw new Error("Unresolved decision requires separate authority");
         if (ids.has(row.id)) throw new Error("Duplicate finding");

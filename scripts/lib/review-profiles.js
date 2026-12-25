@@ -53,9 +53,28 @@ function validLauncher(value, runtime = astra) {
   );
 }
 
+// In valid JSON each object member contributes exactly one unquoted colon.
+// Compare with the surviving keys so even escaped aliases cannot hide data.
+function parseObservation(text) {
+  let members = 0;
+  const value = JSON.parse(text, (_, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item))
+      members += Object.keys(item).length;
+    return item;
+  });
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === "\\") i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ":") members--;
+  }
+  if (members !== 0) throw new Error("Duplicate JSON member in review observation");
+  return value;
+}
+
 function parseReviewMessage(text, independent) {
   if (typeof text !== "string") throw new Error("Expected review message");
-  const output = JSON.parse(text);
+  const output = parseObservation(text);
   // Only an initial carry may supply additions. Legacy full answers still
   // undergo the exact retention check and are never repaired here.
   if (independent && Object.hasOwn(output ?? {}, "additional_findings")) {
@@ -84,6 +103,7 @@ function parseReviewMessage(text, independent) {
 module.exports = {
   matchesLauncherSettings,
   parseReviewMessage,
+  parseObservation,
   registry,
   nativeProfile,
   isNativeProfile,

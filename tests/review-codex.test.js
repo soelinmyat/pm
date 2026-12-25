@@ -530,3 +530,24 @@ test("successor transport rejects impossible JSON-escaped native diffs", () => {
     /transport budget/
   );
 });
+
+test("duplicate JSON keys cannot hide independent findings or carry additions", () => {
+  const { parseReviewMessage } = require("../scripts/lib/review-profiles");
+  const independent = { findings: [] };
+  for (const key of ["findings", "additional_findings"]) {
+    const raw = JSON.stringify({ verdicts: [], [key]: [{ id: "signal" }] });
+    assert.throws(
+      () => parseReviewMessage(raw.slice(0, -1) + ',"' + key + '":[]}', independent),
+      /Duplicate/
+    );
+  }
+  assert.throws(
+    () => parseReviewMessage(String.raw`{"verdicts":[],"findings":[{"id":"a","\u0069d":"b"}]}`),
+    /Duplicate/
+  );
+  assert.doesNotThrow(() =>
+    parseReviewMessage(
+      JSON.stringify({ verdicts: [], findings: [{ issue: '":' }, { issue: ":\\" }] })
+    )
+  );
+});

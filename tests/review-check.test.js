@@ -8200,14 +8200,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             outcome: initial && lens === (failed ? "bug" : "quality") ? "findings" : "clean",
             summary: "Checked source",
           })),
-          findings: failed
+          [initial && !failed && carry ? "additional_findings" : "findings"]: failed
             ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }]
-            : initial
+            : initial && !carry
               ? [peer]
               : [],
         });
       const res = run(
-        [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
+        [require.resolve("../scripts/review-codex"), p, id, ...(initial ? [".pm/carry"] : [])],
         {
           THREAD: prefix + id,
           BUG: w.lenses.includes("bug") ? "yes" : "no",
