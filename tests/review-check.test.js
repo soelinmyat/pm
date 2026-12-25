@@ -7857,7 +7857,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   });
 
 test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) => {
-  const f = makeFixture({ maxWorkers: 2 });
+  const f = makeFixture({ maxWorkers: 2, additionalPaths: ["src/other.js"] });
   const { root, targetPath } = f;
   t.after(() => {
     for (const p of [root, root + "-origin.git"]) fs.rmSync(p, { recursive: true, force: true });
@@ -7876,6 +7876,10 @@ test("incomplete native predecessor requires authentic carry failure and a corre
   fs.appendFileSync(source, "\n");
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
+  const peer = validFinding("quality");
+  peer.file = peer.change_anchors[0].path = "src/other.js";
+  peer.change_anchors[0].affected_ref = peer.evidence[0].ref = "src/other.js:1";
+  peer.id = findingId(peer);
   const signal = validFinding("bug");
   signal.change_anchors[0].line_end = 2;
   write(root, targetPath, first);
@@ -7921,10 +7925,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         JSON.stringify({
           verdicts: w.lenses.map((lens) => ({
             lens,
-            outcome: failed && lens === "bug" ? "findings" : "clean",
+            outcome: initial && lens === (failed ? "bug" : "quality") ? "findings" : "clean",
             summary: "Checked source",
           })),
-          findings: failed ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }] : [],
+          findings: failed
+            ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }]
+            : initial
+              ? [peer]
+              : [],
         });
       const res = run(
         [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
@@ -7956,6 +7964,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const checker = require.resolve("../scripts/review-check");
   const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
   assert.match(seal().stderr, /new correction/);
+  fs.writeFileSync(path.join(root, "src/other.js"), "module.exports = { value: 4 };\n");
+  git(root, ["commit", "-am", "Only peer source"]);
+  assert.match(seal().stderr, /cited source range/);
   fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
@@ -7999,6 +8010,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const saved = fs.readFileSync(carry);
   const original = JSON.parse(saved);
   const invalid = JSON.parse(original.text);
+  const clean = {
+    verdicts: invalid.verdicts.map((row) => ({ ...row, outcome: "clean" })),
+    findings: [],
+  };
+  fs.writeFileSync(carry, JSON.stringify({ ...original, text: JSON.stringify(clean) }));
+  assert.match(seal().stderr, /Missing independent finding/);
   invalid.findings[0].decision_required = true;
   fs.writeFileSync(carry, JSON.stringify({ ...original, text: JSON.stringify(invalid) }));
   assert.match(seal().stderr, /decision/);
@@ -8036,7 +8053,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   const priorReportPath = dir + "/report.json";
   const record = JSON.parse(fs.readFileSync(path.join(root, priorReportPath)));
   assert.equal(record.outcome, "blocked");
-  assert.equal(record.observations.length, 2);
+  assert.equal(record.observations.length, 3);
   assert.notEqual(seal().status, 0);
   assert.notEqual(run([checker, "--from-report", "--report", priorReportPath]).status, 0);
   const outPath = targetPath.replace("round-1", "round-2");

@@ -702,7 +702,8 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
       root,
       target.prior_report,
       "target.prior_report",
-      issues
+      issues,
+      options[REVIEW_HISTORY_LEDGER]
     );
     if (value) {
       let previousRecovery = null;
@@ -817,7 +818,7 @@ function validateExactBinding(root, value, label, issues) {
   return file;
 }
 
-function validateExactJsonBinding(root, value, label, issues) {
+function validateExactJsonBinding(root, value, label, issues, ledger) {
   const file = validateExactBinding(root, value, label, issues);
   if (!file) return null;
   if (file.bytes.length > MAX_JSON_BYTES) {
@@ -825,6 +826,7 @@ function validateExactJsonBinding(root, value, label, issues) {
     return null;
   }
   try {
+    if (ledger) chargeHistory(ledger, file.relative, file.bytes.length);
     return JSON.parse(file.bytes.toString("utf8"));
   } catch (error) {
     add(issues, label, `invalid JSON: ${error.message}`);
@@ -3285,7 +3287,8 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   read(targetPath, file.bytes);
   if (t.upstream?.design_critique) read(t.upstream.design_critique.path);
   const planned = new Map(t.allocation.map((w) => [w.worker_id, w]));
-  const peerSignals = [];
+  const peerSignals = [],
+    changedIndependent = [];
   let failure;
   for (const [id, w] of planned) {
     const retry = retryDirectory(targetPath, id);
@@ -3355,7 +3358,12 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         validateIndependentReview(a, w.lenses, b.findings);
       } catch (error) {
         if (error.code !== "INDEPENDENT_RETENTION") throw error;
-        failure = { worker_id: id, error: error.code };
+        for (const original of a.findings) {
+          const counterpart = b.findings.find((row) => row.id === original.id);
+          if (!counterpart) throw new Error("Missing independent finding in carry");
+          if (!same(original, counterpart)) changedIndependent.push(original);
+        }
+        failure = { worker_id: id, error: error.code, count: b.findings.length };
       }
       if (!failure) throw new Error("No reproducible carry failure");
       continue;
@@ -3402,6 +3410,8 @@ function incompleteRecord(root, targetPath, correction, ledger) {
       throw new Error("Changed receipt");
   }
   if (!failure) throw new Error("Missing incomplete observation");
+  if (failure.count + peerSignals.length > MAX_FINDINGS_PER_ROUND)
+    throw new Error("Round exceeds finding budget");
   // Fail closed on any other attempt, reservation, pending output or synthesis.
   function inventory(prefix, depth) {
     for (const entry of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
@@ -3422,13 +3432,14 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   inventory(dir, 2);
   const changed = new Map();
   if (
-    !findings.some(({ finding }) =>
+    !changedIndependent.some((finding) =>
       finding.change_anchors.some((anchor) => {
         if (anchor.side !== "head") return false;
         if (!changed.has(anchor.path)) {
           const args = trustedDiffArgs(
             "-w",
             "--diff-filter=M",
+            "--inter-hunk-context=0",
             "--ignore-blank-lines",
             "--unified=0",
             "--no-color",
@@ -3513,6 +3524,16 @@ function sealIncomplete(root, targetPath, pins) {
   });
   if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
     throw new Error("Changed Dev context");
+  const expected = Object.entries(record.files)
+    .map(([name, hash]) => hash + "  " + name)
+    .sort();
+  const supplied = readProjectInput(root, pins, MAX_JSON_BYTES)
+    .bytes.toString()
+    .trimEnd()
+    .split("\n")
+    .sort();
+  if (!require("node:util").isDeepStrictEqual(expected, supplied))
+    throw new Error("Missing or changed evidence pins");
   // Check the corrected tree against the live base before irreversibly binding it.
   const worker = record.allocation[0];
   const preview = require("./review-target").buildReviewTarget({
@@ -3529,16 +3550,6 @@ function sealIncomplete(root, targetPath, pins) {
   });
   if (!require("node:util").isDeepStrictEqual(preview.allocation, record.allocation))
     throw new Error("Changed successor allocation");
-  const expected = Object.entries(record.files)
-    .map(([name, hash]) => hash + "  " + name)
-    .sort();
-  const supplied = readProjectInput(root, pins, MAX_JSON_BYTES)
-    .bytes.toString()
-    .trimEnd()
-    .split("\n")
-    .sort();
-  if (!require("node:util").isDeepStrictEqual(expected, supplied))
-    throw new Error("Missing or changed evidence pins");
   const body = JSON.stringify(record) + "\n";
   if (Buffer.byteLength(body) > MAX_JSON_BYTES)
     throw new Error("Predecessor exceeds report budget");
