@@ -3698,6 +3698,11 @@ function sealIncomplete(root, targetPath, pins) {
     dir + "/report.json",
     body,
     (temporary) => {
+      // Repeat frozen validation after remote preview, including acceptance
+      // and external evidence bindings outside the worker inventory.
+      const fresh = incompleteRecord(root, targetPath, record.correction, undefined, temporary);
+      if (!require("node:util").isDeepStrictEqual(fresh, record))
+        throw new Error("Changed predecessor evidence");
       checkDev();
       assertCleanWorktree(root);
       if (!readProjectInput(root, pins, MAX_JSON_BYTES).bytes.equals(pinBytes))

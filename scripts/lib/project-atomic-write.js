@@ -984,7 +984,11 @@ function publishExclusiveCli(relativePath, content, beforeCommit) {
       recover(basename, checkParent) {
         const prefix = "." + basename + ".tmp-";
         const candidates = fs.readdirSync(".").filter((name) => name.startsWith(prefix));
-        if (!candidates.length) return false;
+        if (!candidates.length) {
+          if (fs.lstatSync(basename, { throwIfNoEntry: false }))
+            throw new Error("Exclusive output already exists");
+          return false;
+        }
         const [name] = candidates;
         if (candidates.length !== 1 || !/^[1-9]\d*-[a-f0-9]{12}$/.test(name.slice(prefix.length)))
           throw new Error("Unexpected temporary publication");

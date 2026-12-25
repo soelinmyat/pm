@@ -8127,6 +8127,11 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.writeFileSync(list, savedList);
   const priorReportPath = dir + "/report.json";
   const report = path.join(root, priorReportPath);
+  const branch = git(root, ["branch", "--show-current"]).trim();
+  git(root, ["switch", "-c", "other-correction"]);
+  assert.match(seal().stderr, /branch/);
+  assert.equal(fs.existsSync(report), false);
+  git(root, ["switch", branch]);
   const drift = path.join(root, ".pm/drift.cjs");
   fs.writeFileSync(
     drift,
