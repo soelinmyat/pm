@@ -8009,6 +8009,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     'module.exports = { value: 2, text: "// text", re: /abc/gi };\nb();\nb(); c();\n',
     'module.exports = { value: 2, text: "// text", re: /abc/gi }; b(); b(); c();\n// adjacent\n',
     baseline.replace('"// text"', "`// text`"),
+    baseline.replace("module.exports", 'module["exports"]'),
+    baseline.replace("module.exports", "module[`exports`]"),
     baseline.replace("/abc/gi", "/abc/ig"),
     baseline.replace("value:", '"value":'),
     baseline.replace("value: 2", "value: /* unchanged */ 2"),

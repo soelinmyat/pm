@@ -3271,20 +3271,19 @@ function correctionTokens(bytes, filename) {
       while (cursor < token.start) if (source[cursor++] === "\n") line++;
       // JSON escapes embedded NULs. Delimit both ends for exact token boundaries.
       const raw = source.slice(token.start, token.end);
-      const entry = lines.get(line) || { exact: "", significant: "" };
+      const entry = lines.get(line) || { exact: "", values: [] };
       entry.exact += JSON.stringify(raw) + "\0";
-      // Require a second difference after discarding optional punctuation
-      // and normalizing equivalent spellings of identifiers and literals.
-      const label = token.type.label;
-      if (!(label.length === 1 && ",;(){}[]`".includes(label))) {
-        const atom =
+      // Require loss of a decoded value, never just punctuation or order.
+      // Conflate equivalent spellings across identifiers and literal kinds.
+      if (
+        token.type.keyword ||
+        ["name", "string", "template", "num", "regexp"].includes(token.type.label)
+      ) {
+        const value =
           token.type === acorn.tokTypes.regexp
             ? "/" + token.value.pattern + "/" + [...token.value.flags].sort().join("")
-            : String(token.value ?? raw);
-        // Compare decoded spellings across token kinds. A static template,
-        // string, identifier or numeric property key can denote the same text.
-        // Deliberately refuse ambiguous changes even if the raw tokens differ.
-        entry.significant += JSON.stringify(atom) + "\0";
+            : token.value;
+        if (value !== null && value !== undefined && value !== "") entry.values.push(String(value));
       }
       lines.set(line, entry);
       if (raw.includes("\n")) {
@@ -3507,13 +3506,12 @@ function incompleteRecord(root, targetPath, correction, ledger) {
           if (!hunks.length) changed.set(anchor.path, null);
           else {
             const after = content(correction);
-            const stream = (key) =>
-              "\0" + [...after.lines.values()].map((row) => row[key]).join("");
+            const rows = [...after.lines.values()];
             changed.set(anchor.path, {
               hunks,
               before: content(old),
-              exact: stream("exact"),
-              significant: stream("significant"),
+              exact: "\0" + rows.map((row) => row.exact).join(""),
+              values: new Set(rows.flatMap((row) => row.values)),
               ambiguous: after.ambiguous,
             });
           }
@@ -3541,16 +3539,12 @@ function incompleteRecord(root, targetPath, correction, ledger) {
             )
               continue;
             const text = change.before.lines.get(n);
-            if (!text?.significant || change.before.ambiguous.has(n)) continue;
-            scanBudget -=
-              change.exact.length +
-              change.significant.length +
-              text.exact.length +
-              text.significant.length;
+            if (!text?.values.length || change.before.ambiguous.has(n)) continue;
+            scanBudget -= change.exact.length + text.exact.length;
             if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
             if (
               !change.exact.includes("\0" + text.exact) &&
-              !change.significant.includes("\0" + text.significant)
+              text.values.some((value) => !change.values.has(value))
             )
               return true;
           }
