@@ -1847,7 +1847,11 @@ function frozenPathChange(root, target, changed) {
   // anchor intersects a real changed hunk, so a driver or config that reshapes
   // it decides which claims a reviewer is allowed to make. `--unified=0` still
   // wins over the pinned diff.context.
-  const patch = git(root, trustedDiffArgs("--unified=0", "--no-color", ...common), "utf8");
+  const patch = git(
+    root,
+    trustedDiffArgs("--inter-hunk-context=0", "--unified=0", "--no-color", ...common),
+    "utf8"
+  );
   const hunks = parseHunks(patch);
   const summary = git(root, trustedDiffArgs("--summary", ...common), "utf8").trim();
   const numstat = git(root, trustedDiffArgs("--numstat", ...common), "utf8").trim();
@@ -3273,7 +3277,10 @@ function correctionTokens(bytes, filename) {
       // and normalizing equivalent spellings of identifiers and literals.
       const label = token.type.label;
       if (!(label.length === 1 && ",;(){}[]`".includes(label))) {
-        const atom = token.type === acorn.tokTypes.regexp ? raw : String(token.value ?? raw);
+        const atom =
+          token.type === acorn.tokTypes.regexp
+            ? "/" + token.value.pattern + "/" + [...token.value.flags].sort().join("")
+            : String(token.value ?? raw);
         // Compare decoded spellings across token kinds. A static template,
         // string, identifier or numeric property key can denote the same text.
         // Deliberately refuse ambiguous changes even if the raw tokens differ.
@@ -3601,6 +3608,15 @@ function sealIncomplete(root, targetPath, pins) {
   );
   const dir = path.posix.dirname(targetPath);
   const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
+  const review = path.join(root, canonicalRoot);
+  if (
+    fs.readdirSync(review).includes("report.json") ||
+    fs.readdirSync(path.join(review, "runs")).some((name) => name !== record.run_id) ||
+    fs
+      .readdirSync(path.dirname(path.join(root, dir)))
+      .some((name) => /^round-/.test(name) && name !== "round-1")
+  )
+    throw new Error("Cannot seal over prior Dev Review artifacts");
   const session = canonicalRoot.replace(/review$/, "session.json");
   const live = require("./review-target").loadDevContext(root, session, {
     firstReviewOnly: true,

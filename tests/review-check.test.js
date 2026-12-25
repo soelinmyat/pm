@@ -1127,6 +1127,22 @@ test("rename anchors cannot swap current and old path sides", () => {
   assert.match(JSON.stringify(issues), /head anchors must use the frozen current path/);
 });
 
+test("inter-hunk configuration cannot turn unchanged context into cited changes", () => {
+  const { root } = makeFixture({ maxWorkers: 2, multiline: true });
+  fs.writeFileSync(path.join(root, "src/example.js"), "start();\nconst stable = true;\nend();\n");
+  git(root, ["commit", "-am", "Changes around stable declaration"]);
+  git(root, ["config", "diff.interHunkContext", "100"]);
+  const target = buildReviewTarget({ root, maxWorkers: 2 });
+  const finding = validFinding("bug");
+  const anchor = finding.change_anchors[0];
+  anchor.line_start = anchor.line_end = 2;
+  finding.evidence.push({ kind: "source", ref: "src/example.js:2" });
+  finding.id = findingId(finding);
+  const issues = [];
+  validateSignal(root, finding, "reviewer-1", ["bug"], target, "finding", issues);
+  assert.match(JSON.stringify(issues), /does not intersect a head changed hunk/);
+});
+
 test("changed-hunk policy accepts a stable primary line only with a causal hunk anchor", () => {
   const fixture = makeFixture({ maxWorkers: 2, multiline: true });
   const target = fixture.target;
@@ -7879,7 +7895,7 @@ function exerciseIncomplete(t, multiline) {
   const source = path.join(root, "src/example.js");
   const baseline = multiline
     ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
-    : 'module.exports = { value: 2, text: "// text" }; b();\nb();\nc();\n\n';
+    : 'module.exports = { value: 2, text: "// text", re: /abc/gi }; b();\nb();\nc();\n\n';
   fs.writeFileSync(source, baseline);
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
@@ -7990,9 +8006,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
   for (const text of [
-    'module.exports = { value: 2, text: "// text" };\nb();\nb(); c();\n',
-    'module.exports = { value: 2, text: "// text" }; b(); b(); c();\n// adjacent\n',
+    'module.exports = { value: 2, text: "// text", re: /abc/gi };\nb();\nb(); c();\n',
+    'module.exports = { value: 2, text: "// text", re: /abc/gi }; b(); b(); c();\n// adjacent\n',
     baseline.replace('"// text"', "`// text`"),
+    baseline.replace("/abc/gi", "/abc/ig"),
     baseline.replace("value:", '"value":'),
     baseline.replace("value: 2", "value: /* unchanged */ 2"),
     baseline.replace(" };", ", };"),
@@ -8082,6 +8099,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   write(root, devSessionPath, prior);
   assert.match(seal().stderr, /prior Dev Review/);
   write(root, devSessionPath, session);
+  const canonical = ".pm/dev-sessions/example/review/report.json";
+  write(root, canonical, { outcome: "passed", run_id: "previous" });
+  assert.match(seal().stderr, /prior Dev Review/);
+  fs.unlinkSync(path.join(root, canonical));
   const list = path.join(root, pins),
     savedList = fs.readFileSync(list);
   fs.appendFileSync(list, "\n" + binding(root, targetPath).sha256 + "  " + targetPath);
