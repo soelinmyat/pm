@@ -53,9 +53,26 @@ function validLauncher(value, runtime = astra) {
   );
 }
 
-function parseReviewMessage(text) {
+function parseReviewMessage(text, independent) {
   if (typeof text !== "string") throw new Error("Expected review message");
   const output = JSON.parse(text);
+  // Only an initial carry may supply additions. Legacy full answers still
+  // undergo the exact retention check and are never repaired here.
+  if (independent && Object.hasOwn(output ?? {}, "additional_findings")) {
+    const { verdicts, additional_findings: additions } = output;
+    if (!Array.isArray(verdicts) || !Array.isArray(additions) || Object.keys(output).length !== 2)
+      throw new Error("Expected only verdicts and additional_findings");
+    const { findingId } = require("./review-contract");
+    const location = (row) => findingId({ ...row, evidence: [] });
+    const ids = new Set(independent.findings.map((row) => row.id));
+    const occupied = new Set(independent.findings.map(location));
+    for (const row of additions) {
+      if (!row?.id || ids.has(row.id) || occupied.has(location(row)))
+        throw new Error("Conflicting carry finding");
+      ids.add(row.id);
+    }
+    return { verdicts, findings: independent.findings.concat(additions) };
+  }
   if (
     !Array.isArray(output?.verdicts) ||
     !Array.isArray(output.findings) ||

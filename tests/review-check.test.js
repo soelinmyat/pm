@@ -7209,6 +7209,8 @@ for (const scenario of [
   "downgraded",
   "ordinary",
   "consolidation",
+  "unsupported-delta-consolidation",
+  "delta-consolidation",
   "initial-consolidation",
   "late-draft",
   "initial-lookup",
@@ -7346,6 +7348,8 @@ for (const scenario of [
         "current",
         "mixed",
         "accepted",
+        "unsupported-delta-consolidation",
+        "delta-consolidation",
         "initial-consolidation",
         "late-target",
         "initial-lookup",
@@ -7380,6 +7384,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 `,
       { mode: 0o755 }
     );
+    const delta = scenario.endsWith("delta-consolidation");
     const run = (findings = [], ordinary = scenario === "ordinary", selected = worker) =>
       spawnSync(
         process.execPath,
@@ -7419,14 +7424,44 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             FINAL: JSON.stringify({
               verdicts: original.verdicts.map((v) => ({
                 ...v,
-                outcome: findings.some((x) => x.category === v.lens) ? "findings" : "clean",
+                outcome:
+                  findings.some((x) => x.category === v.lens) || (delta && v.lens === "bug")
+                    ? "findings"
+                    : "clean",
               })),
-              findings,
+              [delta ? "additional_findings" : "findings"]: findings,
             }),
           },
         }
       );
     write(f.root, ".pm/carry.json", ["prior signals"]);
+    if (delta) {
+      const extra = uniqueFindings("quality", 1)[0];
+      if (scenario === "unsupported-delta-consolidation") {
+        extra.evidence[0].ref = "src/missing.js:1";
+        extra.id = findingId(extra);
+      }
+      const launch = run([extra], "initial");
+      assert.equal(launch.status, 0, launch.stderr);
+      const result = JSON.parse(launch.stdout);
+      assert.deepEqual(result.findings, [validFinding("bug"), extra]);
+      const receipt = JSON.parse(fs.readFileSync(path.join(f.root, result.launcher.path)));
+      assert.deepEqual(JSON.parse(receipt.text).additional_findings, [extra]);
+      write(f.root, f.resultPaths[0], result);
+      const checked = generate(f, {
+        reportStage: "draft",
+        reportPath: dir + "/draft-report.json",
+        htmlPath: dir + "/draft-report.html",
+      });
+      if (scenario === "unsupported-delta-consolidation") {
+        assert.equal(checked.ok, false);
+        assert.match(JSON.stringify(checked.issues), /evidence/);
+        return;
+      }
+      assert.ok(checked.ok, JSON.stringify(checked.issues));
+      assert.equal(checked.report.blockers.length, 2);
+      return;
+    }
     if (scenario === "initial-consolidation") {
       const failed = run([quality], "initial");
       assert.notEqual(failed.status, 0);
@@ -8036,6 +8071,10 @@ test("reserved grouping imports 4+3+21 and four independent additions without an
   });
   assert.ok(final.ok, JSON.stringify(final.issues));
   assert.equal(final.report.blockers.length, 6);
+  const reservationPath = path.join(f.root, base, "redispatch.json");
+  fs.appendFileSync(reservationPath, " ");
+  assert.match(JSON.stringify(check().issues), /Changed grouping reservation/);
+  fs.writeFileSync(reservationPath, JSON.stringify(reservation));
   fs.appendFileSync(path.join(f.root, paths[0]), " ");
   assert.equal(check().ok, false);
 });

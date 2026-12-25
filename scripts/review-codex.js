@@ -29,7 +29,16 @@ function protocolBudget(remaining = 64 * 1024 * 1024) {
 }
 
 // One ephemeral thread per allocation. Never override its settings on turn/start.
-function observe(prompt, send, carry, lenses, runtime = astra, preserve, grouped = false) {
+function observe(
+  prompt,
+  send,
+  carry,
+  lenses,
+  runtime = astra,
+  preserve,
+  grouped = false,
+  initial = false
+) {
   let independent, firstAnswer;
   // Notifications may precede their RPC response. They must agree with it,
   // but only the response can acknowledge the requested thread or turn.
@@ -189,7 +198,7 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve, grouped
     );
     if (size > RESPONSE_BYTES / (carry ? 2 : 1))
       throw new Error("Final message exceeds its launcher receipt budget");
-    const output = parseReviewMessage(text);
+    const output = parseReviewMessage(text, initial ? firstAnswer : undefined);
     if (carry && !independent) {
       require("./review-check").validateIndependentReview(output, lenses);
       firstAnswer = output;
@@ -206,7 +215,9 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve, grouped
             {
               type: "text",
               text:
-                "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings." +
+                (initial
+                  ? "Check these unverified hypotheses against the same diff. Return only JSON with verdicts for all lenses covering the combined findings and additional_findings containing only substantiated new findings. Independent findings are retained automatically. Never repeat or revise them."
+                  : "Check these unverified hypotheses against the same diff. Return consolidated verdicts and findings in the same JSON format. Copy every independent finding unchanged, including severity and evidence. Add only substantiated new findings.") +
                 EVIDENCE_REMINDER +
                 "\n" +
                 carry,
@@ -227,7 +238,15 @@ function observe(prompt, send, carry, lenses, runtime = astra, preserve, grouped
   };
 }
 
-async function launch(prompt, carry, lenses, runtime = astra, preserve, grouped = false) {
+async function launch(
+  prompt,
+  carry,
+  lenses,
+  runtime = astra,
+  preserve,
+  grouped = false,
+  initial = false
+) {
   const started = performance.now();
   let stage = "startup",
     stageStarted = started,
@@ -317,7 +336,8 @@ async function launch(prompt, carry, lenses, runtime = astra, preserve, grouped 
       lenses,
       runtime,
       preserve,
-      grouped
+      grouped,
+      initial
     );
     const read = async () => {
       try {
@@ -435,7 +455,8 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
         worker.lenses,
         worker.runtime,
         correction?.preserve,
-        correction.mode?.includes("overflow")
+        correction.mode?.includes("overflow"),
+        !correction.prior
       ));
     const { worker_id, profile, runtime, lenses } = worker;
     const binding = { path: targetPath, sha256: digest(bytes) };

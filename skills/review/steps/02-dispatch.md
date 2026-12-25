@@ -48,6 +48,12 @@ When step 7 applies, pass the project-relative file of this worker's carry
 groups as a third argument after the worker ID. Keep those hypotheses out of
 the initial brief. The launcher sends them after the independent answer,
 checks both turns on the same thread and records the consolidated result.
+On initial native carry, return combined `verdicts` and only substantiated
+new records in `additional_findings`. The launcher and checker independently
+append them to the exact first answer. Reused IDs and ambiguous overlaps
+with an independent rule at the same range block composition. Both original
+turns remain in the receipt. Legacy full answers and redispatches still
+require unchanged independent findings. Never convert an old observation.
 Startup is bounded to 2 minutes; independent and carry turns each have a fixed
 30-minute budget starting at their turn request. Progress does not reset it.
 Preserve the stage/elapsed diagnostic on timeout or process failure. A failed

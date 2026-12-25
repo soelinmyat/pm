@@ -1127,6 +1127,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       throw new Error("Reused launcher thread or turn");
     turns.add(launcher.turnId);
     threads.add(launcher.threadId);
+    let independent;
     if (Object.hasOwn(file.value, "independent")) {
       const first = file.value.independent;
       closed(first, ["launcher", "text"], "launcher independent pass", issues);
@@ -1136,8 +1137,9 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
         turns.has(first.launcher.turnId)
       )
         throw new Error("Invalid independent launcher turn");
+      independent = parseReviewMessage(first.text);
       validateIndependentReview(
-        parseReviewMessage(first.text),
+        independent,
         result.lenses,
         result.findings,
         Boolean(file.value.redispatch)
@@ -1163,7 +1165,10 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
       )
         throw new Error("Changed grouping receipt");
     }
-    const output = parseReviewMessage(text);
+    const output = parseReviewMessage(
+      text,
+      file.value.redispatch || file.value.correction ? undefined : independent
+    );
     if (
       !require("node:util").isDeepStrictEqual(output, {
         verdicts: result.verdicts,
@@ -3362,8 +3367,12 @@ function checkCorrection(
     );
   }
   const grouped = history.errors.has("overflow");
-  if (!grouped && (receipt.grouping || result.findings.length > MAX_FINDINGS_PER_REVIEWER))
-    throw new Error("Expected reserved overflow grouping");
+  if (receipt.grouping) {
+    if (!grouped || !history.archive("redispatch").bytes.equals(Buffer.from(history.reservation)))
+      throw new Error("Changed grouping reservation");
+  } else if (!grouped && result.findings.length > MAX_FINDINGS_PER_REVIEWER) {
+    throw new Error("Oversized result requires a reserved grouping turn");
+  }
   for (const prior of history.prior) {
     if (
       unmatchedSignals(
