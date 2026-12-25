@@ -327,6 +327,10 @@ COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
   "1.16.24",
   new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.23"), "1.16.23"])
 );
+COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.set(
+  "1.16.25",
+  new Set([...COMPATIBLE_NATIVE_EVIDENCE_VERSIONS.get("1.16.24"), "1.16.24"])
+);
 function currentNativeEvidenceVersion(version) {
   return (
     version === PLUGIN_VERSION ||
@@ -607,6 +611,10 @@ SPARSE_CONTENT_PRODUCER_VERSIONS.set(
 SPARSE_CONTENT_PRODUCER_VERSIONS.set(
   "1.16.24",
   new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.23"), "1.16.24"])
+);
+SPARSE_CONTENT_PRODUCER_VERSIONS.set(
+  "1.16.25",
+  new Set([...SPARSE_CONTENT_PRODUCER_VERSIONS.get("1.16.24"), "1.16.25"])
 );
 const HISTORICAL_CAPTURE_PRODUCER_VERSIONS = new Set([
   "1.14.6",
@@ -2972,6 +2980,7 @@ function validateTrustedStateAssertion(root, manifest, routeFile, coverage, labe
         "1.16.22",
         "1.16.23",
         "1.16.24",
+        "1.16.25",
       ]).has(manifest.observation.producer.version)
     )
       throw new Error("native file-label focus requires an explicitly supported producer");

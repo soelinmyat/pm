@@ -3470,7 +3470,7 @@ function incompleteRecord(root, targetPath, correction, ledger, sealing = false)
       !same(last ?? first, { launcher: receipt.launcher, text: receipt.text }) ||
       !read(retry + "1.json").equals(bytes) ||
       !read(retry + "1.pending.json").equals(bytes) ||
-      read(retry + "1.pending.json.sha256").toString() !== result.sha256
+      !read(retry + "1.pending.json.sha256").equals(Buffer.from(result.sha256))
     )
       throw new Error("Changed initial archive");
     if (files[result.value.launcher.path] !== result.value.launcher.sha256)
@@ -3650,11 +3650,19 @@ function sealIncomplete(root, targetPath, pins) {
       throw new Error("Changed Dev context");
   }
   checkDev();
-  const expected = Object.entries(record.files)
-    .map(([name, hash]) => hash + "  " + name)
-    .sort();
   const pinBytes = readProjectInput(root, pins, MAX_JSON_BYTES).bytes;
   const supplied = pinBytes.toString().trimEnd().split("\n").sort();
+  // incompleteRecord verified these exact bytes against the pending file.
+  // Its pin remains mandatory. Any supplied sidecar pin must also match.
+  const derived = new Set();
+  for (const { worker_id } of record.allocation) {
+    const pending = retryDirectory(targetPath, worker_id) + "1.pending.json";
+    if (supplied.includes(record.files[pending] + "  " + pending)) derived.add(pending + ".sha256");
+  }
+  const expected = Object.entries(record.files)
+    .filter(([name, hash]) => !derived.has(name) || supplied.includes(hash + "  " + name))
+    .map(([name, hash]) => hash + "  " + name)
+    .sort();
   if (!require("node:util").isDeepStrictEqual(expected, supplied))
     throw new Error("Missing or changed evidence pins");
   // Check the corrected tree against the live base before irreversibly binding it.
