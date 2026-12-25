@@ -8011,6 +8011,19 @@ test("reserved grouping imports 4+3+21 and four independent additions without an
   fs.writeFileSync(path.join(f.root, f.resultPaths[2]), restored.stdout);
   const checked = check();
   assert.ok(checked.ok, JSON.stringify(checked.issues));
+  const html = checkReview({
+    root: f.root,
+    targetPath: f.targetPath,
+    resultPaths: f.resultPaths,
+    reportPath: f.roundReportPath,
+    humanReportPath: f.roundHtmlPath,
+    validateOnly: true,
+  });
+  assert.ok(
+    html.issues.some(
+      (x) => x.path === "report.human_report" && /HTML layout limit.*24 findings/.test(x.message)
+    )
+  );
   assert.equal(checked.report.findings.length, 32);
   assert.equal(checked.report.findings.filter((x) => x.severity === "high").length, 6);
   assert.equal(checked.report.outcome, "failed");
@@ -8025,4 +8038,20 @@ test("reserved grouping imports 4+3+21 and four independent additions without an
   assert.equal(final.report.blockers.length, 6);
   fs.appendFileSync(path.join(f.root, paths[0]), " ");
   assert.equal(check().ok, false);
+});
+
+test("ordinary remediation agreement retains the 24-ID limit", (t) => {
+  const f = makeFixture({ maxWorkers: 1 });
+  t.after(() => {
+    for (const dir of [f.root, f.root + "-origin.git"])
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const finding = validFinding("quality");
+  finding.remediation_agreement = {
+    remedy: "Apply the shared fix.",
+    finding_ids: [finding.id, ...uniqueFindings("quality", 24).map((x) => x.id)],
+  };
+  const issues = [];
+  validateSignal(f.root, finding, "reviewer-1", ["quality"], f.target, "finding", issues);
+  assert.ok(issues.some((x) => x.path.includes("remediation_agreement")));
 });

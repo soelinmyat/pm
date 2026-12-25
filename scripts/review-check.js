@@ -262,7 +262,13 @@ function checkReview(options) {
       }
     }
   }
-  if (signals.length > MAX_FINDINGS_PER_ROUND && (!grouped || options.humanReportPath))
+  if (signals.length > MAX_FINDINGS_PER_ROUND && grouped && options.humanReportPath)
+    add(
+      issues,
+      "report.human_report",
+      "HTML layout limit: at most 24 findings. Use structured output."
+    );
+  if (signals.length > MAX_FINDINGS_PER_ROUND && !grouped)
     add(
       issues,
       "results",
@@ -1369,7 +1375,7 @@ function validateSignal(root, finding, reviewerId, assignedLenses, target, label
       if (
         !Array.isArray(agreement.finding_ids) ||
         !agreement.finding_ids.length ||
-        agreement.finding_ids.length > MAX_GROUPED_FINDINGS ||
+        agreement.finding_ids.length > MAX_FINDINGS_PER_ROUND ||
         !agreement.finding_ids.includes(finding.id) ||
         new Set(agreement.finding_ids).size !== agreement.finding_ids.length ||
         agreement.finding_ids.some((id) => typeof id !== "string" || !/^rv-[a-f0-9]{20}$/.test(id))
