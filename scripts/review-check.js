@@ -1684,11 +1684,8 @@ function validateChangedLineRange(root, target, changed, end, label, issues) {
   }
 }
 
-function validateChangeAnchors(root, finding, target, label, issues) {
-  const anchors = finding.change_anchors;
-  if (!Array.isArray(anchors) || anchors.length < 1 || anchors.length > MAX_CHANGE_ANCHORS)
-    return add(issues, label, `must contain 1 through ${MAX_CHANGE_ANCHORS} causal anchors`);
-  const gitEvidence = (finding.evidence || [])
+function gitLocators(finding) {
+  return (finding.evidence || [])
     .filter(
       (item) =>
         object(item) &&
@@ -1697,6 +1694,13 @@ function validateChangeAnchors(root, finding, target, label, issues) {
     )
     .map((item) => ({ ref: item.ref, locator: parseGitLocator(item.ref) }))
     .filter((item) => item.locator);
+}
+
+function validateChangeAnchors(root, finding, target, label, issues) {
+  const anchors = finding.change_anchors;
+  if (!Array.isArray(anchors) || anchors.length < 1 || anchors.length > MAX_CHANGE_ANCHORS)
+    return add(issues, label, `must contain 1 through ${MAX_CHANGE_ANCHORS} causal anchors`);
+  const gitEvidence = gitLocators(finding);
   const primaryRefs = new Set([
     `${finding.file}:${finding.line_start}`,
     `${finding.file}:${finding.line_start}-${finding.line_end}`,
@@ -3467,10 +3471,23 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         }
         const change = changed.get(anchor.path);
         if (!change) return false;
+        const citations = gitLocators(finding)
+          .map((item) => item.locator)
+          .filter((loc) => loc.path === anchor.path);
+        const original = frozenPathChange(
+          root,
+          t,
+          t.changed_files.find((row) => row.path === anchor.path)
+        );
         return change.hunks.some((hunk) => {
           if (!overlapsHunk([hunk], { ...anchor, side: "base" })) return false;
           const end = Math.min(hunk.old_start + hunk.old_count - 1, anchor.line_end);
           for (let n = Math.max(hunk.old_start, anchor.line_start); n <= end; n++) {
+            if (
+              !citations.some((loc) => loc.start <= n && n <= loc.end) ||
+              !overlapsHunk(original.hunks, { side: "head", line_start: n, line_end: n })
+            )
+              continue;
             const text = change.before[n - 1].replace(/\s/g, "");
             if (!text) continue;
             scanBudget -= change.after.length + text.length;
@@ -3522,7 +3539,13 @@ function verifyIncomplete(root, record, next, ledger) {
 
 function sealIncomplete(root, targetPath, pins) {
   assertCleanWorktree(root);
-  const record = incompleteRecord(root, targetPath, git(root, ["rev-parse", "HEAD"]).trim());
+  const ledger = { paths: new Set(), bytes: 0 };
+  const record = incompleteRecord(
+    root,
+    targetPath,
+    git(root, ["rev-parse", "HEAD"]).trim(),
+    ledger
+  );
   const dir = path.posix.dirname(targetPath);
   const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
   const session = canonicalRoot.replace(/review$/, "session.json");
@@ -3562,6 +3585,24 @@ function sealIncomplete(root, targetPath, pins) {
   const body = JSON.stringify(record) + "\n";
   if (Buffer.byteLength(body) > MAX_JSON_BYTES)
     throw new Error("Predecessor exceeds report budget");
+  if (!require("node:util").isDeepStrictEqual(record, JSON.parse(body)))
+    throw new Error("Predecessor cannot round trip");
+  chargeHistory(ledger, dir + "/report.json", Buffer.byteLength(body));
+  chargeHistory(
+    ledger,
+    dir.replace(/round-1$/, "round-2") + "/target.json",
+    Buffer.byteLength(
+      JSON.stringify(
+        {
+          ...preview,
+          review_round: 2,
+          prior_report: { path: dir + "/report.json", sha256: digest(body) },
+        },
+        null,
+        2
+      ) + "\n"
+    )
+  );
   projectFile.writeProjectTextAtomic(root, dir + "/report.json", body, {
     replace: false,
     fileMode: 0o600,

@@ -7968,6 +7968,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.writeFileSync(path.join(root, "src/other.js"), "module.exports = { value: 4 };\n");
   git(root, ["commit", "-am", "Only peer source"]);
   assert.match(seal().stderr, /cited source range/);
+  fs.writeFileSync(source, baseline.replace("c();", "d();"));
+  git(root, ["commit", "-am", "Uncited edit inside broad anchor"]);
+  assert.match(seal().stderr, /cited source range/);
   fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
@@ -8057,6 +8060,11 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   write(root, devSessionPath, prior);
   assert.match(seal().stderr, /prior Dev Review/);
   write(root, devSessionPath, session);
+  const list = path.join(root, pins),
+    savedList = fs.readFileSync(list);
+  fs.appendFileSync(list, "\n" + binding(root, targetPath).sha256 + "  " + targetPath);
+  assert.match(seal().stderr, /evidence pins/);
+  fs.writeFileSync(list, savedList);
   const sealed = seal();
   assert.equal(sealed.status, 0, sealed.stderr);
   const priorReportPath = dir + "/report.json";
