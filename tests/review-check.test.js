@@ -7873,7 +7873,8 @@ test("incomplete native predecessor requires authentic carry failure and a corre
     profile: "codex-astra-63",
   };
   const source = path.join(root, "src/example.js");
-  fs.appendFileSync(source, "\n");
+  const baseline = "module.exports = { value: 2 }; b();\nb();\nc();\n\n";
+  fs.writeFileSync(source, baseline);
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
   const peer = validFinding("quality");
@@ -7881,7 +7882,7 @@ test("incomplete native predecessor requires authentic carry failure and a corre
   peer.change_anchors[0].affected_ref = peer.evidence[0].ref = "src/other.js:1";
   peer.id = findingId(peer);
   const signal = validFinding("bug");
-  signal.change_anchors[0].line_end = 2;
+  signal.change_anchors[0].line_end = 4;
   write(root, targetPath, first);
   const dir = path.dirname(targetPath);
   const bin = path.join(root, ".pm/bin");
@@ -7970,7 +7971,15 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
-  fs.writeFileSync(source, "module.exports = { value: 2 };\n");
+  for (const text of [
+    "module.exports = { value: 2 };\nb();\nb(); c();\n",
+    "module.exports = { value: 2 }; b(); b(); c();\n// adjacent\n",
+  ]) {
+    fs.writeFileSync(source, text);
+    git(root, ["commit", "-am", "Reflow without substantive correction"]);
+    assert.match(seal().stderr, /cited source range/);
+  }
+  fs.writeFileSync(source, baseline.slice(0, -1));
   git(root, ["commit", "-am", "Remove blank line"]);
   assert.match(seal().stderr, /cited source range/);
   fs.appendFileSync(source, "\n");

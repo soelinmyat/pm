@@ -3430,6 +3430,7 @@ function incompleteRecord(root, targetPath, correction, ledger) {
     }
   }
   inventory(dir, 2);
+  let scanBudget = MAX_REVIEW_HISTORY_BYTES;
   const changed = new Map();
   if (
     !changedIndependent.some((finding) =>
@@ -3449,27 +3450,35 @@ function incompleteRecord(root, targetPath, correction, ledger) {
             anchor.path
           );
           const hunks = parseHunks(git(root, ["--literal-pathspecs", ...args]));
-          const lines = (commit) =>
-            readCommittedBlob(root, commit, anchor.path).toString().split("\n");
-          if (!hunks.length) changed.set(anchor.path, []);
-          else {
-            const before = lines(old),
-              after = lines(correction);
-            const content = (rows, start, count) =>
-              rows
-                .slice(start - 1, start - 1 + count)
-                .join("")
-                .replace(/\s/g, "");
-            changed.set(
-              anchor.path,
-              hunks.filter((h) => {
-                const removed = content(before, h.old_start, h.old_count);
-                return removed && removed !== content(after, h.new_start, h.new_count);
-              })
-            );
-          }
+          // Git can split a whitespace reflow into separate replacement hunks.
+          // Compare the cited old lines against the whole corrected blob, so an
+          // adjacent addition cannot disguise retained text as a correction.
+          const content = (commit) => readFrozenBlob(root, t, commit, anchor.path).toString();
+          changed.set(
+            anchor.path,
+            hunks.length
+              ? {
+                  hunks,
+                  before: content(old).split("\n"),
+                  after: content(correction).replace(/\s/g, ""),
+                }
+              : null
+          );
         }
-        return overlapsHunk(changed.get(anchor.path), { ...anchor, side: "base" });
+        const change = changed.get(anchor.path);
+        if (!change) return false;
+        return change.hunks.some((hunk) => {
+          if (!overlapsHunk([hunk], { ...anchor, side: "base" })) return false;
+          const end = Math.min(hunk.old_start + hunk.old_count - 1, anchor.line_end);
+          for (let n = Math.max(hunk.old_start, anchor.line_start); n <= end; n++) {
+            const text = change.before[n - 1].replace(/\s/g, "");
+            if (!text) continue;
+            scanBudget -= change.after.length + text.length;
+            if (scanBudget < 0) throw new Error("Correction scan exceeds review budget");
+            if (!change.after.includes(text)) return true;
+          }
+          return false;
+        });
       })
     )
   )
