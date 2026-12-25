@@ -292,7 +292,7 @@ native Review. Select an exact available model and effort; each native reviewer
 requires a matching completed Codex turn. Legacy exact profiles, including
 `codex-astra-63` Medium, retain their identities. No silent fallback is allowed.
 
-For a completed native carry that changed an independent finding, [seal a blocked predecessor](skills/review/steps/02-dispatch.md#incomplete-native-predecessor) only after correcting cited source. Full independent Review remains required.
+For a completed native carry that changed an independent finding, [seal a blocked predecessor](skills/review/steps/02-dispatch.md#incomplete-native-predecessor) only after correcting cited source. A successful peer’s pending digest sidecar must exactly match the independently pinned pending file digest. Its own checksum is optional and enforced when supplied. Full independent Review remains required.
 
 The launcher allows 2 minutes for startup and a separate 30 minutes for each
 independent review and carry follow-up. Progress does not extend these limits.
