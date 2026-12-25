@@ -44,7 +44,7 @@ Preserve the stage/elapsed diagnostic on timeout or process failure. A failed
 launch supplies no passing result. Retry an unreserved transport failure only after diagnosis and only without completed observations. For either reserved evidence attempt below, never replay.
 Allow 64 MiB of protocol traffic per worker and 4 MiB less 8 KiB of overhead for
 the escaped final response, split equally between turns when carrying groups.
-Keep initial completed turn diagnostics in `retry/{worker-id}/initial-{independent|carry}.json` even on parsing or consolidation failure. They cannot certify a result. If stdout delivery was interrupted after initial result publication, recover the identical `retry/{worker-id}/1.json` and run Step 3 validation. When a live lookup fails after the launcher has saved an initial or ordinary `N.pending.json` and its digest but before `N.json`, restore connectivity and repeat the same command. It validates the exact retained bytes without another launch. Never install pending bytes directly. Otherwise, if a completed observation exists without that file, preserve the orphan receipt and stop blocked. Never reconstruct a result from a receipt.
+Keep initial completed turn diagnostics in `retry/{worker-id}/initial-{independent|carry}.json` even on parsing or consolidation failure. They cannot certify a result. If stdout delivery was interrupted after initial result publication, recover the identical `retry/{worker-id}/1.json` and run Step 3 validation. When a live lookup fails after the launcher has saved an initial or ordinary `N.pending.json` and its digest but before `N.json`, restore connectivity and repeat the same command. It validates the exact retained bytes without another launch. Never install pending bytes directly. Otherwise, if a completed observation exists without that file, preserve the orphan receipt and stop blocked. For a subsequent source correction see Incomplete native predecessor below. Never reconstruct a result from a receipt.
 
 For every profile, verify actual provider, model and effort against the frozen
 allocation before accepting output. If unavailable or different, stop. Never
@@ -65,6 +65,18 @@ node "$PM_PLUGIN_ROOT/scripts/review-codex.js" "$target" "$worker_id" "$carry" -
 The launcher rechecks both results and receipts and permits **one** extra launch per worker and round only for disjoint missing evidence requirements. It refuses other errors, repeated requirements and an existing reservation. It reserves before starting a fresh independent pass and supplies both sets of prior findings only during carry on that same thread. It retains bounded completed turn observations before parsing, including on consolidation failure. These diagnostics cannot certify a result. It archives the completed output as `3.json` and checks every prior signal and citation before emitting stdout. Never delete or reset the reservation. Any failure after reservation ends recovery, even for a new error. Preserve diagnostics and stop blocked. Never stack retries, regroup away findings or restart the lineage.
 
 On success install the exact stdout bytes at the canonical worker result path. If interrupted after checked publication, use the identical retained `3.json` only with `checked.json` present. Resume Step 3 with every planned result. Synthesis verifies the correction and retained bindings. All usual checks and Step 4 blocker resolution still apply.
+
+### Incomplete native predecessor
+
+A full Dev round one can stop permanently if one native reviewer changes an independent finding during carry. Preserve the original zero-byte result, worker stderr (`{worker-id}.err`), both initial observations, and every peer's initial archive, pending bytes, digest, result and receipt. Preserve an independently retained `shasum -a 256` list over the project-relative target, all files under `retry/`, `launcher/`, `results/` and every worker's stderr. Never regenerate missing pins to accept changed evidence. A recoverable pending answer, a reservation, another failed worker, invalid evidence or an existing report excludes this path.
+
+Verify the actual defect against the frozen source, add regression coverage and commit the correction on the same branch. Complete the required sweep and release preparation first. At the clean corrected commit run
+
+```bash
+node "$PM_PLUGIN_ROOT/scripts/review-check.js" --seal-incomplete "$target" "$pins"
+```
+
+This reproduces the retention failure, checks the pins and requires a non-whitespace change at a cited range in a descendant commit. Confirm the change actually fixes the defect during independent review. The exclusively created round-one `report.json` records a blocked predecessor only. It supplies no gate or reviewer result. Freeze round two at that exact commit using the same Dev session, run ID, allocation and runtime with `--round 2 --prior-report "$round1/report.json"`. Run every reviewer afresh. The native launcher supplies both versions of every retained finding to its assigned reviewer only after the new independent turn. Recheck them against current evidence. Continue normal synthesis, adjudication, QA, verification and protected delivery. Never replay an old turn or edit a sealed file.
 
 ### Exhaustive sweep (before a formal wave)
 

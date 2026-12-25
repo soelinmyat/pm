@@ -173,7 +173,7 @@ function buildReviewTarget(options) {
   )
     throw new Error("acceptance criteria must canonically equal the bound Dev session criteria");
 
-  return {
+  const built = {
     schema_version: 2,
     relevance_policy: "changed-hunk-anchor-v1",
     run_id: options.runId || `review-${crypto.randomUUID()}`,
@@ -214,6 +214,9 @@ function buildReviewTarget(options) {
     prior_report: priorReport,
     ...(priorResolution ? { prior_resolution: priorResolution } : {}),
   };
+  if (priorLoaded?.value?.kind === "incomplete-native-v1")
+    require("./review-check").verifyIncomplete(root, priorLoaded.value, built);
+  return built;
 }
 
 function assertDevReviewLineage(root, outPath, target, options = {}) {

@@ -779,6 +779,10 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
     }
     if (value && object(value)) {
       try {
+        if (value.kind === "incomplete-native-v1") {
+          verifyIncomplete(root, value, target, options[REVIEW_HISTORY_LEDGER]);
+          return;
+        }
         const prior = checkReview(
           expandFromReport({
             root,
@@ -1061,6 +1065,7 @@ function validateFrozenTarget(root, target, issues) {
   }
 }
 
+const INCOMPLETE = Symbol("incomplete");
 function checkLauncher(root, result, targetFile, threads, turns, charge, issues) {
   const receipt = result.launcher;
   const prefix = targetFile.relative.replace(/target\.json$/, "launcher/");
@@ -1073,9 +1078,28 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     if (!charge(receipt.path)) return;
     const file = readJson(root, receipt.path, "launcher", issues);
     if (!file) throw new Error("Missing launcher evidence");
+    const retained = targetFile.value[INCOMPLETE];
+    if (
+      retained &&
+      (!file.value.independent ||
+        file.value.predecessor !== targetFile.value.prior_report.sha256 ||
+        retained.threads.has(file.value.launcher?.threadId) ||
+        retained.turns.has(file.value.launcher?.turnId) ||
+        retained.turns.has(file.value.independent?.launcher?.turnId))
+    )
+      throw new Error("Expected fresh independent predecessor check");
     closed(
       file.value,
-      ["target", "worker_id", "launcher", "text", "independent", "correction", "redispatch"],
+      [
+        "target",
+        "worker_id",
+        "launcher",
+        "text",
+        "independent",
+        "correction",
+        "redispatch",
+        ...(retained ? ["predecessor"] : []),
+      ],
       "launcher observation",
       issues
     );
@@ -2701,6 +2725,12 @@ function expandFromReport(options) {
 
 function main(argv = process.argv.slice(2)) {
   try {
+    if (argv[0] === "--seal-incomplete") {
+      if (argv.length !== 3) throw new Error("Expected target and checksum list");
+      sealIncomplete(process.cwd(), argv[1], argv[2]);
+      process.stdout.write("Blocked predecessor sealed. No Review gate granted.\n");
+      return 0;
+    }
     const options = expandFromReport(parseArgs(argv));
     const result = checkReview(options);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -3205,6 +3235,241 @@ function checkCorrection(
   }
 }
 
+// This record is only a predecessor. It cannot enter the result/report writer.
+function incompleteRecord(root, targetPath, correction, ledger) {
+  const same = require("node:util").isDeepStrictEqual;
+  const issues = [];
+  function requireValid() {
+    if (issues.length) throw new Error(issues.map((x) => x.path + " " + x.message).join("; "));
+  }
+  const file = readJson(root, targetPath, "target", issues);
+  requireValid();
+  const t = file.value;
+  validateTarget(t, issues);
+  requireValid();
+  const { evidenceRoot } = reviewPathContext(targetPath, t.review_round, t.run_id);
+  const dir = evidenceRoot + "/round-1/";
+  if (
+    !t.dev_context ||
+    t.mode !== "full" ||
+    t.review_round !== 1 ||
+    targetPath !== dir + "target.json" ||
+    t.source.diff_format !== DIFF_FORMAT ||
+    t.recovery_policy !== RECOVERY_POLICY ||
+    !t.allocation.every((w) => isNativeProfile(w.profile))
+  )
+    throw new Error("Expected initial full native Dev round");
+  validateFrozenTarget(root, t, issues);
+  validateTargetBindings(root, t, evidenceRoot, { targetPath }, issues);
+  requireValid();
+  const old = t.source.commit;
+  if (old === correction || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(correction))
+    throw new Error("Requires a new correction commit");
+  git(root, ["merge-base", "--is-ancestor", old, correction]);
+  const files = {},
+    findings = [],
+    turns = new Set(),
+    threads = new Set();
+  const charge = retryCharge(root);
+  function read(name) {
+    charge(name);
+    const data = readProjectInput(root, name, MAX_JSON_BYTES).bytes;
+    if (ledger && !ledger.paths.has(name)) {
+      ledger.paths.add(name);
+      ledger.bytes += data.length;
+      if (ledger.bytes > MAX_REVIEW_HISTORY_BYTES) throw new Error("Review history exceeds budget");
+    }
+    files[name] = digest(data);
+    return data;
+  }
+  read(targetPath);
+  const planned = new Map(t.allocation.map((w) => [w.worker_id, w]));
+  let failure;
+  for (const [id, w] of planned) {
+    const retry = dir + "retry/" + id + "/";
+    const [first, last] = ["independent", "carry"].map((k) => {
+      const obs = JSON.parse(read(retry + "initial-" + k + ".json"));
+      if (
+        !same(obs.target, binding(file)) ||
+        obs.workerId !== id ||
+        !validLauncher(obs.launcher, w.runtime)
+      )
+        throw new Error("Invalid observation binding");
+      return { launcher: obs.launcher, text: obs.text };
+    });
+    const a = parseReviewMessage(first.text),
+      b = parseReviewMessage(last.text);
+    if (
+      first.launcher.threadId !== last.launcher.threadId ||
+      first.launcher.turnId === last.launcher.turnId
+    )
+      throw new Error("Expected distinct turns on one thread");
+    for (const answer of [a, b]) {
+      validateIndependentReview(answer, w.lenses);
+      const ids = new Set();
+      for (const row of answer.findings) {
+        if (ids.has(row.id)) throw new Error("Duplicate finding");
+        ids.add(row.id);
+        validateSignal(root, row, id, w.lenses, t, id, issues);
+        findings.push({
+          worker_id: id,
+          turn: answer === a ? "independent" : "carry",
+          finding: row,
+        });
+      }
+    }
+    requireValid();
+    const resultPath = dir + "results/" + id + ".json";
+    const bytes = read(resultPath);
+    const diagnostic = read(dir + id + ".err").toString();
+    if (!bytes.length) {
+      if (
+        failure ||
+        !/stage=carry\b/.test(diagnostic) ||
+        threads.has(first.launcher.threadId) ||
+        turns.has(first.launcher.turnId) ||
+        turns.has(last.launcher.turnId)
+      )
+        throw new Error("Invalid failed worker");
+      threads.add(first.launcher.threadId);
+      turns.add(first.launcher.turnId);
+      turns.add(last.launcher.turnId);
+      try {
+        validateIndependentReview(a, w.lenses, b.findings);
+      } catch (error) {
+        if (error.message !== "Consolidated answer must retain each independent finding unchanged")
+          throw error;
+        failure = { worker_id: id, error: error.message };
+      }
+      if (!failure) throw new Error("No reproducible carry failure");
+      continue;
+    }
+    const result = readJson(root, resultPath, id, issues);
+    requireValid();
+    validateResult(root, result.value, result, t, file, planned, new Set(), [], id, issues);
+    const receipt = checkLauncher(root, result.value, file, threads, turns, charge, issues);
+    requireValid();
+    if (
+      result.value.worker_id !== id ||
+      receipt.redispatch ||
+      receipt.correction ||
+      !same(first, receipt.independent) ||
+      !same(last, { launcher: receipt.launcher, text: receipt.text }) ||
+      !read(retry + "1.json").equals(bytes) ||
+      !read(retry + "1.pending.json").equals(bytes) ||
+      read(retry + "1.pending.json.sha256").toString() !== result.sha256
+    )
+      throw new Error("Changed initial archive");
+    read(result.value.launcher.path);
+  }
+  if (!failure) throw new Error("Missing incomplete observation");
+  // Fail closed on any other attempt, reservation, pending output or synthesis.
+  function inventory(prefix, depth) {
+    for (const entry of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
+      const name = prefix + entry.name;
+      if (entry.isDirectory() && depth && Object.keys(files).some((k) => k.startsWith(name + "/")))
+        inventory(name + "/", depth - 1);
+      else if (
+        !entry.isFile() ||
+        !(
+          Object.hasOwn(files, name) ||
+          name === dir + "report.json" ||
+          t.allocation.some((w) => name === dir + w.worker_id + ".brief")
+        )
+      )
+        throw new Error("Unexpected review artifact " + name);
+    }
+  }
+  inventory(dir, 2);
+  const changed = new Map();
+  if (
+    !findings.some(({ finding: f }) => {
+      if (!changed.has(f.file))
+        changed.set(
+          f.file,
+          git(root, [
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-w",
+            "-U0",
+            old,
+            correction,
+            "--",
+            f.file,
+          ])
+        );
+      return [...changed.get(f.file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+/gm)].some(
+        ([, start, count]) =>
+          Number(start) <= f.line_end && Number(start) + Number(count ?? 1) >= f.line_start
+      );
+    })
+  )
+    throw new Error("Correction must change a cited source range");
+  return {
+    threads: [...threads],
+    turns: [...turns],
+    kind: "incomplete-native-v1",
+    outcome: "blocked",
+    run_id: t.run_id,
+    review_round: 1,
+    target: binding(file),
+    source: t.source,
+    dev_context: t.dev_context,
+    allocation: t.allocation,
+    correction,
+    failure,
+    files,
+    observations: findings,
+  };
+}
+
+function verifyIncomplete(root, record, next, ledger) {
+  const same = require("node:util").isDeepStrictEqual;
+  if (
+    next.review_round !== 2 ||
+    next.run_id !== record.run_id ||
+    next.mode !== "full" ||
+    !same(record.dev_context, next.dev_context) ||
+    !same(record.allocation, next.allocation) ||
+    next.prior_report.path !== record.target.path.replace(/target\.json$/, "report.json") ||
+    !same(record, incompleteRecord(root, record.target.path, next.source.commit, ledger))
+  )
+    throw new Error("Changed incomplete predecessor or successor");
+  next[INCOMPLETE] = { threads: new Set(record.threads), turns: new Set(record.turns) };
+}
+
+function sealIncomplete(root, targetPath, pins) {
+  assertCleanWorktree(root);
+  const record = incompleteRecord(root, targetPath, git(root, ["rev-parse", "HEAD"]).trim());
+  const dir = path.posix.dirname(targetPath);
+  const session = dir.split("/review/")[0] + "/session.json";
+  const live = require("./review-target").loadDevContext(root, session, {
+    expectedSlug: dir.split("/")[2],
+    expectedMode: "full",
+  });
+  if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
+    throw new Error("Changed Dev context");
+  const expected = Object.entries(record.files)
+    .map(([name, hash]) => hash + "  " + name)
+    .sort();
+  const supplied = readProjectInput(root, pins, MAX_JSON_BYTES)
+    .bytes.toString()
+    .trimEnd()
+    .split("\n")
+    .sort();
+  if (!require("node:util").isDeepStrictEqual(expected, supplied))
+    throw new Error("Missing or changed evidence pins");
+  const body = JSON.stringify(record) + "\n";
+  if (Buffer.byteLength(body) > MAX_JSON_BYTES)
+    throw new Error("Predecessor exceeds report budget");
+  projectFile.writeProjectTextAtomic(root, dir + "/report.json", body, {
+    replace: false,
+    fileMode: 0o600,
+  });
+}
+
 function retryCharge(root) {
   const seen = new Set();
   let remaining = MAX_REVIEW_HISTORY_BYTES;
@@ -3437,6 +3702,7 @@ function exhausted(root, dir) {
   );
 }
 module.exports = {
+  verifyIncomplete,
   reserveEvidenceRetry,
   adjudicationInputEnvelope,
   boundTargetGeneratorVersion,

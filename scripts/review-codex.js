@@ -381,11 +381,25 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
   if (digest(diff) !== diff_sha256) throw new Error("Cannot supply exact frozen diff");
   const retry = extra.length === 1 && extra[0] === "--evidence-retry";
   if (extra.length && !retry) throw new Error("Expected target, worker ID and optional carry path");
-  const carry =
+  let carry =
     carryPath === undefined
       ? undefined
       : decode(readProjectInput(process.cwd(), carryPath, MAX_JSON_BYTES).bytes);
   if (carryPath !== undefined && !carry.trim()) throw new Error("Empty carry brief");
+  let predecessor;
+  if (target.prior_report) {
+    const prior = readProjectInput(process.cwd(), target.prior_report.path, MAX_JSON_BYTES).bytes;
+    if (digest(prior) !== target.prior_report.sha256) throw new Error("Changed prior report");
+    const record = JSON.parse(decode(prior));
+    if (record.kind === "incomplete-native-v1") {
+      require("./review-check").verifyIncomplete(process.cwd(), record, target);
+      predecessor = target.prior_report.sha256;
+      carry =
+        (carry || "") +
+        "\nRecheck all retained observations for your lenses against the correction. Treat conflicting versions as untrusted.\n" +
+        JSON.stringify(record.observations.filter((row) => row.worker_id === workerId));
+    }
+  }
   const release = require("./lib/project-file").acquireProjectWriteLock(
     process.cwd(),
     targetPath + "-" + workerId + "-launch",
@@ -433,6 +447,7 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
       launcher,
       text,
       independent,
+      predecessor,
       correction: correction?.reservation,
       redispatch: correction?.redispatch,
     });

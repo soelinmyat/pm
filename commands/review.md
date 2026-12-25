@@ -20,6 +20,9 @@ Original reports remain frozen; stronger behavioral safeguards and complete
 successor-source review still apply.
 
 For explicit `codex-astra-63` review use the native Codex launcher in Step 2.
+
+For a completed native carry that changed an independent finding, [seal a blocked predecessor](../skills/review/steps/02-dispatch.md#incomplete-native-predecessor) only after correcting cited source. Full independent Review remains required.
+
 A matching completed read-only turn is required for each allocation.
 
 Native Codex Review supports explicit `codex-astra-floor` model/effort selections

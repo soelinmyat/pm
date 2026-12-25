@@ -7855,3 +7855,144 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     fs.renameSync(path.join(f.root, dir, "retry"), path.join(f.root, dir, "omitted"));
     assert.match(JSON.stringify(generate(f, options).issues), /correction/);
   });
+
+test("incomplete native predecessor requires authentic carry failure and a corrected full round", (t) => {
+  const f = makeFixture({ maxWorkers: 2 });
+  const { root, targetPath } = f;
+  t.after(() => {
+    for (const p of [root, root + "-origin.git"]) fs.rmSync(p, { recursive: true, force: true });
+  });
+  const devSessionPath = ".pm/dev-sessions/example/session.json";
+  write(root, devSessionPath, createSession({ slug: "example", sourceDir: root }));
+  const opts = {
+    root,
+    devSessionPath,
+    outPath: targetPath,
+    runId: "review-test",
+    maxWorkers: 2,
+    profile: "codex-astra-63",
+  };
+  const first = buildReviewTarget(opts);
+  write(root, targetPath, first);
+  const dir = path.dirname(targetPath);
+  const bin = path.join(root, ".pm/bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node
+const send=x=>console.log(JSON.stringify(x));
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,params}=JSON.parse(line), threadId=process.env.THREAD;
+ if(id===0)send({id,result:{}});
+ if(id===1)send({id,result:{thread:{id:threadId},model:params.model,modelProvider:"openai",reasoningEffort:params.config.model_reasoning_effort,approvalPolicy:"never",sandbox:{type:"readOnly",networkAccess:false}}});
+ if(id===2||id===3){
+ if(threadId.startsWith("next") && params.input[0].text.includes("retained observations")!==(id===3))process.exit(2);
+ const turnId=threadId+"-"+id;
+ send({id,result:{turn:{id:turnId,status:"inProgress"}}});
+ send({method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text:id===2?process.env.FIRST:process.env.FINAL}]}}});
+ }
+});
+`,
+    { mode: 0o755 }
+  );
+  write(root, ".pm/carry", ["review"]);
+  const run = (args, env = {}) =>
+    spawnSync(process.execPath, args, {
+      cwd: root,
+      input: "review",
+      encoding: "utf8",
+      env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, ...env },
+    });
+  const launch = (target, prefix) =>
+    target.allocation.map((w) => {
+      const id = w.worker_id,
+        initial = prefix === "first",
+        p = initial ? targetPath : targetPath.replace("round-1", "round-2");
+      const failed = initial && w.lenses.includes("bug");
+      const answer = (carry) =>
+        JSON.stringify({
+          verdicts: w.lenses.map((lens) => ({
+            lens,
+            outcome: failed && lens === "bug" ? "findings" : "clean",
+            summary: "Checked source",
+          })),
+          findings: failed
+            ? [{ ...validFinding("bug"), ...(carry ? { impact: "Changed wording." } : {}) }]
+            : [],
+        });
+      const res = run(
+        [require.resolve("../scripts/review-codex"), p, id, ...(initial ? [".pm/carry"] : [])],
+        { THREAD: prefix + id, FIRST: answer(false), FINAL: answer(true) }
+      );
+      const result = path.dirname(p) + "/results/" + id + ".json";
+      fs.mkdirSync(path.dirname(path.join(root, result)), { recursive: true });
+      fs.writeFileSync(path.join(root, result), res.stdout);
+      fs.writeFileSync(path.join(root, path.dirname(p), id + ".err"), res.stderr);
+      if (failed) assert.match(res.stderr, /stage=carry/);
+      else assert.equal(res.status, 0, res.stderr);
+      return result;
+    });
+  launch(first, "first");
+  const pins = ".pm/first.sha256";
+  const names = fs
+    .readdirSync(path.join(root, dir), { recursive: true })
+    .map((n) => dir + "/" + n)
+    .filter((n) => fs.statSync(path.join(root, n)).isFile());
+  fs.writeFileSync(
+    path.join(root, pins),
+    names.map((n) => binding(root, n).sha256 + "  " + n).join("\n")
+  );
+  const checker = require.resolve("../scripts/review-check");
+  const seal = () => run([checker, "--seal-incomplete", targetPath, pins]);
+  assert.match(seal().stderr, /new correction/);
+  fs.writeFileSync(path.join(root, "src/example.js"), "module.exports = { value: 3 };\n");
+  git(root, ["commit", "-am", "Correct export"]);
+  const receipt = path.join(
+    root,
+    names.find((n) => n.includes("/launcher/"))
+  );
+  const bytes = fs.readFileSync(receipt);
+  fs.unlinkSync(receipt);
+  assert.notEqual(seal().status, 0);
+  fs.writeFileSync(receipt, bytes);
+  const pending = path.join(
+    root,
+    dir,
+    "retry",
+    first.allocation.find((w) => w.lenses.includes("bug")).worker_id,
+    "reserved.json"
+  );
+  fs.writeFileSync(pending, "{}");
+  assert.match(seal().stderr, /Unexpected review artifact/);
+  fs.unlinkSync(pending);
+  const sealed = seal();
+  assert.equal(sealed.status, 0, sealed.stderr);
+  const priorReportPath = dir + "/report.json";
+  const record = JSON.parse(fs.readFileSync(path.join(root, priorReportPath)));
+  assert.equal(record.outcome, "blocked");
+  assert.equal(record.observations.length, 2);
+  assert.notEqual(seal().status, 0);
+  assert.notEqual(run([checker, "--from-report", "--report", priorReportPath]).status, 0);
+  const outPath = targetPath.replace("round-1", "round-2");
+  const build = () => buildReviewTarget({ ...opts, outPath, round: 2, priorReportPath });
+  fs.appendFileSync(receipt, " ");
+  assert.throws(build);
+  fs.writeFileSync(receipt, bytes);
+  const next = build();
+  write(root, outPath, next);
+  const resultPaths = launch(next, "next");
+  const check = () =>
+    checkReview({
+      root,
+      targetPath: outPath,
+      resultPaths,
+      reportPath: ".pm/dev-sessions/example/review/report.json",
+      writeReport: true,
+      verifyBrowser: false,
+    });
+  const checked = check();
+  assert.ok(checked.ok, JSON.stringify(checked.issues));
+  assert.equal(checked.report.outcome, "passed");
+  fs.appendFileSync(receipt, " ");
+  assert.equal(check().ok, false);
+});
