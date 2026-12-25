@@ -3523,9 +3523,10 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         }
         const change = changed.get(anchor.path);
         if (!change) return false;
-        const citations = gitLocators(finding)
-          .map((item) => item.locator)
-          .filter((loc) => loc.path === anchor.path);
+        const citations = finding.evidence
+          .filter((item) => item.kind === "source")
+          .map((item) => parseGitLocator(item.ref))
+          .filter((loc) => loc?.path === anchor.path);
         const original = frozenPathChange(
           root,
           t,

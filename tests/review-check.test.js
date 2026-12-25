@@ -7909,6 +7909,9 @@ function exerciseIncomplete(t, multiline, computed = false) {
   peer.id = findingId(peer);
   const signal = validFinding("bug");
   signal.change_anchors[0].line_end = 4;
+  signal.evidence.push({ kind: "test", ref: "src/other.js:1" });
+  signal.change_anchors.push({ ...peer.change_anchors[0], affected_ref: "src/example.js:1" });
+  signal.id = findingId(signal);
   write(root, targetPath, first);
   const dir = path.dirname(targetPath);
   const bin = path.join(root, ".pm/bin");
