@@ -771,7 +771,12 @@ function validateTargetBindings(root, target, reviewRoot, options, issues) {
     if (value && object(value)) {
       try {
         if (value.kind === "incomplete-native-v1") {
-          verifyIncomplete(root, value, target, options[REVIEW_HISTORY_LEDGER]);
+          target[INCOMPLETE] = verifyIncomplete(
+            root,
+            value,
+            target,
+            options[REVIEW_HISTORY_LEDGER]
+          );
           return;
         }
         const prior = checkReview(
@@ -1072,7 +1077,7 @@ function checkLauncher(root, result, targetFile, threads, turns, charge, issues)
     const retained = targetFile.value[INCOMPLETE];
     if (
       retained &&
-      (!file.value.independent ||
+      ((retained.workers.has(result.worker_id) && !file.value.independent) ||
         file.value.predecessor !== targetFile.value.prior_report.sha256 ||
         retained.threads.has(file.value.launcher?.threadId) ||
         retained.turns.has(file.value.launcher?.turnId) ||
@@ -3280,6 +3285,7 @@ function incompleteRecord(root, targetPath, correction, ledger) {
   read(targetPath, file.bytes);
   if (t.upstream?.design_critique) read(t.upstream.design_critique.path);
   const planned = new Map(t.allocation.map((w) => [w.worker_id, w]));
+  const peerSignals = [];
   let failure;
   for (const [id, w] of planned) {
     const retry = retryDirectory(targetPath, id);
@@ -3356,7 +3362,18 @@ function incompleteRecord(root, targetPath, correction, ledger) {
     }
     const result = { relative: resultPath, sha256: files[resultPath], value: JSON.parse(bytes) };
     requireValid();
-    validateResult(root, result.value, result, t, file, planned, new Set(), [], id, issues);
+    validateResult(
+      root,
+      result.value,
+      result,
+      t,
+      file,
+      planned,
+      new Set(),
+      peerSignals,
+      id,
+      issues
+    );
     const receipt = checkLauncher(
       root,
       result.value,
@@ -3411,6 +3428,8 @@ function incompleteRecord(root, targetPath, correction, ledger) {
         if (!changed.has(anchor.path)) {
           const args = trustedDiffArgs(
             "-w",
+            "--diff-filter=M",
+            "--ignore-blank-lines",
             "--unified=0",
             "--no-color",
             old,
@@ -3418,7 +3437,26 @@ function incompleteRecord(root, targetPath, correction, ledger) {
             "--",
             anchor.path
           );
-          changed.set(anchor.path, parseHunks(git(root, ["--literal-pathspecs", ...args])));
+          const hunks = parseHunks(git(root, ["--literal-pathspecs", ...args]));
+          const lines = (commit) =>
+            readCommittedBlob(root, commit, anchor.path).toString().split("\n");
+          if (!hunks.length) changed.set(anchor.path, []);
+          else {
+            const before = lines(old),
+              after = lines(correction);
+            const content = (rows, start, count) =>
+              rows
+                .slice(start - 1, start - 1 + count)
+                .join("")
+                .replace(/\s/g, "");
+            changed.set(
+              anchor.path,
+              hunks.filter((h) => {
+                const removed = content(before, h.old_start, h.old_count);
+                return removed && removed !== content(after, h.new_start, h.new_count);
+              })
+            );
+          }
         }
         return overlapsHunk(changed.get(anchor.path), { ...anchor, side: "base" });
       })
@@ -3455,7 +3493,11 @@ function verifyIncomplete(root, record, next, ledger) {
     !same(record, incompleteRecord(root, record.target.path, next.source.commit, ledger))
   )
     throw new Error("Changed incomplete predecessor or successor");
-  next[INCOMPLETE] = { threads: new Set(record.threads), turns: new Set(record.turns) };
+  return {
+    threads: new Set(record.threads),
+    turns: new Set(record.turns),
+    workers: new Set(record.observations.map((row) => row.worker_id)),
+  };
 }
 
 function sealIncomplete(root, targetPath, pins) {
@@ -3465,11 +3507,28 @@ function sealIncomplete(root, targetPath, pins) {
   const { canonicalRoot } = reviewPathContext(targetPath, 1, record.run_id);
   const session = canonicalRoot.replace(/review$/, "session.json");
   const live = require("./review-target").loadDevContext(root, session, {
+    firstReviewOnly: true,
     expectedSlug: dir.split("/")[2],
     expectedMode: "full",
   });
   if (!require("node:util").isDeepStrictEqual(live.context, record.dev_context))
     throw new Error("Changed Dev context");
+  // Check the corrected tree against the live base before irreversibly binding it.
+  const worker = record.allocation[0];
+  const preview = require("./review-target").buildReviewTarget({
+    root,
+    outPath: targetPath,
+    runId: record.run_id,
+    commit: record.correction,
+    devSessionPath: session,
+    maxWorkers: record.allocation.length,
+    remote: requireRemoteForBaseRef(root, record.source.base_ref),
+    profile: worker.profile,
+    model: worker.runtime.model,
+    effort: worker.runtime.effort,
+  });
+  if (!require("node:util").isDeepStrictEqual(preview.allocation, record.allocation))
+    throw new Error("Changed successor allocation");
   const expected = Object.entries(record.files)
     .map(([name, hash]) => hash + "  " + name)
     .sort();

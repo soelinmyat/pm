@@ -7872,7 +7872,12 @@ test("incomplete native predecessor requires authentic carry failure and a corre
     maxWorkers: 2,
     profile: "codex-astra-63",
   };
+  const source = path.join(root, "src/example.js");
+  fs.appendFileSync(source, "\n");
+  git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
+  const signal = validFinding("bug");
+  signal.change_anchors[0].line_end = 2;
   write(root, targetPath, first);
   const dir = path.dirname(targetPath);
   const bin = path.join(root, ".pm/bin");
@@ -7919,9 +7924,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
             outcome: failed && lens === "bug" ? "findings" : "clean",
             summary: "Checked source",
           })),
-          findings: failed
-            ? [{ ...validFinding("bug"), ...(carry ? { impact: "Changed wording." } : {}) }]
-            : [],
+          findings: failed ? [{ ...signal, ...(carry ? { impact: "Changed wording." } : {}) }] : [],
         });
       const res = run(
         [require.resolve("../scripts/review-codex"), p, id, ...(failed ? [".pm/carry"] : [])],
@@ -7956,7 +7959,20 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   fs.appendFileSync(path.join(root, "src/example.js"), "// adjacent\n");
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
-  fs.writeFileSync(path.join(root, "src/example.js"), "module.exports = { value: 3 };\n");
+  fs.writeFileSync(source, "module.exports = { value: 2 };\n");
+  git(root, ["commit", "-am", "Remove blank line"]);
+  assert.match(seal().stderr, /cited source range/);
+  fs.appendFileSync(source, "\n");
+  git(root, ["mv", "src/example.js", "src/moved.js"]);
+  git(root, ["commit", "-am", "Move unchanged source"]);
+  assert.match(seal().stderr, /cited source range/);
+  git(root, ["mv", "src/moved.js", "src/example.js"]);
+  fs.writeFileSync(source, "module.exports = { value: 3 };\n");
+  fs.writeFileSync(path.join(root, "src/app.css"), "body {}");
+  git(root, ["add", "src/app.css"]);
+  git(root, ["commit", "-am", "Adds design lens"]);
+  assert.match(seal().stderr, /allocation/);
+  git(root, ["rm", "src/app.css"]);
   git(root, ["commit", "-am", "Correct export"]);
   const receipt = path.join(
     root,
@@ -7992,6 +8008,29 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   );
   assert.match(seal().stderr, /budget/);
   fs.writeFileSync(carry, saved);
+  const session = JSON.parse(fs.readFileSync(path.join(root, devSessionPath)));
+  const prior = structuredClone(session);
+  prior.evidence.review = {
+    commit: first.source.commit,
+    records: [],
+    recorded_at: first.created_at,
+    recovery_history: [
+      {
+        attempt: 1,
+        round: 1,
+        run_id: "previous",
+        commit: first.source.commit,
+        outcome: "passed",
+        report: {
+          path: ".pm/dev-sessions/example/review/runs/previous/round-1/report.json",
+          sha256: "a".repeat(64),
+        },
+      },
+    ],
+  };
+  write(root, devSessionPath, prior);
+  assert.match(seal().stderr, /prior Dev Review/);
+  write(root, devSessionPath, session);
   const sealed = seal();
   assert.equal(sealed.status, 0, sealed.stderr);
   const priorReportPath = dir + "/report.json";

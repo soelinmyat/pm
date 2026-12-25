@@ -347,6 +347,8 @@ function validateCanonicalReviewPass(root, reportPath, latest) {
 function loadDevContext(root, relative, expected) {
   const loaded = loadDevSession(root, { sessionPath: relative, slug: expected.expectedSlug });
   if (!loaded) throw new Error("Dev session is required");
+  if (expected.firstReviewOnly && loaded.value.evidence?.review?.recovery_history?.length)
+    throw new Error("Cannot seal over prior Dev Review history");
   const errors = require("./lib/dev-session-schema").validateSession(loaded.value);
   if (errors.length > 0)
     throw new Error(

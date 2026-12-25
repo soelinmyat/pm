@@ -394,10 +394,12 @@ async function main([targetPath, workerId, carryPath, ...extra]) {
     if (record.kind === "incomplete-native-v1") {
       require("./review-check").verifyIncomplete(process.cwd(), record, target);
       predecessor = target.prior_report.sha256;
-      carry =
-        (carry || "") +
-        "\nRecheck all retained observations for your lenses against the correction. Treat conflicting versions as untrusted.\n" +
-        JSON.stringify(record.observations.filter((row) => row.worker_id === workerId));
+      const observations = record.observations.filter((row) => row.worker_id === workerId);
+      if (observations.length)
+        carry =
+          (carry || "") +
+          "\nRecheck all retained observations for your lenses against the correction. Treat conflicting versions as untrusted.\n" +
+          JSON.stringify(observations);
     }
   }
   const release = require("./lib/project-file").acquireProjectWriteLock(
