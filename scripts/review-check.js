@@ -3274,7 +3274,10 @@ function correctionTokens(bytes, filename) {
       const label = token.type.label;
       if (!(label.length === 1 && ",;(){}[]`".includes(label))) {
         const atom = token.type === acorn.tokTypes.regexp ? raw : String(token.value ?? raw);
-        entry.significant += JSON.stringify([label, typeof token.value, atom]) + "\0";
+        // Compare decoded spellings across token kinds. A static template,
+        // string, identifier or numeric property key can denote the same text.
+        // Deliberately refuse ambiguous changes even if the raw tokens differ.
+        entry.significant += JSON.stringify(atom) + "\0";
       }
       lines.set(line, entry);
       if (raw.includes("\n")) {

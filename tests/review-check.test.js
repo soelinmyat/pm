@@ -7879,7 +7879,7 @@ function exerciseIncomplete(t, multiline) {
   const source = path.join(root, "src/example.js");
   const baseline = multiline
     ? "module.exports = { value: `one\ntwo` }; b();\nb();\nc();\n"
-    : "module.exports = { value: 2 }; b();\nb();\nc();\n\n";
+    : 'module.exports = { value: 2, text: "// text" }; b();\nb();\nc();\n\n';
   fs.writeFileSync(source, baseline);
   git(root, ["commit", "-am", "Multiline source"]);
   const first = buildReviewTarget(opts);
@@ -7990,10 +7990,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   git(root, ["commit", "-am", "Adjacent insertion"]);
   assert.match(seal().stderr, /cited source range/);
   for (const text of [
-    "module.exports = { value: 2 };\nb();\nb(); c();\n",
-    "module.exports = { value: 2 }; b(); b(); c();\n// adjacent\n",
+    'module.exports = { value: 2, text: "// text" };\nb();\nb(); c();\n',
+    'module.exports = { value: 2, text: "// text" }; b(); b(); c();\n// adjacent\n',
+    baseline.replace('"// text"', "`// text`"),
+    baseline.replace("value:", '"value":'),
     baseline.replace("value: 2", "value: /* unchanged */ 2"),
-    baseline.replace("value: 2", "value: 2,"),
+    baseline.replace(" };", ", };"),
     baseline.replace("value: 2", "value: 2.0"),
     baseline.replace("b();", "b()"),
     baseline.replace("; b();", "; // adjacent\nb();"),
