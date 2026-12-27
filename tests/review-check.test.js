@@ -6359,7 +6359,9 @@ function managedNativeFixture(scenario) {
     const missingTdd = scenario === "missing-minimum-tdd";
     const originRfc = scenario === "split-origin-rfc-falls-back";
     const split = scenario === "split-canonical" || passedQa || missingTdd || originRfc;
-    const succeeded = scenario === "passing" || (split && !missingTdd);
+    const priority = scenario === "priority-31" ? 31 : scenario === "split-canonical" ? 47 : 30;
+    const succeeded =
+      scenario === "passing" || scenario === "priority-31" || (split && !missingTdd);
     let base, sessionPath, txPath, sandbox, originRoot, bareRemote, gatesPath, qaFixture;
     let workspaceFixture, designFixture;
     const extraPaths = ["apps/api/example.rb", ...(ui ? ["web/components/example.tsx"] : [])];
@@ -6414,7 +6416,8 @@ function managedNativeFixture(scenario) {
           putScript(
             root,
             "bin/pm-managed-rails-test",
-            `exec "${process.execPath}" "${laneDriver}"`
+            `echo rails >> "${sandbox}/order"
+exec "${process.execPath}" "${laneDriver}"`
           );
           putScript(root, "bin/with-api-db-lock", 'exec "$@"');
           putScript(
@@ -6437,18 +6440,26 @@ fi`
           fs.mkdirSync(path.join(root, "apps/api/config"), { recursive: true });
           for (const file of ["database.yml", "boot.rb"])
             fs.writeFileSync(path.join(root, "apps/api/config", file), "synthetic");
+          if (scenario === "priority-override")
+            fs.writeFileSync(
+              path.join(root, "extra.yml"),
+              "pre-push: {commands: {rails-test: {priority: 40}}}\n"
+            );
           fs.writeFileSync(
             path.join(root, "lefthook.yml"),
-            `pre-push:
+            `${scenario === "priority-override" ? "extends: [extra.yml]\n" : ""}pre-push:
   piped: true
   commands:
+    security:
+      priority: ${scenario === "priority-tie" ? priority : priority - 1}
+      run: echo security >> "${sandbox}/order"
     rails-test:
-      priority: 30
+      priority: ${priority}
       glob: "{apps/api/**,.github/workflows/web.yml}"
       run: bin/pm-managed-rails-test
     other:
-      priority: 31
-      run: echo other-normal-job
+      priority: ${priority + 1}
+      run: echo other >> "${sandbox}/order"
 `
           );
           fs.writeFileSync(
@@ -6894,6 +6905,14 @@ esac`
       );
       return;
     }
+    if (scenario === "priority-tie" || scenario === "priority-override") {
+      const refused = call();
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /protected ordinary verification recipe changed/);
+      assert.equal(fs.existsSync(path.join(sandbox, "order")), false);
+      assert.equal(git(f.root, ["ls-remote", "--refs", "origin", "refs/heads/codex/example"]), "");
+      return;
+    }
     if (!succeeded) {
       const failed = call({ PM_FIXTURE_SCENARIO: scenario });
       assert.notEqual(failed.status, 0, failed.stderr + "\n" + failed.stdout);
@@ -6944,6 +6963,30 @@ esac`
       );
       return;
     }
+    if (scenario === "priority-31") {
+      const { enroll } = require("../scripts/lib/managed-native-contract");
+      const options = {
+        root: f.root,
+        env: { PATH: cleanPath, HOME: home },
+        git: "git",
+        base,
+        head: f.target.source.commit,
+      };
+      const enrolled = enroll(options);
+      const config = path.join(f.root, "lefthook.yml");
+      const original = fs.readFileSync(config, "utf8");
+      for (const changed of [
+        original.replace("priority: 31", "priority: 33"),
+        original.replace("priority: 30", "priority: 34"),
+        original.replace("piped: true", "parallel: true"),
+      ]) {
+        fs.writeFileSync(config, changed);
+        assert.equal(enrolled.current(), false);
+        assert.throws(() => enroll(options), /protected ordinary verification recipe changed/);
+      }
+      fs.writeFileSync(config, original);
+      assert.equal(enrolled.current(), true);
+    }
     const forged = call({ PM_NATIVE_PUSH_COMMAND: "/usr/bin/true" });
     assert.notEqual(forged.status, 0);
     assert.match(forged.stderr, /unsupported native push environment/);
@@ -6984,6 +7027,7 @@ esac`
     }
     const result = await done;
     assert.equal(result.status, 0, result.stderr + "\n" + result.stdout);
+    assert.equal(fs.readFileSync(path.join(sandbox, "order"), "utf8"), "security\nrails\nother\n");
     const replay = call();
     assert.equal(replay.status, 0, replay.stderr + "\n" + replay.stdout);
     assert.match(replay.stdout, /already-verified/);
@@ -7026,6 +7070,9 @@ esac`
 
 for (const scenario of [
   "passing",
+  "priority-31",
+  "priority-tie",
+  "priority-override",
   "split-canonical",
   "split-passed-qa",
   "split-ui-with-workspace",
