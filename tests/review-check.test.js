@@ -7027,6 +7027,18 @@ esac`
         fs.writeFileSync(output, JSON.stringify(changed));
         assert.throws(() => enroll(simulated), /protected ordinary verification recipe changed/);
       }
+      for (const value of [undefined, null, 0, -1, 1.5, "31", Number.MAX_SAFE_INTEGER + 1]) {
+        const changed = JSON.parse(dump);
+        changed["pre-push"].commands["rails-test"].priority = value;
+        fs.writeFileSync(output, JSON.stringify(changed));
+        assert.throws(() => enroll(simulated), /protected ordinary verification recipe changed/);
+      }
+      const remote = {
+        ...JSON.parse(dump),
+        remotes: [{ git_url: "https://example.invalid/hooks" }],
+      };
+      fs.writeFileSync(output, JSON.stringify(remote));
+      assert.throws(() => enroll(simulated), /protected ordinary verification recipe changed/);
       for (const name of ["rails-test", "security", "other", "run"]) {
         const changed = JSON.parse(dump);
         const commands = changed["pre-push"].commands;
