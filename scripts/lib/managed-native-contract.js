@@ -153,7 +153,7 @@ function enroll({ git, root, env, base, head }) {
       if (
         here.some(
           (name) =>
-            /^\.?lefthook(?:-local)?\.(?:yml|yaml|toml|json|jsonc)$/.test(name) &&
+            /^\.?lefthook(?:-local)?\.(?:yml|yaml|toml|json|jsonc)$/iu.test(name) &&
             (here !== names || name !== "lefthook.yml")
         )
       )
@@ -161,6 +161,7 @@ function enroll({ git, root, env, base, head }) {
     }
     return true;
   }
+  let enrolledPush;
   function current() {
     try {
       if (!noLocalConfig() || !smallFile(hook).equals(hookBytes)) return false;
@@ -189,7 +190,11 @@ function enroll({ git, root, env, base, head }) {
       const config = JSON.parse(raw.stdout);
       const push = config?.["pre-push"],
         lane = push?.commands?.["rails-test"];
-      return (
+      // Only the byte-checked baseline may supply lane order. Extensions and
+      // remote configs can change the effective priorities outside that file.
+      const valid =
+        !config.extends &&
+        !config.remotes &&
         !config.lefthook &&
         !config.rc &&
         push?.piped === true &&
@@ -200,8 +205,16 @@ function enroll({ git, root, env, base, head }) {
         Object.keys(lane).every((key) => ["run", "glob", "priority"].includes(key)) &&
         lane.run.trim() === "bin/pm-managed-rails-test" &&
         JSON.stringify(lane.glob) === JSON.stringify([RAILS_GLOB]) &&
-        lane.priority === 30
-      );
+        Number.isSafeInteger(lane.priority) &&
+        lane.priority > 0 &&
+        Object.values(push.scripts ?? {}).every((script) => script.priority !== lane.priority) &&
+        Object.entries(push.commands).every(
+          ([name, command]) => name === "rails-test" || command.priority !== lane.priority
+        );
+      if (!valid) return false;
+      const resolvedPush = JSON.stringify(push);
+      enrolledPush ??= resolvedPush;
+      return resolvedPush === enrolledPush;
     } catch {
       return false;
     }
