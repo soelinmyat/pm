@@ -153,7 +153,7 @@ function enroll({ git, root, env, base, head }) {
       if (
         here.some(
           (name) =>
-            /^\.?lefthook(?:-local)?\.(?:yml|yaml|toml|json|jsonc)$/.test(name) &&
+            /^\.?lefthook(?:-local)?\.(?:yml|yaml|toml|json|jsonc)$/iu.test(name) &&
             (here !== names || name !== "lefthook.yml")
         )
       )
@@ -207,6 +207,7 @@ function enroll({ git, root, env, base, head }) {
         JSON.stringify(lane.glob) === JSON.stringify([RAILS_GLOB]) &&
         Number.isSafeInteger(lane.priority) &&
         lane.priority > 0 &&
+        Object.values(push.scripts ?? {}).every((script) => script.priority !== lane.priority) &&
         Object.entries(push.commands).every(
           ([name, command]) => name === "rails-test" || command.priority !== lane.priority
         );

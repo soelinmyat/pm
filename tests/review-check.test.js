@@ -6450,9 +6450,6 @@ fi`
             `${scenario === "priority-override" ? "extends: [extra.yml]\n" : ""}pre-push:
   piped: true
   commands:
-    security:
-      priority: ${scenario === "priority-tie" ? priority : priority - 1}
-      run: echo security >> "${sandbox}/order"
     rails-test:
       priority: ${priority}
       glob: "{apps/api/**,.github/workflows/web.yml}"
@@ -6460,6 +6457,9 @@ fi`
     other:
       priority: ${priority + 1}
       run: echo other >> "${sandbox}/order"
+    security:
+      priority: ${scenario === "priority-tie" ? priority : priority - 1}
+      run: echo security >> "${sandbox}/order"
 `
           );
           fs.writeFileSync(
@@ -6987,6 +6987,17 @@ esac`
       fs.writeFileSync(config, original);
       assert.equal(enrolled.current(), true);
 
+      // Case-insensitive filesystems can resolve these as local overrides.
+      for (const relative of ["Lefthook-local.yml", ".config/LEFThook-local.yaml"]) {
+        const local = path.join(f.root, relative);
+        fs.mkdirSync(path.dirname(local), { recursive: true });
+        fs.writeFileSync(local, "pre-push: {commands: {rails-test: {priority: 29}}}\n");
+        assert.equal(enrolled.current(), false);
+        assert.throws(() => enroll(options), /protected ordinary verification recipe changed/);
+        fs.unlinkSync(local);
+        assert.equal(enrolled.current(), true);
+      }
+
       // Vary only the resolved output, keeping the manager and protected files fixed.
       const managerDir = path.join(sandbox, "dump-fixture");
       const output = path.join(managerDir, "dump.json");
@@ -7001,13 +7012,26 @@ esac`
       );
       const dump = execFileSync("lefthook", ["dump", "--format", "json"], { cwd: f.root });
       fs.writeFileSync(output, dump);
-      const pinned = enroll({
+      const simulated = {
         ...options,
         env: { ...options.env, PATH: managerDir + path.delimiter + cleanPath },
-      });
-      for (const name of ["rails-test", "security", "other"]) {
+      };
+      const pinned = enroll(simulated);
+      for (const invalid of [
+        { piped: false },
+        { parallel: true },
+        { scripts: { "audit.sh": { priority, runner: "bash" } } },
+      ]) {
         const changed = JSON.parse(dump);
-        changed["pre-push"].commands[name].priority = 40;
+        Object.assign(changed["pre-push"], invalid);
+        fs.writeFileSync(output, JSON.stringify(changed));
+        assert.throws(() => enroll(simulated), /protected ordinary verification recipe changed/);
+      }
+      for (const name of ["rails-test", "security", "other", "run"]) {
+        const changed = JSON.parse(dump);
+        const commands = changed["pre-push"].commands;
+        if (name === "run") commands.security.run = "echo changed";
+        else commands[name].priority = 40;
         fs.writeFileSync(output, JSON.stringify(changed));
         assert.equal(pinned.current(), false);
         fs.writeFileSync(output, dump);
