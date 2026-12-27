@@ -6986,6 +6986,33 @@ esac`
       }
       fs.writeFileSync(config, original);
       assert.equal(enrolled.current(), true);
+
+      // Vary only the resolved output, keeping the manager and protected files fixed.
+      const managerDir = path.join(sandbox, "dump-fixture");
+      const output = path.join(managerDir, "dump.json");
+      putScript(
+        managerDir,
+        "lefthook",
+        `case "$1" in
+  version) echo 2.2.2 ;;
+  dump) cat "${output}" ;;
+  *) exit 1 ;;
+esac`
+      );
+      const dump = execFileSync("lefthook", ["dump", "--format", "json"], { cwd: f.root });
+      fs.writeFileSync(output, dump);
+      const pinned = enroll({
+        ...options,
+        env: { ...options.env, PATH: managerDir + path.delimiter + cleanPath },
+      });
+      for (const name of ["rails-test", "security", "other"]) {
+        const changed = JSON.parse(dump);
+        changed["pre-push"].commands[name].priority = 40;
+        fs.writeFileSync(output, JSON.stringify(changed));
+        assert.equal(pinned.current(), false);
+        fs.writeFileSync(output, dump);
+        assert.equal(pinned.current(), true);
+      }
     }
     const forged = call({ PM_NATIVE_PUSH_COMMAND: "/usr/bin/true" });
     assert.notEqual(forged.status, 0);
