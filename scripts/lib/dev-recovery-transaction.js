@@ -44,6 +44,16 @@ function confirmsAbsence(target, observation) {
       receipt: { remote_tip: null },
     });
   }
+  // Legacy observers recorded the successful exact-ref query instead of a
+  // flag. Compare the entire record as data. Never run the archived command.
+  if (!Object.hasOwn(observation ?? {}, "remote_ref_absent")) {
+    return isDeepStrictEqual(observation, {
+      target,
+      remote_tip: null,
+      command: `git ls-remote ${target.remote} refs/heads/${target.branch}`,
+      exit_code: 0,
+    });
+  }
   return (
     observation?.remote_ref_absent === true &&
     observation.remote_tip === null &&

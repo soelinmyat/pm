@@ -227,3 +227,49 @@ test("unpublished generation combinations", async (t) => {
     }
   });
 });
+
+test("legacy absence requires exact archived evidence and fresh publication checks on every call", (t) => {
+  const { f, tx, url } = absentHistory(fixture(t));
+  const push = tx.history[0].effects.push;
+  const legacy = {
+    target: structuredClone(push.target),
+    remote_tip: null,
+    command: "git ls-remote origin refs/heads/fix/transport",
+    exit_code: 0,
+  };
+  push.attempts[0].observation = legacy;
+  const copy = structuredClone(tx);
+  function recover(...replies) {
+    return assertDesignRecoveryTransaction(tx, f.session, f.head, (source) =>
+      observeUnpublishedBranch(source, f.root, () => {
+        const reply = replies.shift();
+        if (reply instanceof Error) throw reply;
+        return reply;
+      })
+    );
+  }
+  assert.equal(recover(url, "", "[]").all_state_prs_absent, true);
+  assert.deepEqual(tx, copy);
+  assert.throws(() => recover(url, f.head), /branch is present/);
+  assert.throws(() => recover(url, "", '[{"state":"closed"}]'), /pull requests/);
+  assert.throws(() => recover(url, "", new Error("offline")), /offline/);
+  assert.throws(() => recover(url, "", "null"), /pull requests/);
+  assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
+  for (const change of [
+    { target: { ...legacy.target, commit: f.head } },
+    { command: legacy.command + "-other" },
+    { command: legacy.command.replace("origin", "other") },
+    { command: undefined },
+    { exit_code: 1 },
+    { exit_code: "0" },
+    { remote_tip: f.head },
+    { remote_ref_absent: false },
+    { error: "ambiguous" },
+  ]) {
+    push.attempts[0].observation = { ...legacy, ...change };
+    assert.throws(() => recover(), /uncertified/);
+  }
+  push.attempts[0].observation = legacy;
+  tx.history[0].evidence.review.commit = f.head;
+  assert.throws(() => recover(), /uncertified/);
+});
