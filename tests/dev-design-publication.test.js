@@ -138,6 +138,135 @@ function queuedReader(replies) {
   };
 }
 
+function ordinaryPlan(tx) {
+  return schema.planEffect(tx, {
+    effect: "push",
+    target: {
+      remote: tx.source.delivery_remote,
+      repository: tx.source.repository,
+      branch: tx.source.head_branch,
+      commit: tx.release.prepared_commit,
+    },
+  });
+}
+
+test("design recovery preserves a never-attempted ordinary plan and all six absent managed attempts", (t) => {
+  const {
+    f,
+    tx: archived,
+    url,
+  } = absentHistory(fixture(t), {
+    native: true,
+    withQA: true,
+    attempts: 6,
+  });
+  for (const current of [JSON.parse(fs.readFileSync(f.transactionPath)), archived]) {
+    current.source.push_url_sha256 = digest(url);
+    const tx = ordinaryPlan(current);
+    const before = JSON.stringify(tx);
+    const recover = (replies) =>
+      assertDesignRecoveryTransaction(tx, f.session, f.head, (source) =>
+        observeUnpublishedBranch(source, f.root, queuedReader(replies))
+      );
+    assert.equal(recover([url, "", "[]"]).remote_ref_absent, true);
+    assert.equal(JSON.stringify(tx), before);
+    assert.equal(tx.effects.push.attempts.length, 0);
+    assert.throws(() => assertUnpublishedTransaction(tx, f.session, f.head), /uncertified/);
+    assert.throws(() => recover([url, f.head]), /branch is present/);
+    assert.throws(() => recover([url, "", '[{"state":"closed"}]']), /pull requests/);
+    assert.throws(() => recover([url, "", new Error("offline")]), /offline/);
+    assert.equal(JSON.stringify(tx), before);
+  }
+  assert.equal(archived.generation, 3);
+  assert.equal(archived.history[0].effects.push.attempts.length, 6);
+});
+
+test("planned ordinary Design recovery rejects attempted, certified, managed and conflicting transactions", (t) => {
+  const { f, tx: archived } = absentHistory(fixture(t), { native: true, attempts: 6 });
+  const planned = ordinaryPlan(archived);
+  const denied = (tx, session = f.session, commit = f.head) => {
+    const before = JSON.stringify(tx);
+    assert.throws(
+      () => assertDesignRecoveryTransaction(tx, session, commit, () => assert.fail("remote read")),
+      /uncertified/
+    );
+    assert.equal(JSON.stringify(tx), before);
+  };
+  const edits = [
+    (tx) => (tx.run_id += "-other"),
+    (tx) => (tx.slug += "-other"),
+    (tx) => (tx.source.head_branch = "other"),
+    (tx) => (tx.source.base_branch = "other"),
+    (tx) => (tx.source.delivery_remote = "other"),
+    (tx) => (tx.effects.push.target.commit = "c".repeat(40)),
+    (tx) => (tx.effects.push.target.repository = "other/repo"),
+    (tx) => (tx.effects.push.idempotency_key = digest("wrong")),
+    (tx) => (tx.effects.push.verified_receipt = {}),
+    (tx) => (tx.pr_body_attestation = {}),
+    (tx) => (tx.release.tag_created = true),
+    (tx) => tx.history.pop(),
+    (tx) => (tx.history[0].effects.push.attempts[0].observation.receipt.remote_tip = f.head),
+  ];
+  for (const edit of edits) {
+    const tx = structuredClone(planned);
+    edit(tx);
+    denied(tx);
+  }
+  denied(planned, f.session, "c".repeat(40));
+  for (const kind of ["candidate", "qa", "review", "verification"]) {
+    denied(
+      schema.bindReleaseEvidence(planned, {
+        kind,
+        commit: f.head,
+        artifact: "report.json",
+        sha256: digest("report"),
+      })
+    );
+  }
+  for (const extra of [{ managed_native: true }, { optimized: true }]) {
+    const tx = structuredClone(archived);
+    denied(
+      schema.planEffect(tx, {
+        effect: "push",
+        target: { ...planned.effects.push.target, ...extra },
+      })
+    );
+  }
+  denied(
+    schema.planEffect(planned, {
+      effect: "create-pr",
+      target: {
+        repository: planned.source.repository,
+        head: planned.source.head_branch,
+        base: planned.source.base_branch,
+        commit: f.head,
+        draft: false,
+        body_sha256: digest("body"),
+      },
+    })
+  );
+  const started = schema.beginEffect(planned, {
+    effect: "push",
+    actor: "root",
+    authority: f.session.authority,
+  }).transaction;
+  denied(started);
+  for (const outcome of ["absent", "matched", "conflict"]) {
+    denied(
+      schema.reconcileEffect(started, {
+        effect: "push",
+        outcome,
+        receipt: { remote_tip: f.head },
+        observation:
+          outcome === "matched"
+            ? { target: planned.effects.push.target, receipt: { remote_tip: f.head } }
+            : { target: planned.effects.push.target, remote_ref_absent: true, remote_tip: null },
+      }).transaction
+    );
+  }
+  denied(schema.beginEffect(planned, { effect: "push", actor: "root", authority: {} }).transaction);
+});
+
 test("design remote observation fails closed for wrong destination, existing branch or PR and unavailable reads", (t) => {
   const { f, tx, url } = absentHistory(fixture(t));
   for (const replies of [
