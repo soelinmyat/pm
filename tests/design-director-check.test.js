@@ -490,6 +490,40 @@ test("screenshots-only permits honest absent journeys and exactly named examinat
   assert.equal(result.ok, true, messages(result));
 });
 
+for (const klass of ["major", "regression"]) {
+  test(`screenshots-only retains fixed ${klass} history beside an examination gap`, () => {
+    const root = workspace();
+    const historical = finding("f-history", klass, "accessibility");
+    const first = stillsApproval();
+    Object.assign(first, { verdict: "reject", outcome: "failed", findings: [historical] });
+    setScore(first, "accessibility", 3, {
+      finding_ids: [historical.id],
+      to_reach_5: "Fix the visible control label",
+    });
+    const rejected = check(first, { root });
+    assert.equal(rejected.ok, true, messages(rejected));
+    assert.equal(rejected.outcome, "failed");
+    const retained = write(root, 1, first);
+
+    const second = stillsApproval();
+    Object.assign(second, {
+      review: 2,
+      round: 2,
+      prior_report: { path: retained.reportPath, sha256: retained.sha256 },
+      findings: [{ ...historical, status: "fixed" }],
+    });
+    const passed = check(second, { root });
+    assert.equal(passed.ok, true, messages(passed));
+    assert.equal(passed.outcome, "passed");
+
+    second.findings[0].status = "open";
+    const unresolved = check(second, { root });
+    assert.equal(unresolved.ok, false);
+    assert.match(messages(unresolved), /a 4 must raise its gap/);
+    assert.match(messages(unresolved), /finding f-history is open/);
+  });
+}
+
 for (const [label, mutate, expected] of [
   [
     "unmatched limit",

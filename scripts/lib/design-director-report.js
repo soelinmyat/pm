@@ -168,7 +168,9 @@ function checkScores(report, findingsById, shots, add) {
         text(score.to_reach_5.slice("Examination limit: ".length)) &&
         Array.isArray(report.measurement_limits) &&
         report.measurement_limits.includes(score.to_reach_5) &&
-        onDimension.every((finding) => finding.class === "system-note");
+        onDimension.every(
+          (finding) => finding.class === "system-note" || finding.status === "fixed"
+        );
       if (!named && !capped && !examinationOnly)
         add(`${at}.finding_ids`, "a 4 must raise its gap as an elevation or small finding");
     } else {
