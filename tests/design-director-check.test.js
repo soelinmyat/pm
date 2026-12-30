@@ -565,3 +565,11 @@ test("a matching examination limit cannot have a blank name", () => {
     report.measurement_limits[0];
   assert.match(messages(check(report)), /a 4 must raise/);
 });
+
+for (const journeys of [[null], [{}], [""]]) {
+  test(`screenshots-only rejects malformed populated journeys ${JSON.stringify(journeys)}`, () => {
+    const report = stillsApproval();
+    report.exercised.journeys = journeys;
+    assert.match(messages(check(report)), /must list at least one journey/);
+  });
+}

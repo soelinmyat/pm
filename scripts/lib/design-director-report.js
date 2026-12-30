@@ -299,7 +299,8 @@ function checkEvidence(report, root, directory, add) {
     if (!text(exercised.entry)) add("exercised.entry", "must name where the task was started");
     if (
       !Array.isArray(exercised.journeys) ||
-      (!exercised.journeys.some(text) && exercised.method !== "screenshots-only")
+      (!exercised.journeys.some(text) &&
+        !(exercised.method === "screenshots-only" && exercised.journeys.length === 0))
     )
       add("exercised.journeys", "must list at least one journey that was carried out");
     if (typeof exercised.style_values_measured !== "boolean")

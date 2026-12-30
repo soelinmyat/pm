@@ -18,6 +18,7 @@ const { probeCapabilities, probeCapabilitiesCached } = require("./capabilities")
 const { validateOwnershipList } = require("../lib/dev-work-units");
 const { parseCliArgs } = require("../loop-args");
 const { runGit } = require("../loop-git");
+const { isGitObjectId } = require("../lib/git-object-id");
 
 const {
   CODEX_RESULT_ENCODING,
@@ -334,7 +335,7 @@ function retainedResumeProfile(runtimePath, options, allowBroadPermissions, exec
     if (
       recorded.start_commit !== null &&
       recorded.start_commit !== undefined &&
-      !/^[a-f0-9]{40,64}$/.test(recorded.start_commit)
+      !isGitObjectId(recorded.start_commit)
     )
       throw new Error("invalid retained start commit");
     return { profile, startCommit: recorded.start_commit ?? undefined };
