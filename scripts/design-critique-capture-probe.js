@@ -1986,10 +1986,19 @@ async function isNonpaintingPopoverBackdrop(client, { parent, pseudo, treeRoot }
 
 // DOMSnapshot text bounds can extend beyond an empty CSS clip. Admit only
 // direct text with a freshly bound native parent; never exempt covering elements.
-async function isEmptyClippedDirectText(client, nodes, index) {
+async function isEmptyClippedDirectText(client, nodes, layout, index) {
   if (nodes.nodeType[index] !== 3) return false;
   const parentIndex = nodes.parentIndex[index];
   if (nodes.nodeType[parentIndex] !== 1) return false;
+  const parentBounds = layout.bounds[layout.nodeIndex.indexOf(parentIndex)];
+  if (
+    !Array.isArray(parentBounds) ||
+    parentBounds.length !== 4 ||
+    !parentBounds.every(Number.isFinite) ||
+    parentBounds[2] <= 0 ||
+    parentBounds[3] <= 0
+  )
+    return false;
   const parentBackendId = nodes.backendNodeId[parentIndex];
   const textBackendId = nodes.backendNodeId[index];
   const { node: parent } = await client.send("DOM.describeNode", {
@@ -2015,6 +2024,7 @@ async function isEmptyClippedDirectText(client, nodes, index) {
   const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
   return (
     css.size === computedStyle.length &&
+    css.get("display") === "block" &&
     css.get("position") === "absolute" &&
     css.get("clip") === "rect(0px, 0px, 0px, 0px)" &&
     css.get("overflow-x") === "hidden" &&
@@ -2247,7 +2257,7 @@ async function nonpaintingPopoverBackdropHit(
         coordinates.y >= y &&
         coordinates.y < y + height
       ) {
-        if (await isEmptyClippedDirectText(client, nodes, index)) continue;
+        if (await isEmptyClippedDirectText(client, nodes, layout, index)) continue;
         return false;
       }
     }

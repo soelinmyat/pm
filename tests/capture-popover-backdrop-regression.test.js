@@ -53,6 +53,10 @@ for (const [name, extra] of [
   ],
   ["missing clip", "description.style.clip='auto';description.style.overflow='visible'"],
   [
+    "boxless clipping parent",
+    "const wrapper=document.createElement('div');wrapper.style='position:absolute;left:0;top:80px;width:1px;height:1px;overflow:visible;pointer-events:none;font:32px Arial;white-space:nowrap';owner.append(wrapper);wrapper.append(description);description.style.display='contents'",
+  ],
+  [
     "painted covering owner",
     "description.style.width='600px';description.style.height='100px';description.style.background='black';description.style.clip='auto'",
   ],
@@ -949,6 +953,7 @@ function addClippedText(s) {
   };
   s.cssByNode = {
     70: {
+      display: "block",
       position: "absolute",
       clip: "rect(0px, 0px, 0px, 0px)",
       "overflow-x": "hidden",
@@ -971,6 +976,10 @@ test("empty direct-text clip is freshly bound at each native sample", async () =
 
 for (const [name, change] of [
   ["static clip owner", (s) => (s.cssByNode[70].position = "static")],
+  ["boxless clip owner", (s) => (s.cssByNode[70].display = "contents")],
+  ["missing native display", (s) => delete s.cssByNode[70].display],
+  ["empty parent box", (s) => (s.snapshot.documents[0].layout.bounds[1] = [0, 0, 0, 0])],
+  ["invalid parent box", (s) => (s.snapshot.documents[0].layout.bounds[1] = [0, 0, null, 1])],
   ["covering element", (s) => (s.snapshot.documents[0].nodes.nodeType[2] = 1)],
   ["nonempty clip", (s) => (s.cssByNode[70].clip = "rect(0px, 40px, 40px, 0px)")],
   ["missing clip", (s) => delete s.cssByNode[70].clip],
