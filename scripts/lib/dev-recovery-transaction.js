@@ -24,7 +24,8 @@ function validateCurrent(tx, session, commit) {
     tx.source.delivery_remote !== session.source.delivery_remote ||
     tx.release.prepared_commit !== commit ||
     tx.release.tag_created ||
-    !emptyGeneration(tx)
+    tx.pr_body_attestation ||
+    Object.values(tx.evidence).some(Boolean)
   )
     reject();
 }
@@ -32,7 +33,23 @@ function validateCurrent(tx, session, commit) {
 // Product scope replacement remains unavailable after any delivery activity.
 function assertUnpublishedTransaction(tx, session, commit) {
   validateCurrent(tx, session, commit);
-  if (!tx.history.every(emptyGeneration)) reject();
+  if (!emptyGeneration(tx) || !tx.history.every(emptyGeneration)) reject();
+}
+
+function unattemptedOrdinaryPush(tx) {
+  const push = tx.effects.push;
+  return (
+    Object.keys(tx.effects).length === 1 &&
+    push?.status === "planned" &&
+    push.attempts.length === 0 &&
+    push.verified_receipt === null &&
+    isDeepStrictEqual(push.target, {
+      remote: tx.source.delivery_remote,
+      repository: tx.source.repository,
+      branch: tx.source.head_branch,
+      commit: tx.release.prepared_commit,
+    })
+  );
 }
 
 function confirmsAbsence(target, observation) {
@@ -82,7 +99,7 @@ function unpublishedGeneration(tx, generation) {
     return false;
 
   // Integrating the base can supersede a QA binding before a push is planned.
-  // This is history only. The current generation must still be empty.
+  // This is history only; it never supplies current certification.
   if (!Object.keys(effects).length) {
     return Boolean(evidence.qa && !evidence.review && !evidence.verification);
   }
@@ -103,9 +120,11 @@ function unpublishedGeneration(tx, generation) {
 }
 function assertDesignRecoveryTransaction(tx, session, commit, observe) {
   validateCurrent(tx, session, commit);
+  const planned = unattemptedOrdinaryPush(tx);
+  if (!emptyGeneration(tx) && !planned) reject();
   if (tx.history.length !== tx.generation - 1) reject();
   const prior = tx.history.filter((entry) => !emptyGeneration(entry));
-  if (!prior.length) return null;
+  if (!prior.length && !planned) return null;
   if (!prior.every((entry) => unpublishedGeneration(tx, entry))) reject();
   return observe(tx.source);
 }

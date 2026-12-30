@@ -7,6 +7,7 @@ const { loadDevSession } = require("./dev-session-location");
 const { checkDesignDirector } = require("./design-director-report");
 const { readProjectInput } = require("./project-file");
 const { withReleaseTransactionLock } = require("./release-transaction-lock");
+const { acquireOwnedLock } = require("./owned-lock");
 const { observeUnpublishedBranch } = require("./dev-design-publication");
 const { assertDesignRecoveryTransaction } = require("./dev-recovery-transaction");
 const { resetDownstreamCertification } = require("./dev-qa-recovery");
@@ -15,6 +16,26 @@ const { appendTransition } = require("./workflow-runtime/records");
 const { writeSession, RUNNER_VERSION, verifyRfcSidecarIdentity } = require("./dev-session-schema");
 
 const PHASE = "design-critique";
+
+function withDesignRecoveryLocks(transactionPath, fn) {
+  return withReleaseTransactionLock(transactionPath, () => {
+    // Reserve the coordinator's lease while observing and withdrawing gates.
+    // Even a stale or malformed owner is ambiguous here: never reclaim it.
+    const unlock = acquireOwnedLock(
+      path.join(path.dirname(transactionPath), "native-push.owner.lock"),
+      {
+        attempts: 1,
+        reclaimAbandoned: false,
+        timeoutMessage: "native push invocation is still owned; Design recovery cannot proceed",
+      }
+    );
+    try {
+      return fn();
+    } finally {
+      unlock();
+    }
+  });
+}
 
 // The caller holds the Dev session lock. Keep the release transaction locked
 // through the state change so publication cannot race the withdrawal.
@@ -41,7 +62,7 @@ function reopenDesign({ sessionPath, commit, reason }) {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  return withReleaseTransactionLock(transactionPath, () => {
+  return withDesignRecoveryLocks(transactionPath, () => {
     let unpublished;
     if (fs.lstatSync(transactionPath, { throwIfNoEntry: false })) {
       const transaction = JSON.parse(readProjectInput(root, relative, 8 * 1024 * 1024).bytes);
@@ -126,7 +147,12 @@ function reopenDesign({ sessionPath, commit, reason }) {
       priorPhase,
       nextPhase: PHASE,
       reason: `Reopened Design Director review: ${reason}`,
-      result: { commit, previous: anchor.report, reason, ...(unpublished ? { unpublished } : {}) },
+      result: {
+        commit,
+        previous: anchor.report,
+        reason,
+        ...(unpublished ? { unpublished } : {}),
+      },
       timestamp: now,
       runnerVersion: RUNNER_VERSION,
     });

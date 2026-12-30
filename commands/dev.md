@@ -25,6 +25,13 @@ When Ship discovers a missing first QA phase, follow `dev-session require-qa` in
 
 When retained QA history fails its integrity check (a file an accepted run bound has drifted or vanished), run `dev-session restart-qa` yourself; see `skills/dev/references/qa.md`. It archives the damaged history and demands a complete new QA run, so it needs no approval.
 
+For changed UI after an approved Director run, `dev-session reopen-design` can
+retain one uncertified ordinary push plan with zero attempts and no receipt. It
+requires exact session/commit identity, exclusive locks and fresh remote branch
+and all-state PR absence. Managed plans, attempted or certified current effects
+remain ineligible; see `skills/dev/references/design-director.md`. The plan and
+history stay intact, and fresh Design plus downstream gates remain mandatory.
+
 After `reopen-design`, retain a genuine nonpassing ancestor QA candidate with
 `dev-session record-qa-nonpassing` as documented in `skills/dev/references/qa.md`.
 This appends validated history only; current QA and delivery gates remain required.

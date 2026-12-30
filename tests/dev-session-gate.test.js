@@ -50,6 +50,7 @@ function makeRepo(slug = "gate-cli") {
   const sessionPath = JSON.parse(init.stdout).session_path;
   const repo = {
     root,
+    env,
     sessionPath,
     gatesPath: path.join(path.dirname(sessionPath), "gates.json"),
     head: () => git(root, ["rev-parse", "HEAD"]),
@@ -2281,6 +2282,188 @@ test("reopen-design requires a fresh Director run and keeps the prior approval",
     [original.reportPath, written.reportPath]
   );
   assert.equal(repo.gates().gates.find((g) => g.name === "design-critique").commit, repo.head());
+});
+
+test("reopen-design preserves an ordinary plan under exclusive locks and requires fresh gates", (t) => {
+  const repo = directorRepo();
+  t.after(() => repo.cleanup());
+  const first = directorFixture.approval({
+    session_run_id: repo.session().run_id,
+    commit: repo.head(),
+  });
+  const original = directorFixture.write(repo.root, 1, first, "gate-cli");
+  assert.equal(
+    repo.record(directorResult(repo, repo.session(), "passed", original.absolutePath)).status,
+    0
+  );
+  const originalBytes = fs.readFileSync(original.absolutePath);
+  repo.recordEvidence("qa", passingTest);
+  repo.recordEvidence("review", passingTest);
+  fs.writeFileSync(path.join(repo.root, "orders.tsx"), "export default () => null;\n");
+  git(repo.root, ["add", "orders.tsx"]);
+  git(repo.root, ["commit", "-qm", "Change reviewed UI"]);
+  const {
+    createReleaseTransaction,
+    planEffect,
+  } = require("../scripts/lib/release-transaction-schema");
+  const { digest } = require("./helpers/qa-recovery-fixture");
+  const url = "https://github.com/test/repo.git";
+  const session = repo.session();
+  const tx = planEffect(
+    createReleaseTransaction({
+      runId: session.run_id,
+      slug: session.slug,
+      repository: "test/repo",
+      deliveryRemote: "origin",
+      pushUrlSha256: digest(url),
+      headBranch: session.source.branch,
+      baseBranch: "main",
+      releaseMode: "delivery-only",
+      manifestHashes: [],
+      preparedCommit: repo.head(),
+    }),
+    {
+      effect: "push",
+      target: {
+        remote: "origin",
+        repository: "test/repo",
+        branch: session.source.branch,
+        commit: repo.head(),
+      },
+    }
+  );
+  const ship = path.join(path.dirname(repo.sessionPath), "ship");
+  fs.mkdirSync(ship, { recursive: true });
+  const transactionPath = path.join(ship, "release-transaction.json");
+  fs.writeFileSync(transactionPath, JSON.stringify(tx));
+  const beforeTransaction = fs.readFileSync(transactionPath);
+  const beforeSession = fs.readFileSync(repo.sessionPath);
+  const beforeGates = fs.readFileSync(repo.gatesPath);
+  const leasePath = path.join(ship, "native-push.owner.lock");
+  const bin = path.join(repo.root, ".pm/test-bin");
+  fs.mkdirSync(bin);
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  // Isolate only remote GitHub transport; all session, report and Git checks are real.
+  fs.writeFileSync(
+    path.join(bin, "git"),
+    `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+const args = process.argv.slice(2);
+if (args[0] === "remote" && args.includes("--all")) console.log(${JSON.stringify(url)});
+else if (args[0] === "ls-remote" && args.includes("--refs")) process.stdout.write(process.env.PM_TEST_REMOTE_TIP || "");
+else {
+  if (args.includes(${JSON.stringify(url)})) throw new Error("unexpected network read");
+  process.stdout.write(execFileSync(${JSON.stringify(realGit)}, args));
+}
+`,
+    { mode: 0o700 }
+  );
+  fs.writeFileSync(
+    path.join(bin, "gh"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+for (const file of ${JSON.stringify([repo.sessionPath + ".lock/owner.json", transactionPath + ".lock", leasePath])}) {
+  if (!fs.existsSync(file)) throw new Error("recovery lock missing: " + file);
+}
+console.log("[]");
+`,
+    { mode: 0o700 }
+  );
+  const originalPath = repo.env.PATH;
+  repo.env.PATH = bin + path.delimiter + originalPath;
+  const reopen = () =>
+    repo.run([
+      "reopen-design",
+      "--session",
+      repo.sessionPath,
+      "--commit",
+      repo.head(),
+      "--reason",
+      "Changed UI requires new review",
+      "--json",
+    ]);
+  const refused = (pattern) => {
+    const result = reopen();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, pattern);
+    assert.deepEqual(fs.readFileSync(repo.sessionPath), beforeSession);
+    assert.deepEqual(fs.readFileSync(transactionPath), beforeTransaction);
+    assert.deepEqual(fs.readFileSync(repo.gatesPath), beforeGates);
+  };
+  for (const content of [
+    JSON.stringify({ pid: process.pid, token: "active-owner" }),
+    "ambiguous owner",
+  ]) {
+    fs.writeFileSync(leasePath, content);
+    refused(/native push.*owned/i);
+    assert.equal(fs.readFileSync(leasePath, "utf8"), content);
+    fs.unlinkSync(leasePath);
+  }
+  fs.symlinkSync(path.join(ship, "missing-owner"), leasePath);
+  refused(/native push.*owned/i);
+  assert.equal(fs.lstatSync(leasePath).isSymbolicLink(), true);
+  fs.unlinkSync(leasePath);
+  fs.mkdirSync(repo.sessionPath + ".lock");
+  fs.writeFileSync(repo.sessionPath + ".lock/owner.json", JSON.stringify({ pid: process.pid }));
+  refused(/session is locked/);
+  fs.rmSync(repo.sessionPath + ".lock", { recursive: true });
+  const { acquireOwnedLock } = require("../scripts/lib/owned-lock");
+  const unlock = acquireOwnedLock(transactionPath + ".lock");
+  try {
+    refused(/release transaction lock/);
+  } finally {
+    unlock();
+  }
+  repo.env.PM_TEST_REMOTE_TIP = repo.head();
+  refused(/branch is present/);
+  delete repo.env.PM_TEST_REMOTE_TIP;
+  for (const change of [
+    (s) => (s.candidate.route = "review-candidate"),
+    (s) => (s.candidate.external_effect_started_at = new Date().toISOString()),
+    (s) => (s.authority.local_writes = false),
+  ]) {
+    const altered = structuredClone(session);
+    change(altered);
+    repo.saveSession(altered);
+    const bytes = fs.readFileSync(repo.sessionPath);
+    assert.notEqual(reopen().status, 0);
+    assert.deepEqual(fs.readFileSync(repo.sessionPath), bytes);
+    fs.writeFileSync(repo.sessionPath, beforeSession);
+  }
+  const reopened = reopen();
+  assert.equal(reopened.status, 0, reopened.stderr);
+  assert.equal(repo.session().phase, "design-critique");
+  assert.equal(repo.session().evidence["design-critique"].commit, null);
+  assert.equal(repo.session().evidence.qa.commit, null);
+  assert.deepEqual(repo.session().evidence.qa.records, []);
+  assert.equal(repo.session().evidence.review.commit, null);
+  assert.deepEqual(repo.session().evidence.review.records, []);
+  assert.deepEqual(repo.session().authority, session.authority);
+  assert.deepEqual(fs.readFileSync(transactionPath), beforeTransaction);
+  assert.deepEqual(fs.readFileSync(original.absolutePath), originalBytes);
+  assert.equal(fs.existsSync(leasePath), false);
+  repo.env.PATH = originalPath;
+  assert.notEqual(repo.gate(["--name", "design-critique"]).status, 0);
+  assert.notEqual(
+    repo.record(directorResult(repo, repo.session(), "passed", original.absolutePath)).status,
+    0
+  );
+  const fresh = directorFixture.approval({
+    session_run_id: session.run_id,
+    run_id: "ordinary-recovery",
+    commit: repo.head(),
+  });
+  const written = directorFixture.write(repo.root, 1, fresh, "gate-cli");
+  const recorded = repo.record(
+    directorResult(repo, repo.session(), "passed", written.absolutePath)
+  );
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.equal(repo.session().phase, "qa");
+  assert.deepEqual(
+    repo.session().evidence["design-critique"].recovery_history.map((a) => a.report.path),
+    [original.reportPath, written.reportPath]
+  );
+  assert.deepEqual(fs.readFileSync(transactionPath), beforeTransaction);
 });
 
 test("an unchanged Director surface carries its existing approval through a backend commit", (t) => {
