@@ -1984,6 +1984,44 @@ async function isNonpaintingPopoverBackdrop(client, { parent, pseudo, treeRoot }
   return true;
 }
 
+// DOMSnapshot text bounds can extend beyond an empty CSS clip. Admit only
+// direct text with a freshly bound native parent; never exempt covering elements.
+async function isEmptyClippedDirectText(client, nodes, index) {
+  if (nodes.nodeType[index] !== 3) return false;
+  const parentIndex = nodes.parentIndex[index];
+  if (nodes.nodeType[parentIndex] !== 1) return false;
+  const parentBackendId = nodes.backendNodeId[parentIndex];
+  const textBackendId = nodes.backendNodeId[index];
+  const { node: parent } = await client.send("DOM.describeNode", {
+    backendNodeId: parentBackendId,
+    depth: 1,
+  });
+  if (
+    parent.backendNodeId !== parentBackendId ||
+    parent.nodeType !== 1 ||
+    !Number.isSafeInteger(parent.nodeId) ||
+    parent.nodeId <= 0 ||
+    !Array.isArray(parent.children) ||
+    parent.children.filter((child) => child.backendNodeId === textBackendId).length !== 1 ||
+    !parent.children.some(
+      (child) =>
+        child.backendNodeId === textBackendId && child.nodeType === 3 && child.nodeName === "#text"
+    )
+  )
+    return false;
+  const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
+    nodeId: parent.nodeId,
+  });
+  const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
+  return (
+    css.size === computedStyle.length &&
+    css.get("position") === "absolute" &&
+    css.get("clip") === "rect(0px, 0px, 0px, 0px)" &&
+    css.get("overflow-x") === "hidden" &&
+    css.get("overflow-y") === "hidden"
+  );
+}
+
 // Chromium's strict hit test can return a nonpainting native popover backdrop.
 // Prove the exact pseudo-element and its live owner using browser-owned CDP data;
 // author attributes or page JavaScript cannot supply this exception.
@@ -2208,8 +2246,10 @@ async function nonpaintingPopoverBackdropHit(
         coordinates.x < x + width &&
         coordinates.y >= y &&
         coordinates.y < y + height
-      )
+      ) {
+        if (await isEmptyClippedDirectText(client, nodes, index)) continue;
         return false;
+      }
     }
     // DOMSnapshot omits native backdrops. Account for other top-layer owners
     // separately rather than assuming the strict hit was the only backdrop.

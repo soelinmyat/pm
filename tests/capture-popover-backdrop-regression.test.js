@@ -35,6 +35,33 @@ test("native multiple transparent popovers owned by the modal permit capture", {
   assert.equal(capture(t, document, guards).assertion_passed, true);
 });
 
+function clippedText(extra = "") {
+  return secondPopover(`const description=document.createElement('p');
+    description.style='position:absolute;left:0;top:80px;width:1px;height:1px;overflow:hidden;clip:rect(0px,0px,0px,0px);margin:0;font:32px Arial;white-space:nowrap;pointer-events:none';
+    description.textContent='Synthetic clipped description extending across the modal';
+    owner.append(description);${extra}`);
+}
+
+test("native empty clip on direct text parent prevents false overlay rejection", { skip }, (t) => {
+  assert.equal(capture(t, html("", clippedText()), guards).assertion_passed, true);
+});
+
+for (const [name, extra] of [
+  [
+    "nonempty clip",
+    "description.style.clip='rect(0px,600px,100px,0px)';description.style.overflow='visible'",
+  ],
+  ["missing clip", "description.style.clip='auto';description.style.overflow='visible'"],
+  [
+    "painted covering owner",
+    "description.style.width='600px';description.style.height='100px';description.style.background='black';description.style.clip='auto'",
+  ],
+]) {
+  test(`native direct-text clip proof rejects ${name}`, { skip }, (t) => {
+    assert.throws(() => capture(t, html("", clippedText(extra)), guards), /occluded/);
+  });
+}
+
 for (const [name, extra] of [
   ["opaque secondary backdrop", `sheet.textContent+='#toast::backdrop{background:black}'`],
   [
@@ -176,7 +203,7 @@ function protocolFixture(change = () => {}) {
         };
       if (method === "DOM.describeNode") {
         if (state.failDescribe) throw new Error("native description unavailable");
-        return { node: state.pseudo };
+        return { node: state.describedByBackend?.[params.backendNodeId] ?? state.pseudo };
       }
       if (method === "DOM.getDocument") return { root: state.root };
       if (method === "DOM.querySelectorAll") return { nodeIds: state.open };
@@ -188,6 +215,9 @@ function protocolFixture(change = () => {}) {
             ),
             ...(state.duplicateStyle
               ? [{ name: "background-color", value: "rgba(0, 0, 0, 0)" }]
+              : []),
+            ...(state.duplicateClipStyle && params.nodeId === 70
+              ? [{ name: "clip", value: "rect(0px, 0px, 0px, 0px)" }]
               : []),
           ],
         };
@@ -893,6 +923,74 @@ for (const [name, change] of [
     await assert.rejects(
       protocolFixture((s) => {
         addSecondaryBackdrop(s);
+        change(s);
+      }).verify,
+      /occluded/
+    );
+  });
+}
+
+function addClippedText(s) {
+  const { nodes, layout } = s.snapshot.documents[0];
+  nodes.backendNodeId.push(7, 8);
+  nodes.parentIndex.push(-1, 1);
+  nodes.nodeType = [1, 1, 3];
+  layout.nodeIndex.push(1, 2);
+  layout.paintOrders.push(2, 2);
+  layout.bounds.push([0, 0, 1, 1], [10, 10, 40, 40]);
+  layout.styles.push([...layout.styles[0]], [...layout.styles[0]]);
+  s.describedByBackend = {
+    7: {
+      nodeId: 70,
+      backendNodeId: 7,
+      nodeType: 1,
+      children: [{ backendNodeId: 8, nodeType: 3, nodeName: "#text" }],
+    },
+  };
+  s.cssByNode = {
+    70: {
+      position: "absolute",
+      clip: "rect(0px, 0px, 0px, 0px)",
+      "overflow-x": "hidden",
+      "overflow-y": "hidden",
+    },
+  };
+}
+
+test("empty direct-text clip is freshly bound at each native sample", async () => {
+  const fixture = protocolFixture(addClippedText);
+  await fixture.verify();
+  assert.equal(
+    fixture.state.calls.filter(
+      ([method, params]) =>
+        method === "DOM.describeNode" && params.backendNodeId === 7 && params.depth === 1
+    ).length,
+    5
+  );
+});
+
+for (const [name, change] of [
+  ["static clip owner", (s) => (s.cssByNode[70].position = "static")],
+  ["covering element", (s) => (s.snapshot.documents[0].nodes.nodeType[2] = 1)],
+  ["nonempty clip", (s) => (s.cssByNode[70].clip = "rect(0px, 40px, 40px, 0px)")],
+  ["missing clip", (s) => delete s.cssByNode[70].clip],
+  ["unknown overflow", (s) => delete s.cssByNode[70]["overflow-y"]],
+  ["changed parent", (s) => (s.describedByBackend[7].backendNodeId = 9)],
+  ["missing frontend identity", (s) => (s.describedByBackend[7].nodeId = 0)],
+  ["non-element parent", (s) => (s.describedByBackend[7].nodeType = 3)],
+  ["detached text", (s) => (s.describedByBackend[7].children = [])],
+  ["non-text child", (s) => (s.describedByBackend[7].children[0].nodeType = 1)],
+  ["contradictory text name", (s) => (s.describedByBackend[7].children[0].nodeName = "SPAN")],
+  [
+    "duplicate text identity",
+    (s) => s.describedByBackend[7].children.push({ ...s.describedByBackend[7].children[0] }),
+  ],
+  ["duplicate computed style", (s) => (s.duplicateClipStyle = true)],
+]) {
+  test(`empty direct-text clip fails closed on ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        addClippedText(s);
         change(s);
       }).verify,
       /occluded/
