@@ -26,6 +26,15 @@ test("native multiple transparent popovers above a modal permit capture", { skip
   assert.equal(capture(t, html("", secondPopover()), guards).assertion_passed, true);
 });
 
+test("native multiple transparent popovers owned by the modal permit capture", { skip }, (t) => {
+  const document = html(
+    "",
+    secondPopover(`toast.hidePopover();second.hidePopover();owner.append(toast,second);
+      toast.showPopover();second.showPopover();`)
+  );
+  assert.equal(capture(t, document, guards).assertion_passed, true);
+});
+
 for (const [name, extra] of [
   ["opaque secondary backdrop", `sheet.textContent+='#toast::backdrop{background:black}'`],
   [
