@@ -18,7 +18,7 @@ The release transaction is never written. All plans, idempotency keys and histor
 
 ## Why retain the plan
 
-An explicit cancel/unplan would require a new journal lifecycle and replay contract. It is unnecessary: a plan supplies no execution authority or certification, and the existing begin boundary rechecks current gates. Preserving the plan and journal is smaller and keeps the original intent visible without fabricating an absent attempt.
+An explicit cancel/unplan would require a new journal lifecycle and replay contract. It is unnecessary: a plan supplies no execution authority or certification, and the existing Ship delivery checks require current gates before publication. Preserving the plan and journal is smaller and keeps the original intent visible without fabricating an absent attempt.
 
 ## Verification
 
