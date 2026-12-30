@@ -4873,6 +4873,8 @@ async function main() {
     [
       `--user-data-dir=${profileDir}`,
       "--headless=new",
+      // Temporary capture profiles must not request the macOS login keychain.
+      ...(process.platform === "darwin" ? ["--use-mock-keychain", "--password-store=basic"] : []),
       "--disable-background-networking",
       "--disable-component-update",
       "--disable-default-apps",
