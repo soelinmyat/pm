@@ -15,6 +15,77 @@ function html(backdrop = "", extra = "") {
 }
 const guards = [{ locator: { by: "id", value: "fixture" }, expect: { kind: "visible" } }];
 
+function secondPopover(extra = "") {
+  return `const second=toast.cloneNode();second.id='second';document.body.append(second);
+  const sheet=document.createElement('style');
+  sheet.textContent='#second{position:fixed;inset:0;margin:0;width:0;height:0;border:0;padding:0;overflow:visible;background:transparent;pointer-events:none}#second::backdrop{background:transparent;pointer-events:none}';
+  document.head.append(sheet);second.showPopover();${extra}`;
+}
+
+test("native multiple transparent popovers above a modal permit capture", { skip }, (t) => {
+  assert.equal(capture(t, html("", secondPopover()), guards).assertion_passed, true);
+});
+
+test("native multiple transparent popovers owned by the modal permit capture", { skip }, (t) => {
+  const document = html(
+    "",
+    secondPopover(`toast.hidePopover();second.hidePopover();owner.append(toast,second);
+      toast.showPopover();second.showPopover();`)
+  );
+  assert.equal(capture(t, document, guards).assertion_passed, true);
+});
+
+function clippedText(extra = "") {
+  return secondPopover(`const description=document.createElement('p');
+    description.style='position:absolute;left:0;top:80px;width:1px;height:1px;overflow:hidden;clip:rect(0px,0px,0px,0px);margin:0;font:32px Arial;white-space:nowrap;pointer-events:none';
+    description.textContent='Synthetic clipped description extending across the modal';
+    owner.append(description);${extra}`);
+}
+
+test("native empty clip on direct text parent prevents false overlay rejection", { skip }, (t) => {
+  assert.equal(capture(t, html("", clippedText()), guards).assertion_passed, true);
+});
+
+for (const [name, extra] of [
+  [
+    "nonempty clip",
+    "description.style.clip='rect(0px,600px,100px,0px)';description.style.overflow='visible'",
+  ],
+  ["missing clip", "description.style.clip='auto';description.style.overflow='visible'"],
+  [
+    "boxless clipping parent",
+    "const wrapper=document.createElement('div');wrapper.style='position:absolute;left:0;top:80px;width:1px;height:1px;overflow:visible;pointer-events:none;font:32px Arial;white-space:nowrap';owner.append(wrapper);wrapper.append(description);description.style.display='contents'",
+  ],
+  [
+    "painted covering owner",
+    "description.style.width='600px';description.style.height='100px';description.style.background='black';description.style.clip='auto'",
+  ],
+]) {
+  test(`native direct-text clip proof rejects ${name}`, { skip }, (t) => {
+    assert.throws(() => capture(t, html("", clippedText(extra)), guards), /occluded/);
+  });
+}
+
+for (const [name, extra] of [
+  ["opaque secondary backdrop", `sheet.textContent+='#toast::backdrop{background:black}'`],
+  [
+    "opaque secondary owner",
+    `toast.style='position:fixed;inset:0;width:100vw;height:100vh;background:black;pointer-events:none'`,
+  ],
+  [
+    "transparent secondary owner covering target",
+    `toast.style='position:fixed;inset:0;width:100vw;height:100vh;background:transparent;pointer-events:none'`,
+  ],
+  [
+    "opaque descendant of secondary owner",
+    `toast.innerHTML='<div style="position:fixed;inset:0;background:black;pointer-events:none"></div>'`,
+  ],
+]) {
+  test(`native multiple popovers reject ${name}`, { skip }, (t) => {
+    assert.throws(() => capture(t, html("", secondPopover(extra)), guards), /occluded/);
+  });
+}
+
 test(
   "native transparent pointer-events:none popover backdrop permits exact ordinary target hit",
   { skip },
@@ -136,16 +207,21 @@ function protocolFixture(change = () => {}) {
         };
       if (method === "DOM.describeNode") {
         if (state.failDescribe) throw new Error("native description unavailable");
-        return { node: state.pseudo };
+        return { node: state.describedByBackend?.[params.backendNodeId] ?? state.pseudo };
       }
       if (method === "DOM.getDocument") return { root: state.root };
       if (method === "DOM.querySelectorAll") return { nodeIds: state.open };
       if (method === "CSS.getComputedStyleForNode")
         return {
           computedStyle: [
-            ...Object.entries(state.css).map(([name, value]) => ({ name, value })),
+            ...Object.entries(state.cssByNode?.[params.nodeId] ?? state.css).map(
+              ([name, value]) => ({ name, value })
+            ),
             ...(state.duplicateStyle
               ? [{ name: "background-color", value: "rgba(0, 0, 0, 0)" }]
+              : []),
+            ...(state.duplicateClipStyle && params.nodeId === 70
+              ? [{ name: "clip", value: "rect(0px, 0px, 0px, 0px)" }]
               : []),
           ],
         };
@@ -803,3 +879,130 @@ test("final sweep rejects contradictory secondary backdrop identity", async () =
     /occluded/
   );
 });
+
+function addSecondaryBackdrop(s) {
+  s.root.children.push({
+    nodeId: 4,
+    backendNodeId: 4,
+    pseudoElements: [
+      { nodeId: 5, backendNodeId: 5, pseudoType: "backdrop", nodeName: "::backdrop" },
+    ],
+  });
+  s.open.push(4);
+  s.cssByNode = { 5: { ...s.css } };
+  const { nodes, layout } = s.snapshot.documents[0];
+  nodes.backendNodeId.push(4);
+  nodes.parentIndex.push(-1);
+  layout.nodeIndex.push(1);
+  layout.paintOrders.push(2);
+  layout.bounds.push([0, 0, 0, 0]);
+  layout.styles.push([...layout.styles[0]]);
+}
+
+test("secondary backdrop requires its own native nonpainting proof at every point", async () => {
+  const fixture = protocolFixture(addSecondaryBackdrop);
+  await fixture.verify();
+  assert.equal(
+    fixture.state.calls.filter(
+      ([method, params]) => method === "CSS.getComputedStyleForNode" && params.nodeId === 5
+    ).length,
+    5
+  );
+});
+
+for (const [name, change] of [
+  ["closed owner", (s) => s.open.pop()],
+  ["missing style", (s) => delete s.cssByNode[5].filter],
+  ["opaque style", (s) => (s.cssByNode[5]["background-color"] = "rgb(0, 0, 0)")],
+  ["interactive style", (s) => (s.cssByNode[5]["pointer-events"] = "auto")],
+  ["unknown paint order", (s) => (s.snapshot.documents[0].layout.paintOrders[1] = null)],
+  [
+    "non-element owner",
+    (s) => {
+      s.snapshot.documents[0].nodes.nodeType = [1, 3];
+    },
+  ],
+]) {
+  test(`secondary backdrop fails closed on ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        addSecondaryBackdrop(s);
+        change(s);
+      }).verify,
+      /occluded/
+    );
+  });
+}
+
+function addClippedText(s) {
+  const { nodes, layout } = s.snapshot.documents[0];
+  nodes.backendNodeId.push(7, 8);
+  nodes.parentIndex.push(-1, 1);
+  nodes.nodeType = [1, 1, 3];
+  layout.nodeIndex.push(1, 2);
+  layout.paintOrders.push(2, 2);
+  layout.bounds.push([0, 0, 1, 1], [10, 10, 40, 40]);
+  layout.styles.push([...layout.styles[0]], [...layout.styles[0]]);
+  s.describedByBackend = {
+    7: {
+      nodeId: 70,
+      backendNodeId: 7,
+      nodeType: 1,
+      children: [{ backendNodeId: 8, nodeType: 3, nodeName: "#text" }],
+    },
+  };
+  s.cssByNode = {
+    70: {
+      display: "block",
+      position: "absolute",
+      clip: "rect(0px, 0px, 0px, 0px)",
+      "overflow-x": "hidden",
+      "overflow-y": "hidden",
+    },
+  };
+}
+
+test("empty direct-text clip is freshly bound at each native sample", async () => {
+  const fixture = protocolFixture(addClippedText);
+  await fixture.verify();
+  assert.equal(
+    fixture.state.calls.filter(
+      ([method, params]) =>
+        method === "DOM.describeNode" && params.backendNodeId === 7 && params.depth === 1
+    ).length,
+    5
+  );
+});
+
+for (const [name, change] of [
+  ["static clip owner", (s) => (s.cssByNode[70].position = "static")],
+  ["boxless clip owner", (s) => (s.cssByNode[70].display = "contents")],
+  ["missing native display", (s) => delete s.cssByNode[70].display],
+  ["empty parent box", (s) => (s.snapshot.documents[0].layout.bounds[1] = [0, 0, 0, 0])],
+  ["invalid parent box", (s) => (s.snapshot.documents[0].layout.bounds[1] = [0, 0, null, 1])],
+  ["covering element", (s) => (s.snapshot.documents[0].nodes.nodeType[2] = 1)],
+  ["nonempty clip", (s) => (s.cssByNode[70].clip = "rect(0px, 40px, 40px, 0px)")],
+  ["missing clip", (s) => delete s.cssByNode[70].clip],
+  ["unknown overflow", (s) => delete s.cssByNode[70]["overflow-y"]],
+  ["changed parent", (s) => (s.describedByBackend[7].backendNodeId = 9)],
+  ["missing frontend identity", (s) => (s.describedByBackend[7].nodeId = 0)],
+  ["non-element parent", (s) => (s.describedByBackend[7].nodeType = 3)],
+  ["detached text", (s) => (s.describedByBackend[7].children = [])],
+  ["non-text child", (s) => (s.describedByBackend[7].children[0].nodeType = 1)],
+  ["contradictory text name", (s) => (s.describedByBackend[7].children[0].nodeName = "SPAN")],
+  [
+    "duplicate text identity",
+    (s) => s.describedByBackend[7].children.push({ ...s.describedByBackend[7].children[0] }),
+  ],
+  ["duplicate computed style", (s) => (s.duplicateClipStyle = true)],
+]) {
+  test(`empty direct-text clip fails closed on ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        addClippedText(s);
+        change(s);
+      }).verify,
+      /occluded/
+    );
+  });
+}

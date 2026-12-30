@@ -1752,6 +1752,13 @@ function validateCompletedCommit(result, options) {
   const ownership = options.expectedOwnership;
   validateOwnershipList(ownership, "expected ownership");
 
+  // Only host-observed unchanged HEAD can establish artifact-only completion.
+  // Changed-source workers retain the existing ownership comparison.
+  const baseCommit =
+    options.baseCommit ||
+    (result.files_changed === 0 && result.commit === options.startCommit
+      ? options.startCommit
+      : undefined);
   let head;
   let changedPaths;
   let ownershipPaths;
@@ -1771,17 +1778,12 @@ function validateCompletedCommit(result, options) {
     if (!isGitObjectId(result.commit)) {
       throw new Error(`commit is not a full object id: ${result.commit}`);
     }
-    if (options.baseCommit) {
-      runGit(worktree, ["merge-base", "--is-ancestor", options.baseCommit, result.commit]);
+    if (baseCommit) {
+      runGit(worktree, ["merge-base", "--is-ancestor", baseCommit, result.commit]);
     }
     // A submodule's .gitmodules "ignore" setting would otherwise drop its pointer bump.
-    const diffArgs = options.baseCommit
-      ? [
-          "diff",
-          "--name-only",
-          "--ignore-submodules=none",
-          `${options.baseCommit}..${result.commit}`,
-        ]
+    const diffArgs = baseCommit
+      ? ["diff", "--name-only", "--ignore-submodules=none", `${baseCommit}..${result.commit}`]
       : [
           "diff-tree",
           "--root",

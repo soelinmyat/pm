@@ -18,6 +18,7 @@ const { probeCapabilities, probeCapabilitiesCached } = require("./capabilities")
 const { validateOwnershipList } = require("../lib/dev-work-units");
 const { parseCliArgs } = require("../loop-args");
 const { runGit } = require("../loop-git");
+const { isGitObjectId } = require("../lib/git-object-id");
 
 const {
   CODEX_RESULT_ENCODING,
@@ -46,9 +47,11 @@ async function main(argv = process.argv.slice(2), observer) {
     process.stderr.write(`worktree is not a directory: ${options.worktree}\n`);
     return 2;
   }
+  let startCommit;
   try {
     runGit(["rev-parse", "--show-toplevel"], options.worktree, { timeout: 10_000 });
     validateOwnershipList(options.owns, "assigned ownership");
+    startCommit = runGit(["rev-parse", "HEAD"], options.worktree, { timeout: 10_000 });
   } catch (error) {
     process.stderr.write(`invalid dispatch scope: ${error.message}\n`);
     return 2;
@@ -81,9 +84,10 @@ async function main(argv = process.argv.slice(2), observer) {
           observer?.executionDirectory
         )
       : null;
+    if (retained) startCommit = retained.startCommit;
     const capabilities = probeCapabilitiesCached(options.runtime);
     profile =
-      retained ||
+      retained?.profile ||
       resolveProfile({
         provider: options.runtime,
         profileName: options.profileName,
@@ -143,6 +147,7 @@ async function main(argv = process.argv.slice(2), observer) {
     external_effects: false,
     resume_id: sessionId,
     work_unit_id: options.workUnitId,
+    start_commit: startCommit ?? null,
     worktree: options.worktree,
     started_at: startedAt,
     status: "running",
@@ -196,6 +201,7 @@ async function main(argv = process.argv.slice(2), observer) {
         expectedWorkUnitId: options.workUnitId,
         expectedOwnership: options.owns,
         worktree: options.worktree,
+        startCommit,
         allowLegacyMerged: process.env.PM_DEV_LEGACY_DISPATCH === "1",
       });
       if (result.status !== "merged") canonical.validate(result);
@@ -212,6 +218,7 @@ async function main(argv = process.argv.slice(2), observer) {
         expectedWorkUnitId: options.workUnitId,
         expectedOwnership: options.owns,
         worktree: options.worktree,
+        startCommit,
         baseCommit: observer?.baseCommit,
       });
       canonical.validate(result);
@@ -313,7 +320,7 @@ function retainedResumeProfile(runtimePath, options, allowBroadPermissions, exec
     const permissionKey = options.runtime === "codex" ? "sandbox" : "permissionMode";
     const permission = options.runtime === "codex" ? recorded.sandbox : recorded.permission_mode;
     if (typeof permission !== "string" || !permission) throw new Error("missing permissions");
-    return resolveProfile({
+    const profile = resolveProfile({
       provider: options.runtime,
       profileName: recorded.profile,
       legacyRead: true,
@@ -325,6 +332,13 @@ function retainedResumeProfile(runtimePath, options, allowBroadPermissions, exec
         allowBroadPermissions,
       },
     });
+    if (
+      recorded.start_commit !== null &&
+      recorded.start_commit !== undefined &&
+      !isGitObjectId(recorded.start_commit)
+    )
+      throw new Error("invalid retained start commit");
+    return { profile, startCommit: recorded.start_commit ?? undefined };
   } catch (error) {
     throw new Error(`resume requires matching recorded runtime: ${error.message}`);
   } finally {

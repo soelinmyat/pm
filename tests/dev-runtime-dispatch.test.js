@@ -704,3 +704,151 @@ function codexStub(lines) {
     ...lines,
   ].join("\n");
 }
+
+for (const transport of ["file", "extracted"]) {
+  for (const mutation of ["none", "dirty", "untracked", "commit-zero", "commit-one", "stale"]) {
+    it(`artifact-only ${transport} worker handles ${mutation} without attributing prior HEAD changes`, () => {
+      const fixture = createFixture("codex");
+      try {
+        execFileSync("git", ["-C", fixture.worktree, "mv", "src/unit.js", "prior.js"]);
+        execFileSync("git", ["-C", fixture.worktree, "commit", "-qm", "existing implementation"]);
+        const start = execFileSync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"], {
+          encoding: "utf8",
+        }).trim();
+        const result = validCompleted("codex", start);
+        result.files_changed = mutation === "commit-one" ? 1 : 0;
+        const lines = [
+          'const cp=require("node:child_process");',
+          `const result=${JSON.stringify(result)};`,
+        ];
+        if (mutation !== "none")
+          lines.push(
+            `fs.writeFileSync(${JSON.stringify(mutation === "untracked" ? "untracked.js" : "prior.js")},"changed");`
+          );
+        if (mutation.startsWith("commit") || mutation === "stale") {
+          lines.push(
+            'cp.execFileSync("git",["add","prior.js"]);cp.execFileSync("git",["commit","-qm","worker edit"]);'
+          );
+          if (mutation !== "stale")
+            lines.push(
+              'result.commit=cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();'
+            );
+        }
+        lines.push(
+          transport === "file"
+            ? `fs.writeFileSync(${JSON.stringify(fixture.resultFile)},JSON.stringify(result));`
+            : 'fs.writeFileSync(args[args.indexOf("--output-last-message")+1],JSON.stringify({result_json:JSON.stringify(result)}));'
+        );
+        installStub(fixture.binDir, "codex", codexStub(lines));
+        if (mutation === "none") {
+          runDispatch(fixture);
+          assert.equal(JSON.parse(fs.readFileSync(fixture.resultFile)).status, "completed");
+          runDispatch(fixture, {}, ["--resume-id", "schema-thread"]);
+          assert.equal(JSON.parse(fs.readFileSync(fixture.resultFile)).status, "completed");
+          // A legacy receipt cannot establish the historical source baseline.
+          const runtimePath = path.join(fixture.tmp, "runtime.json");
+          const legacy = JSON.parse(fs.readFileSync(runtimePath));
+          delete legacy.start_commit;
+          fs.writeFileSync(runtimePath, JSON.stringify(legacy));
+          if (transport === "file") {
+            runDispatch(fixture, {}, ["--resume-id", "schema-thread"]);
+            assert.equal(JSON.parse(fs.readFileSync(fixture.resultFile)).status, "blocked");
+          } else
+            assert.throws(
+              () => runDispatch(fixture, {}, ["--resume-id", "schema-thread"]),
+              /outside assigned ownership/
+            );
+        } else if (transport === "file") {
+          runDispatch(fixture);
+          const rejected = JSON.parse(fs.readFileSync(fixture.resultFile));
+          assert.equal(rejected.status, "blocked");
+          assert.match(
+            rejected.reason,
+            mutation === "stale"
+              ? /stale/
+              : mutation.startsWith("commit")
+                ? /outside assigned ownership/
+                : /worktree is dirty/
+          );
+        } else assert.throws(() => runDispatch(fixture), /without a valid structured result/);
+      } finally {
+        fs.rmSync(fixture.tmp, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+it("artifact-only start identity cannot override an explicit observer baseline", () => {
+  const fixture = createFixture("codex");
+  try {
+    fs.writeFileSync(path.join(fixture.worktree, "outside.js"), "prior change\n");
+    execFileSync("git", ["-C", fixture.worktree, "add", "outside.js"]);
+    execFileSync("git", ["-C", fixture.worktree, "commit", "-qm", "prior unowned change"]);
+    const head = execFileSync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const result = validCompleted("codex", head);
+    result.files_changed = 0;
+    const { validateWorkerResult } = require("../scripts/dev-runtime/result");
+    assert.throws(
+      () =>
+        validateWorkerResult(result, {
+          expectedWorkUnitId: "unit-1",
+          expectedOwnership: ["src/**"],
+          worktree: fixture.worktree,
+          startCommit: head,
+          baseCommit: fixture.commit,
+        }),
+      /outside assigned ownership/
+    );
+  } finally {
+    fs.rmSync(fixture.tmp, { recursive: true, force: true });
+  }
+});
+
+for (const transport of ["file", "extracted"]) {
+  it(`artifact-only ${transport} resume cannot erase an earlier unowned commit`, () => {
+    const fixture = createFixture("codex");
+    try {
+      const result = validCompleted("codex", fixture.commit);
+      const emit =
+        transport === "file"
+          ? `fs.writeFileSync(${JSON.stringify(fixture.resultFile)},JSON.stringify(result));`
+          : 'fs.writeFileSync(args[args.indexOf("--output-last-message")+1],JSON.stringify({result_json:JSON.stringify(result)}));';
+      installStub(
+        fixture.binDir,
+        "codex",
+        codexStub([
+          'const cp=require("node:child_process");fs.writeFileSync("outside.js","change");cp.execFileSync("git",["add","outside.js"]);cp.execFileSync("git",["commit","-qm","unowned change"]);',
+          `const result=${JSON.stringify(result)}; result.commit=cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();`,
+          emit,
+        ])
+      );
+      if (transport === "file") runDispatch(fixture);
+      else assert.throws(() => runDispatch(fixture), /outside assigned ownership/);
+      const receipt = JSON.parse(fs.readFileSync(path.join(fixture.tmp, "runtime.json")));
+      assert.equal(receipt.start_commit, fixture.commit);
+      result.commit = execFileSync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"], {
+        encoding: "utf8",
+      }).trim();
+      result.files_changed = 0;
+      installStub(
+        fixture.binDir,
+        "codex",
+        codexStub([`const result=${JSON.stringify(result)};`, emit])
+      );
+      if (transport === "file") {
+        runDispatch(fixture, {}, ["--resume-id", "schema-thread"]);
+        const rejected = JSON.parse(fs.readFileSync(fixture.resultFile));
+        assert.equal(rejected.status, "blocked");
+        assert.match(rejected.reason, /outside assigned ownership/);
+      } else
+        assert.throws(
+          () => runDispatch(fixture, {}, ["--resume-id", "schema-thread"]),
+          /outside assigned ownership/
+        );
+    } finally {
+      fs.rmSync(fixture.tmp, { recursive: true, force: true });
+    }
+  });
+}

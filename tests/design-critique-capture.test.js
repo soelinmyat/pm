@@ -4929,11 +4929,23 @@ for (const variant of [
       html.slice(ending + 7);
     html = html.replace("<header><h1>", "<div><h1>").replace("</h1></header>", "</h1></div>");
     fixture.url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    if (variant === "modal-popup")
+      fixture.stateAssertion.all = [
+        {
+          locator: { by: "role-name", value: "textbox:Search unassigned assets" },
+          expect: { kind: "visible" },
+        },
+      ];
     try {
       const result = runBrowserCapture(fixture);
       const observed = result.accessibility_observations;
       const modal = observed.dialogs.find((item) => item.name === "Assign assets");
-      assert.equal(modal.modal, true);
+      if (variant === "modal-popup") {
+        const foreground = observed.dialogs.find((item) => item.name === "Assets");
+        assert.equal(foreground?.modal, true);
+        assert.equal(foreground?.contains_focus, true);
+        if (modal) assert.equal(modal.modal, true);
+      } else assert.equal(modal.modal, true);
       const owned = [
         "controlled",
         "nested",
@@ -4942,7 +4954,8 @@ for (const variant of [
         "foreground-defect",
         "parallel-foreground-defect",
       ].includes(variant);
-      assert.equal(modal.contains_focus, owned, JSON.stringify(observed.dialogs));
+      if (modal || variant !== "modal-popup")
+        assert.equal(modal.contains_focus, owned, JSON.stringify(observed.dialogs));
       if (variant === "foreground-defect" || variant === "parallel-foreground-defect")
         assert(
           result.dom_observations.hierarchy.some(
@@ -4999,6 +5012,13 @@ for (const variant of ["unowned-wrapper-cycle", "modal-ancestor-cycle", "nested-
       `</div><div role="dialog" aria-label="Assets" id="assets-popup" style="position:fixed;left:650px;top:300px;width:300px;padding:12px;background:white;z-index:3">${popupContents}</div><script>document.getElementById("popup-search").focus()</script>` +
       html.slice(ending + 7);
     fixture.url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    if (variant === "nested-modal-boundary")
+      fixture.stateAssertion.all = [
+        {
+          locator: { by: "role-name", value: "textbox:Confirmation" },
+          expect: { kind: "visible" },
+        },
+      ];
     try {
       const result = runBrowserCapture(fixture);
       const observed = result.accessibility_observations;

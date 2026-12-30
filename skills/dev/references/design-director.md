@@ -245,3 +245,7 @@ A new commit after an approval makes the report stale. Never edit the report's c
 - The mechanical checks do not enforce for sessions without declared surfaces.
 - Raw values in native code passed as bare numbers.
 - Merging. Passing work goes through QA, Review and Ship like any other change; nothing on this path merges without the owner.
+
+### Screenshots-only examination limits
+
+For `screenshots-only`, keep `exercised.journeys` empty when no live journey was carried out. Screenshot files and explicit `measurement_limits` remain required; this review does not certify live behavior. A score of 4 whose only gap is examination may omit a product finding only when `to_reach_5` begins with `Examination limit: ` and exactly matches a complete string in `measurement_limits`. Cite the examined screenshots and name the unavailable examination. A product defect still needs its finding; live review journey and finding rules are unchanged.

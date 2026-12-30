@@ -467,3 +467,143 @@ test("measured style values need saved measurement output", () => {
     assert.match(messages(check(selfReferencing)), /the report is not measurement output/, self);
   }
 });
+
+function stillsApproval() {
+  const report = approval();
+  report.exercised.method = "screenshots-only";
+  report.exercised.style_values_measured = false;
+  report.exercised.journeys = [];
+  report.measurements = [];
+  report.measurement_limits = [
+    "Examination limit: keyboard traversal cannot be exercised in stills.",
+  ];
+  setScore(report, "craft", 4, { to_reach_5: "Measure style values", finding_ids: [] });
+  setScore(report, "accessibility", 4, {
+    to_reach_5: report.measurement_limits[0],
+    finding_ids: [],
+  });
+  return report;
+}
+
+test("screenshots-only permits honest absent journeys and exactly named examination gaps", () => {
+  const result = check(stillsApproval());
+  assert.equal(result.ok, true, messages(result));
+});
+
+for (const klass of ["major", "regression"]) {
+  test(`screenshots-only retains fixed ${klass} history beside an examination gap`, () => {
+    const root = workspace();
+    const historical = finding("f-history", klass, "accessibility");
+    const first = stillsApproval();
+    Object.assign(first, { verdict: "reject", outcome: "failed", findings: [historical] });
+    setScore(first, "accessibility", 3, {
+      finding_ids: [historical.id],
+      to_reach_5: "Fix the visible control label",
+    });
+    const rejected = check(first, { root });
+    assert.equal(rejected.ok, true, messages(rejected));
+    assert.equal(rejected.outcome, "failed");
+    const retained = write(root, 1, first);
+
+    const second = stillsApproval();
+    Object.assign(second, {
+      review: 2,
+      round: 2,
+      prior_report: { path: retained.reportPath, sha256: retained.sha256 },
+      findings: [{ ...historical, status: "fixed" }],
+    });
+    const passed = check(second, { root });
+    assert.equal(passed.ok, true, messages(passed));
+    assert.equal(passed.outcome, "passed");
+
+    second.findings[0].status = "open";
+    const unresolved = check(second, { root });
+    assert.equal(unresolved.ok, false);
+    assert.match(messages(unresolved), /a 4 must raise its gap/);
+    assert.match(messages(unresolved), /finding f-history is open/);
+  });
+}
+
+for (const [label, mutate, expected] of [
+  [
+    "unmatched limit",
+    (r) => {
+      r.measurement_limits = ["Some other limitation"];
+    },
+    /a 4 must raise/,
+  ],
+  [
+    "generic gap",
+    (r) => {
+      r.scores.find((s) => s.dimension === "accessibility").to_reach_5 = r.measurement_limits[0] =
+        "Improve keyboard focus";
+    },
+    /a 4 must raise/,
+  ],
+  [
+    "live review",
+    (r) => {
+      r.exercised.method = "browser";
+    },
+    /must list at least one journey/,
+  ],
+  [
+    "missing limits",
+    (r) => {
+      r.measurement_limits = [];
+    },
+    /must state what could not be measured/,
+  ],
+  [
+    "missing screenshots",
+    (r) => {
+      r.screenshots = [];
+    },
+    /screenshot/,
+  ],
+  [
+    "unknown screenshot",
+    (r) => {
+      r.scores.find((s) => s.dimension === "accessibility").screenshots = ["missing"];
+    },
+    /unknown screenshot/,
+  ],
+  [
+    "product defect",
+    (r) => {
+      r.findings = [finding("defect", "small", "accessibility")];
+    },
+    /small finding defect is open/,
+  ],
+  [
+    "below floor",
+    (r) => {
+      r.scores.find((s) => s.dimension === "accessibility").value = 3;
+    },
+    /below the floor/,
+  ],
+]) {
+  test(`screenshots-only examination limits reject ${label}`, () => {
+    const report = stillsApproval();
+    mutate(report);
+    const result = check(report);
+    assert.equal(result.ok, false);
+    assert.match(messages(result), expected);
+  });
+}
+
+test("a matching examination limit cannot have a blank name", () => {
+  const report = stillsApproval();
+  report.measurement_limits = ["Examination limit:   "];
+  report.scores.find((score) => score.dimension === "accessibility").to_reach_5 =
+    report.measurement_limits[0];
+  assert.match(messages(check(report)), /a 4 must raise/);
+});
+
+for (const journeys of [[null], [{}], [""]]) {
+  test(`screenshots-only rejects malformed populated journeys ${JSON.stringify(journeys)}`, () => {
+    const report = stillsApproval();
+    report.exercised.journeys = journeys;
+    assert.match(messages(check(report)), /must list at least one journey/);
+  });
+}

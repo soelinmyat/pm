@@ -160,7 +160,18 @@ function checkScores(report, findingsById, shots, add) {
         (finding) =>
           finding && (["elevation", "small"].includes(finding.class) || isLateFollowUp(finding))
       );
-      if (!named && !capped)
+      const examinationOnly =
+        report.exercised?.method === "screenshots-only" &&
+        report.exercised.style_values_measured === false &&
+        text(score.to_reach_5) &&
+        score.to_reach_5.startsWith("Examination limit: ") &&
+        text(score.to_reach_5.slice("Examination limit: ".length)) &&
+        Array.isArray(report.measurement_limits) &&
+        report.measurement_limits.includes(score.to_reach_5) &&
+        onDimension.every(
+          (finding) => finding.class === "system-note" || finding.status === "fixed"
+        );
+      if (!named && !capped && !examinationOnly)
         add(`${at}.finding_ids`, "a 4 must raise its gap as an elevation or small finding");
     } else {
       if (text(score.to_reach_5)) add(`${at}.to_reach_5`, "a 5 has nothing left to raise");
@@ -288,7 +299,11 @@ function checkEvidence(report, root, directory, add) {
     if (!METHODS.has(exercised.method))
       add("exercised.method", `must be one of ${[...METHODS].join(", ")}`);
     if (!text(exercised.entry)) add("exercised.entry", "must name where the task was started");
-    if (!Array.isArray(exercised.journeys) || !exercised.journeys.some(text))
+    if (
+      !Array.isArray(exercised.journeys) ||
+      (!exercised.journeys.some(text) &&
+        !(exercised.method === "screenshots-only" && exercised.journeys.length === 0))
+    )
       add("exercised.journeys", "must list at least one journey that was carried out");
     if (typeof exercised.style_values_measured !== "boolean")
       add("exercised.style_values_measured", "must be true or false");
