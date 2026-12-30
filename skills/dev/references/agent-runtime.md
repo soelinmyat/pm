@@ -101,3 +101,5 @@ Legacy generic-profile successor overrides remain readable with their original
 provenance. New CLI selections require a compatible named profile, and new
 results for a resumed legacy successor session must match its exact recorded
 provider, model and effort. Historical records are never relabeled.
+
+Artifact-only completion may report zero changed files at the exact HEAD observed by the dispatcher before launch. This excludes pre-existing HEAD changes from that worker's ownership calculation; it does not exempt dirty source, a stale result, or a new source commit. The original host-observed baseline is retained across matching resumes; a resume cannot erase earlier source changes. An explicit observer baseline remains authoritative. Old failed receipts without this host observation remain ineligible for this exception; a fresh dispatch can establish the baseline, but cannot retrospectively certify an old turn.

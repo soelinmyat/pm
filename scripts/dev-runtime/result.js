@@ -30,6 +30,7 @@ function validateWorkerResult(input, options = {}) {
     expectedOwnership: options.expectedOwnership,
     worktree: options.worktree,
     baseCommit: options.baseCommit,
+    startCommit: options.startCommit,
   });
 }
 
