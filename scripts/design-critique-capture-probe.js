@@ -1928,6 +1928,62 @@ function nativeFileLabelTarget(
   };
 }
 
+// Every admitted backdrop, including secondary top-layer owners, must satisfy
+// the same live native membership and nonpainting style contract.
+async function isNonpaintingPopoverBackdrop(client, { parent, pseudo, treeRoot }) {
+  const validId = (id) => Number.isSafeInteger(id) && id > 0;
+  if (pseudo.nodeName !== "::backdrop") return false;
+  const { nodeIds } = await client.send("DOM.querySelectorAll", {
+    nodeId: treeRoot,
+    selector: ":popover-open",
+  });
+  if (
+    !Array.isArray(nodeIds) ||
+    !nodeIds.every(validId) ||
+    new Set(nodeIds).size !== nodeIds.length ||
+    !nodeIds.includes(parent.nodeId)
+  )
+    return false;
+  const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
+    nodeId: pseudo.nodeId,
+  });
+  const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
+  if (css.size !== computedStyle.length) return false;
+  for (const alias of [
+    "mask-border-source",
+    "-webkit-mask-box-image-source",
+    "-webkit-mask-image",
+  ]) {
+    if (css.has(alias) && css.get(alias) !== "none") return false;
+  }
+  // Deliberately recognize only unambiguous native defaults. Unknown colors,
+  // images, masks and effects fail closed, even if they might be transparent.
+  const expected = {
+    display: "block",
+    appearance: "none",
+    "pointer-events": "none",
+    "background-color": "rgba(0, 0, 0, 0)",
+    "background-image": "none",
+    "border-image-source": "none",
+    "box-shadow": "none",
+    "outline-style": "none",
+    filter: "none",
+    "backdrop-filter": "none",
+    "mask-image": "none",
+    "mask-border-source": "none",
+    "mix-blend-mode": "normal",
+    content: "normal",
+  };
+  // Chromium exposes mask-border-source under its legacy property name.
+  if (!css.has("mask-border-source")) {
+    delete expected["mask-border-source"];
+    expected["-webkit-mask-box-image-source"] = "none";
+  }
+  for (const side of ["top", "right", "bottom", "left"]) expected[`border-${side}-width`] = "0px";
+  if (!Object.entries(expected).every(([name, value]) => css.get(name) === value)) return false;
+  return true;
+}
+
 // Chromium's strict hit test can return a nonpainting native popover backdrop.
 // Prove the exact pseudo-element and its live owner using browser-owned CDP data;
 // author attributes or page JavaScript cannot supply this exception.
@@ -1978,55 +2034,7 @@ async function nonpaintingPopoverBackdropHit(
     const owners = backdrops.filter(({ pseudo }) => pseudo.backendNodeId === backendNodeId);
     if (owners.length !== 1) return false;
     const { parent, pseudo, treeRoot } = owners[0];
-    if (pseudo.nodeName !== "::backdrop") return false;
-    const { nodeIds } = await client.send("DOM.querySelectorAll", {
-      nodeId: treeRoot,
-      selector: ":popover-open",
-    });
-    if (
-      !Array.isArray(nodeIds) ||
-      !nodeIds.every(validId) ||
-      new Set(nodeIds).size !== nodeIds.length ||
-      !nodeIds.includes(parent.nodeId)
-    )
-      return false;
-    const { computedStyle } = await client.send("CSS.getComputedStyleForNode", {
-      nodeId: pseudo.nodeId,
-    });
-    const css = new Map(computedStyle.map(({ name, value }) => [name, value]));
-    if (css.size !== computedStyle.length) return false;
-    for (const alias of [
-      "mask-border-source",
-      "-webkit-mask-box-image-source",
-      "-webkit-mask-image",
-    ]) {
-      if (css.has(alias) && css.get(alias) !== "none") return false;
-    }
-    // Deliberately recognize only unambiguous native defaults. Unknown colors,
-    // images, masks and effects fail closed, even if they might be transparent.
-    const expected = {
-      display: "block",
-      appearance: "none",
-      "pointer-events": "none",
-      "background-color": "rgba(0, 0, 0, 0)",
-      "background-image": "none",
-      "border-image-source": "none",
-      "box-shadow": "none",
-      "outline-style": "none",
-      filter: "none",
-      "backdrop-filter": "none",
-      "mask-image": "none",
-      "mask-border-source": "none",
-      "mix-blend-mode": "normal",
-      content: "normal",
-    };
-    // Chromium exposes mask-border-source under its legacy property name.
-    if (!css.has("mask-border-source")) {
-      delete expected["mask-border-source"];
-      expected["-webkit-mask-box-image-source"] = "none";
-    }
-    for (const side of ["top", "right", "bottom", "left"]) expected[`border-${side}-width`] = "0px";
-    if (!Object.entries(expected).every(([name, value]) => css.get(name) === value)) return false;
+    if (!(await isNonpaintingPopoverBackdrop(client, { parent, pseudo, treeRoot }))) return false;
     const ordinary = await client.send("DOM.getNodeForLocation", {
       ...coordinates,
       includeUserAgentShadowDOM: false,
@@ -2209,7 +2217,8 @@ async function nonpaintingPopoverBackdropHit(
       if (other.pseudo.backendNodeId === backendNodeId) continue;
       const index = backendIndices.get(other.parent.backendNodeId);
       const order = layout.paintOrders[layoutIndices.get(index)];
-      if (!validOrder(order) || order > hitOrder) return false;
+      if (!validOrder(order) || nodes.nodeType[index] !== 1) return false;
+      if (order > hitOrder && !(await isNonpaintingPopoverBackdrop(client, other))) return false;
     }
     return ordinary;
   } catch {
@@ -4814,6 +4823,8 @@ async function main() {
     [
       `--user-data-dir=${profileDir}`,
       "--headless=new",
+      // Temporary capture profiles must not request the macOS login keychain.
+      ...(process.platform === "darwin" ? ["--use-mock-keychain", "--password-store=basic"] : []),
       "--disable-background-networking",
       "--disable-component-update",
       "--disable-default-apps",

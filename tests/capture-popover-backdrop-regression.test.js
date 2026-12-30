@@ -15,6 +15,37 @@ function html(backdrop = "", extra = "") {
 }
 const guards = [{ locator: { by: "id", value: "fixture" }, expect: { kind: "visible" } }];
 
+function secondPopover(extra = "") {
+  return `const second=toast.cloneNode();second.id='second';document.body.append(second);
+  const sheet=document.createElement('style');
+  sheet.textContent='#second{position:fixed;inset:0;margin:0;width:0;height:0;border:0;padding:0;overflow:visible;background:transparent;pointer-events:none}#second::backdrop{background:transparent;pointer-events:none}';
+  document.head.append(sheet);second.showPopover();${extra}`;
+}
+
+test("native multiple transparent popovers above a modal permit capture", { skip }, (t) => {
+  assert.equal(capture(t, html("", secondPopover()), guards).assertion_passed, true);
+});
+
+for (const [name, extra] of [
+  ["opaque secondary backdrop", `sheet.textContent+='#toast::backdrop{background:black}'`],
+  [
+    "opaque secondary owner",
+    `toast.style='position:fixed;inset:0;width:100vw;height:100vh;background:black;pointer-events:none'`,
+  ],
+  [
+    "transparent secondary owner covering target",
+    `toast.style='position:fixed;inset:0;width:100vw;height:100vh;background:transparent;pointer-events:none'`,
+  ],
+  [
+    "opaque descendant of secondary owner",
+    `toast.innerHTML='<div style="position:fixed;inset:0;background:black;pointer-events:none"></div>'`,
+  ],
+]) {
+  test(`native multiple popovers reject ${name}`, { skip }, (t) => {
+    assert.throws(() => capture(t, html("", secondPopover(extra)), guards), /occluded/);
+  });
+}
+
 test(
   "native transparent pointer-events:none popover backdrop permits exact ordinary target hit",
   { skip },
@@ -143,7 +174,9 @@ function protocolFixture(change = () => {}) {
       if (method === "CSS.getComputedStyleForNode")
         return {
           computedStyle: [
-            ...Object.entries(state.css).map(([name, value]) => ({ name, value })),
+            ...Object.entries(state.cssByNode?.[params.nodeId] ?? state.css).map(
+              ([name, value]) => ({ name, value })
+            ),
             ...(state.duplicateStyle
               ? [{ name: "background-color", value: "rgba(0, 0, 0, 0)" }]
               : []),
@@ -803,3 +836,57 @@ test("final sweep rejects contradictory secondary backdrop identity", async () =
     /occluded/
   );
 });
+
+function addSecondaryBackdrop(s) {
+  s.root.children.push({
+    nodeId: 4,
+    backendNodeId: 4,
+    pseudoElements: [
+      { nodeId: 5, backendNodeId: 5, pseudoType: "backdrop", nodeName: "::backdrop" },
+    ],
+  });
+  s.open.push(4);
+  s.cssByNode = { 5: { ...s.css } };
+  const { nodes, layout } = s.snapshot.documents[0];
+  nodes.backendNodeId.push(4);
+  nodes.parentIndex.push(-1);
+  layout.nodeIndex.push(1);
+  layout.paintOrders.push(2);
+  layout.bounds.push([0, 0, 0, 0]);
+  layout.styles.push([...layout.styles[0]]);
+}
+
+test("secondary backdrop requires its own native nonpainting proof at every point", async () => {
+  const fixture = protocolFixture(addSecondaryBackdrop);
+  await fixture.verify();
+  assert.equal(
+    fixture.state.calls.filter(
+      ([method, params]) => method === "CSS.getComputedStyleForNode" && params.nodeId === 5
+    ).length,
+    5
+  );
+});
+
+for (const [name, change] of [
+  ["closed owner", (s) => s.open.pop()],
+  ["missing style", (s) => delete s.cssByNode[5].filter],
+  ["opaque style", (s) => (s.cssByNode[5]["background-color"] = "rgb(0, 0, 0)")],
+  ["interactive style", (s) => (s.cssByNode[5]["pointer-events"] = "auto")],
+  ["unknown paint order", (s) => (s.snapshot.documents[0].layout.paintOrders[1] = null)],
+  [
+    "non-element owner",
+    (s) => {
+      s.snapshot.documents[0].nodes.nodeType = [1, 3];
+    },
+  ],
+]) {
+  test(`secondary backdrop fails closed on ${name}`, async () => {
+    await assert.rejects(
+      protocolFixture((s) => {
+        addSecondaryBackdrop(s);
+        change(s);
+      }).verify,
+      /occluded/
+    );
+  });
+}

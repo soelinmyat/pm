@@ -26,7 +26,7 @@ Native web capture verifies calendar date buttons through Tab and arrow navigati
 
 The checker permits identical shared error images across different web subjects only when each has a separate verified native manifest, distinct same-origin route path, page/frame/loader and invocation identity, and matching visible named alert guards at the same viewport. Canonical image paths stay unique; duplicates within a subject, other states, copied observations and failed audits still fail. This checker-only release explicitly retains unchanged 1.14.44 native capture and report evidence; older producers remain history-only.
 
-Native capture can recover a strict hit on a verified nonpainting, pointer-events-none native popover backdrop when an ordinary hit reaches the exact assertion target or its descendant. Opaque, masked, unknown and unrelated overlays retain rejection; visibility, pixel and evidence authentication checks remain required.
+Native capture can recover a strict hit on verified nonpainting, pointer-events-none native popover backdrops, including multiple popovers above a modal, when an ordinary hit reaches the exact assertion target or its descendant. Each foreground backdrop needs its own native owner and style proof. Opaque, masked, unknown and unrelated covering overlays retain rejection; visibility, pixel and evidence authentication checks remain required.
 
 Native accessibility audits bound the names of exported controls, landmarks, dialogs and popups to 1,000 characters. Longer ordinary response text remains visible in screenshots without being exported as a control name; native state assertions and the existing network, source and evidence budgets still apply.
 
