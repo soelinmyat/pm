@@ -23,3 +23,5 @@ An explicit cancel/unplan would require a new journal lifecycle and replay contr
 ## Verification
 
 Synthetic regression reproduces the original empty-effect rejection before the fix. Coverage includes generation 3 with six independently recorded absent managed attempts, a current ordinary plan with zero attempts, generation 1 without history, identity and certification conflicts, attempted/verified/managed plans, authoritative remote-present or unavailable observations, owner and session/transaction contention, unchanged journal bytes, withdrawal of gates and rejection of the old Director approval. Existing scope-replacement and publication recovery regressions remain applicable. No consumer transaction or installed plugin cache is changed.
+
+Release preparation also requires explicit 1.16.31 entries in the existing ordinary, sparse and file-label producer compatibility registries. Capture collection and evidence bytes are unchanged. Retain the released 1.16.30 lineage and reject the unregistered 1.16.32 producer; regression tests bind both cases without rewriting existing evidence.
